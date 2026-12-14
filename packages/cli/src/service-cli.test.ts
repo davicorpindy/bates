@@ -8,6 +8,7 @@ import {
   WINDOWS_LAUNCHER_NAME,
   WINDOWS_TASK_NAME,
   WINDOWS_TASK_XML,
+  encodeWindowsTaskXml,
   renderLaunchdPlist,
   renderSystemdUnit,
   renderWindowsHiddenLauncher,
@@ -80,6 +81,7 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
       pathEnv: '/usr/local/bin:/opt/bin&tools',
     });
 
+    expect(plistWithStatic).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(plistWithStatic).toContain(`<string>${MACOS_SERVICE_LABEL}</string>`);
     expect(plistWithStatic).toContain('<key>RunAtLoad</key>\n  <true/>');
     expect(plistWithStatic).toContain('<key>KeepAlive</key>\n  <true/>');
@@ -172,7 +174,7 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
       description: 'Bureauhaus <Dev> & "Test"',
     });
 
-    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(xml).toContain('<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">');
     expect(xml).toContain('<Description>Bureauhaus &lt;Dev&gt; &amp; &quot;Test&quot;</Description>');
     expect(xml).toContain('<LogonTrigger>');
@@ -191,6 +193,18 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
         launcherPath: 'C:\\bad"path\\launch.vbs',
       }),
     ).toThrow(/double quotes are not permitted/);
+  });
+
+  it('encodes Windows Task Scheduler XML as UTF-16LE with BOM and CRLF-only line endings', () => {
+    const raw = '<?xml version="1.0" encoding="UTF-16"?>\n<Task>\r<Body/>\r\n</Task>\n';
+    const encoded = encodeWindowsTaskXml(raw);
+
+    expect(encoded[0]).toBe(0xff);
+    expect(encoded[1]).toBe(0xfe);
+
+    const decoded = encoded.subarray(2).toString('utf16le');
+    expect(decoded).toBe('<?xml version="1.0" encoding="UTF-16"?>\r\n<Task>\r\n<Body/>\r\n</Task>\r\n');
+    expect(decoded.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
   });
 
   it('renders Windows hidden VBScript launcher with window style 0, quoted paths, and log redirection', () => {
@@ -461,10 +475,19 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(installCode).toBe(0);
 
     const expectedPaths = resolveServicePaths({ platform: 'win32', homeDir });
-    const xmlContent = await fs.readFile(expectedPaths.unitPath, 'utf8');
-    const vbsContent = await fs.readFile(expectedPaths.launcherPath!, 'utf8');
+    const xmlBuffer = await fs.readFile(expectedPaths.unitPath);
+    expect(xmlBuffer[0]).toBe(0xff);
+    expect(xmlBuffer[1]).toBe(0xfe);
+    const xmlContent = xmlBuffer.subarray(2).toString('utf16le');
+    expect(xmlContent.startsWith('<?xml version="1.0" encoding="UTF-16"?>\r\n')).toBe(true);
+    expect(xmlContent).toContain('\r\n');
+    expect(xmlContent.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
     expect(xmlContent).toContain('<Command>wscript.exe</Command>');
     expect(xmlContent).toContain(expectedPaths.launcherPath!);
+
+    const vbsBuffer = await fs.readFile(expectedPaths.launcherPath!);
+    expect(vbsBuffer.subarray(0, 2).equals(Buffer.from([0xff, 0xfe]))).toBe(false);
+    const vbsContent = vbsBuffer.toString('utf8');
     expect(vbsContent).toContain(', 0, True');
     expect(vbsContent).toContain('--port 8877');
 
@@ -560,6 +583,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const dryText = installDryOut.join('\n');
     expect(dryText).toContain(expectedPaths.unitPath);
     expect(dryText).toContain(expectedPaths.launcherPath!);
+    expect(dryText).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(dryText).toContain('<Command>wscript.exe</Command>');
     expect(dryText).toContain('CreateObject("WScript.Shell")');
     await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
