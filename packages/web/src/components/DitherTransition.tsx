@@ -1,6 +1,8 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -11,11 +13,14 @@ import {
   DITHER_MIDPOINT_FLIP,
   clampDitherDpr,
   defaultDitherScheduler,
+  detectTransitionCelebrationKeys,
   renderDitherFrame,
   resolveDitherTransitionAction,
   shouldReduceMotion,
+  type CelebrationTarget,
   type DitherPattern,
   type DitherQueueScheduler,
+  type DitherTransitionAction,
   type DitherTrigger,
 } from './dither-engine.js';
 
@@ -30,6 +35,7 @@ export interface DitherTransitionRenderState {
 export interface DitherTransitionProps {
   trigger: DitherTrigger | null;
   activeKey: string | number;
+  animateOnMount?: boolean | undefined;
   from?: ReactNode | undefined;
   to?: ReactNode | undefined;
   children?:
@@ -59,6 +65,7 @@ const useIsomorphicLayoutEffect =
 export function DitherTransition({
   trigger,
   activeKey,
+  animateOnMount = false,
   from,
   to,
   children,
@@ -101,12 +108,35 @@ export function DitherTransition({
     return undefined;
   }, [reducedMotion]);
 
+  const [mountAction] = useState<DitherTransitionAction>(() =>
+    animateOnMount
+      ? resolveDitherTransitionAction({
+          trigger,
+          prevKey: activeKey,
+          nextKey: activeKey,
+          reducedMotion: effectiveReducedMotion,
+          durationMs,
+          animateOnMount: true,
+        })
+      : { kind: 'none' },
+  );
+
   const [trackedKey, setTrackedKey] = useState<string | number>(activeKey);
-  const [waveCounter, setWaveCounter] = useState(0);
-  const [activeWave, setActiveWave] = useState<ActiveWaveDescriptor | null>(null);
+  const [waveCounter, setWaveCounter] = useState(() =>
+    mountAction.kind === 'animate' ? 1 : 0,
+  );
+  const [activeWave, setActiveWave] = useState<ActiveWaveDescriptor | null>(() =>
+    mountAction.kind === 'animate'
+      ? { id: 1, key: activeKey, trigger: mountAction.trigger }
+      : null,
+  );
   const [isFlipped, setIsFlipped] = useState(false);
   const [heldFromNode, setHeldFromNode] = useState<ReactNode | undefined>(undefined);
-  const [pendingReducedResolveId, setPendingReducedResolveId] = useState(0);
+  const [pendingReducedResolveId, setPendingReducedResolveId] = useState(() =>
+    mountAction.kind === 'instant_resolve' && mountAction.shouldCallOnResolve
+      ? 1
+      : 0,
+  );
 
   if (trackedKey !== activeKey) {
     const action = resolveDitherTransitionAction({
@@ -419,6 +449,7 @@ export function DitherTransition({
       className={rootClassName}
       data-dither-phase={phase}
       data-dither-trigger={trigger ?? 'none'}
+      data-dither-fringe={fringe ? 'on' : 'off'}
     >
       {content}
       {showCanvas ? (
@@ -430,4 +461,109 @@ export function DitherTransition({
       ) : null}
     </div>
   );
+}
+
+/**
+ * Track prior entity states across renders so only genuine transitions into a
+ * celebratory target state trigger `animateOnMount` waves (never initial mount).
+ */
+export function useCelebrationKeys(
+  targets: ReadonlyArray<CelebrationTarget>,
+  shouldCelebrate: (prevState: string | undefined, nextState: string) => boolean,
+): {
+  isCelebrating: (key: string) => boolean;
+  resolveCelebration: (key: string) => void;
+  resetBaseline: (nextEntries: ReadonlyArray<{ id: string; state: string }>) => void;
+} {
+  const prevStatesRef = useRef<Map<string, string> | null>(null);
+  if (prevStatesRef.current === null) {
+    prevStatesRef.current = new Map(targets.map((t) => [t.id, t.state]));
+  }
+
+  const [celebratingKeys, setCelebratingKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const resolvedBeforeCommitRef = useRef<Set<string>>(new Set());
+
+  const newlyTriggeredKeys = detectTransitionCelebrationKeys(
+    prevStatesRef.current,
+    targets,
+    shouldCelebrate,
+  );
+  const activeKeySet = useMemo(() => {
+    if (newlyTriggeredKeys.length === 0) {
+      return celebratingKeys;
+    }
+    const merged = new Set(celebratingKeys);
+    for (const key of newlyTriggeredKeys) {
+      merged.add(key);
+    }
+    return merged;
+  }, [celebratingKeys, newlyTriggeredKeys]);
+
+  useEffect(() => {
+    const nextStates = new Map<string, string>();
+    const validKeySet = new Set<string>();
+    for (const target of targets) {
+      nextStates.set(target.id, target.state);
+      validKeySet.add(target.celebrationKey);
+    }
+    prevStatesRef.current = nextStates;
+
+    const newlySet = new Set(newlyTriggeredKeys);
+    for (const resolvedKey of Array.from(resolvedBeforeCommitRef.current)) {
+      if (!newlySet.has(resolvedKey)) {
+        resolvedBeforeCommitRef.current.delete(resolvedKey);
+      }
+    }
+
+    if (newlyTriggeredKeys.length > 0 || celebratingKeys.size > 0) {
+      setCelebratingKeys((prev) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const existing of prev) {
+          if (validKeySet.has(existing)) {
+            next.add(existing);
+          } else {
+            changed = true;
+          }
+        }
+        for (const added of newlyTriggeredKeys) {
+          if (!resolvedBeforeCommitRef.current.has(added) && !next.has(added)) {
+            next.add(added);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  });
+
+  const isCelebrating = useCallback(
+    (key: string): boolean => activeKeySet.has(key),
+    [activeKeySet],
+  );
+
+  const resolveCelebration = useCallback((key: string): void => {
+    resolvedBeforeCommitRef.current.add(key);
+    setCelebratingKeys((prev) => {
+      if (!prev.has(key)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
+  const resetBaseline = useCallback(
+    (nextEntries: ReadonlyArray<{ id: string; state: string }>): void => {
+      prevStatesRef.current = new Map(nextEntries.map((e) => [e.id, e.state]));
+      resolvedBeforeCommitRef.current.clear();
+      setCelebratingKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    },
+    [],
+  );
+
+  return { isCelebrating, resolveCelebration, resetBaseline };
 }

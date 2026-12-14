@@ -24,7 +24,8 @@ import {
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
 } from '../api/client.js';
-import { DitherTransition } from './DitherTransition.js';
+import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
+import type { CelebrationTarget } from './dither-engine.js';
 import {
   WorkMetricsBadge,
   type WorkMetricsCardInput,
@@ -82,6 +83,17 @@ const COLUMN_META: Record<
   },
 };
 
+export function shouldCelebrateCardDone(
+  prevColumn: string | undefined,
+  nextColumn: string,
+): boolean {
+  return (
+    prevColumn !== undefined &&
+    prevColumn !== 'done' &&
+    nextColumn === 'done'
+  );
+}
+
 export function OpsBoard({
   cards,
   agents,
@@ -96,6 +108,20 @@ export function OpsBoard({
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [dropColumn, setDropColumn] = useState<OpsBoardColumn | null>(null);
   const [dropTargetCardId, setDropTargetCardId] = useState<string | null>(null);
+
+  const celebrationTargets = useMemo<CelebrationTarget[]>(
+    () =>
+      cards.map((card) => ({
+        id: card.id,
+        state: card.column,
+        celebrationKey: `${card.id}:done:${String(card.version)}`,
+      })),
+    [cards],
+  );
+  const { isCelebrating, resolveCelebration } = useCelebrationKeys(
+    celebrationTargets,
+    shouldCelebrateCardDone,
+  );
 
   const grouped = useMemo(() => groupCardsByColumn(cards), [cards]);
   const agentById = useMemo(
@@ -256,34 +282,44 @@ export function OpsBoard({
                     Drop card here
                   </div>
                 ) : (
-                  columnCards.map((card, index) => (
-                    <OpsCardSurface
-                      key={card.id}
-                      card={card}
-                      column={col}
-                      agent={
-                        card.active_lease_agent_id
-                          ? agentById.get(card.active_lease_agent_id) ?? null
-                          : null
-                      }
-                      nowMs={nowMs}
-                      rgbFringe={rgbFringe}
-                      workMetrics={workMetricsByCardId?.[card.id]}
-                      isDragging={draggedCardId === card.id}
-                      isMoving={movingCardId === card.id}
-                      isDropBefore={dropTargetCardId === card.id && draggedCardId !== card.id}
-                      onSelect={() => onSelectCard(card)}
-                      onDragStart={(e) => handleCardDragStart(e, card)}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        if (dropTargetCardId !== card.id) {
-                          setDropTargetCardId(card.id);
+                  columnCards.map((card, index) => {
+                    const doneKey = `${card.id}:done:${String(card.version)}`;
+                    const animateDoneOnMount =
+                      col === 'done' && isCelebrating(doneKey);
+
+                    return (
+                      <OpsCardSurface
+                        key={card.id}
+                        card={card}
+                        column={col}
+                        agent={
+                          card.active_lease_agent_id
+                            ? agentById.get(card.active_lease_agent_id) ?? null
+                            : null
                         }
-                      }}
-                      onDragEnd={handleDragEnd}
-                      onDrop={(e) => handleCardDrop(e, col, index)}
-                    />
-                  ))
+                        nowMs={nowMs}
+                        rgbFringe={rgbFringe}
+                        animateDoneOnMount={animateDoneOnMount}
+                        onDoneDitherResolve={() => resolveCelebration(doneKey)}
+                        workMetrics={workMetricsByCardId?.[card.id]}
+                        isDragging={draggedCardId === card.id}
+                        isMoving={movingCardId === card.id}
+                        isDropBefore={
+                          dropTargetCardId === card.id && draggedCardId !== card.id
+                        }
+                        onSelect={() => onSelectCard(card)}
+                        onDragStart={(e) => handleCardDragStart(e, card)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dropTargetCardId !== card.id) {
+                            setDropTargetCardId(card.id);
+                          }
+                        }}
+                        onDragEnd={handleDragEnd}
+                        onDrop={(e) => handleCardDrop(e, col, index)}
+                      />
+                    );
+                  })
                 )}
               </div>
             </section>
@@ -300,6 +336,8 @@ function OpsCardSurface({
   agent,
   nowMs,
   rgbFringe,
+  animateDoneOnMount,
+  onDoneDitherResolve,
   workMetrics,
   isDragging,
   isMoving,
@@ -315,6 +353,8 @@ function OpsCardSurface({
   agent: AgentIdentity | null;
   nowMs: number;
   rgbFringe: boolean;
+  animateDoneOnMount: boolean;
+  onDoneDitherResolve: () => void;
   workMetrics?: WorkMetricsCardInput | undefined;
   isDragging: boolean;
   isMoving: boolean;
@@ -369,6 +409,8 @@ function OpsCardSurface({
             ? `${card.id}:done:${String(card.version)}`
             : card.id
         }
+        animateOnMount={animateDoneOnMount}
+        onResolve={onDoneDitherResolve}
         department={card.department ?? undefined}
         fringe={rgbFringe}
         className="rounded p-3"

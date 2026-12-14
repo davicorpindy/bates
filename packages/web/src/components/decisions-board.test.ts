@@ -11,7 +11,9 @@ import {
   formatRuleStatement,
   isDecisionStale,
   partitionDecisionColumns,
+  shouldCelebrateDecisionApproved,
 } from './DecisionsBoard.js';
+import { detectTransitionCelebrationKeys } from './dither-engine.js';
 
 function makeDecision(overrides: Partial<Decision> = {}): Decision {
   return {
@@ -181,9 +183,12 @@ describe('DecisionsBoard static markup rendering', () => {
     expect(markup).toContain('Active lane');
     expect(markup).toContain('Drift lane');
 
-    // DitherTransition trigger on approved (active) decision cards
+    // DitherTransition trigger on approved (active) decision cards (idle on initial mount)
     expect(markup).toContain('data-dither-trigger="decision_approved"');
     expect(markup).toContain('data-dither-trigger="none"');
+    expect(markup).toContain('data-dither-fringe="on"');
+    expect(markup).not.toContain('data-dither-phase="pending"');
+    expect(markup).not.toContain('<canvas');
 
     // Conflict blocking UI & disabled Approve button
     expect(markup).toContain('Blocking Conflict');
@@ -259,5 +264,59 @@ describe('DecisionsBoard static markup rendering', () => {
     );
 
     expect(arrived).toEqual(['dec_new_sse', 'dec_ret']);
+  });
+
+  it('celebrates only proposed/conflict -> active decision transitions and respects rgbFringe prop', () => {
+    expect(shouldCelebrateDecisionApproved(undefined, 'active')).toBe(false);
+    expect(shouldCelebrateDecisionApproved('active', 'active')).toBe(false);
+    expect(shouldCelebrateDecisionApproved('proposed', 'retired')).toBe(false);
+    expect(shouldCelebrateDecisionApproved('proposed', 'active')).toBe(true);
+    expect(shouldCelebrateDecisionApproved('conflict', 'active')).toBe(true);
+
+    const prevMap = new Map<string, string>([
+      ['dec_existing_active', 'active'],
+      ['dec_approved_now', 'proposed'],
+      ['dec_conflict_resolved', 'conflict'],
+      ['dec_retired', 'proposed'],
+    ]);
+    const celebrated = detectTransitionCelebrationKeys(
+      prevMap,
+      [
+        {
+          id: 'dec_existing_active',
+          state: 'active',
+          celebrationKey: 'dec_existing_active:active:2',
+        },
+        {
+          id: 'dec_approved_now',
+          state: 'active',
+          celebrationKey: 'dec_approved_now:active:2',
+        },
+        {
+          id: 'dec_conflict_resolved',
+          state: 'active',
+          celebrationKey: 'dec_conflict_resolved:active:2',
+        },
+        {
+          id: 'dec_retired',
+          state: 'retired',
+          celebrationKey: 'dec_retired:active:2',
+        },
+      ],
+      shouldCelebrateDecisionApproved,
+    );
+    expect(celebrated).toEqual([
+      'dec_approved_now:active:2',
+      'dec_conflict_resolved:active:2',
+    ]);
+
+    const fringeOffMarkup = renderToStaticMarkup(
+      createElement(DecisionsBoard, {
+        initialDecisions: [makeDecision({ id: 'dec_a', status: 'active' })],
+        rgbFringe: false,
+      }),
+    );
+    expect(fringeOffMarkup).toContain('data-dither-fringe="off"');
+    expect(fringeOffMarkup).not.toContain('data-dither-fringe="on"');
   });
 });
