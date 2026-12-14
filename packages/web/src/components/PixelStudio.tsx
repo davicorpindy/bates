@@ -29,10 +29,11 @@ import {
   getDepartmentHue,
 } from '../api/client.js';
 import {
-  AVATAR_SPRITE_HEIGHT,
-  AVATAR_SPRITE_WIDTH,
-  renderAvatarFrame,
-} from '../studio/avatar-composer.js';
+  ISO_AVATAR_HEIGHT,
+  ISO_AVATAR_WIDTH,
+  renderIsoAvatarFrame,
+} from '../studio/iso-avatars.js';
+import { ISO_PROP_CATALOG } from '../studio/iso-props.js';
 import {
   TIME_OF_DAY_PRESET_HOURS,
   type TimeOfDayPreset,
@@ -41,7 +42,6 @@ import {
   getTimeOfDayLighting,
   hexWithAlpha,
 } from '../studio/palette.js';
-import { PROP_CATALOG } from '../studio/props-catalog.js';
 import {
   type StudioActorState,
   type StudioHitTarget,
@@ -85,6 +85,9 @@ const EMPTY_SNAPSHOT: BoardSnapshotOutput = {
 };
 
 const ZOOM_LEVELS: readonly StudioZoomLevel[] = [1, 2, 3];
+const PORTRAIT_SCALE = 4;
+const PORTRAIT_WIDTH = ISO_AVATAR_WIDTH * PORTRAIT_SCALE;
+const PORTRAIT_HEIGHT = (ISO_AVATAR_HEIGHT + 4) * PORTRAIT_SCALE;
 
 const LIGHTING_PRESET_BUTTONS: readonly {
   readonly id: TimeOfDayPreset;
@@ -303,8 +306,6 @@ export function PixelStudio({
         ctx.imageSmoothingEnabled = false;
         simulation.render(ctx, {
           scale: zoom,
-          originX: 0,
-          originY: 0,
           lighting,
           selectedAgentId:
             pinnedTarget?.type === 'agent'
@@ -323,31 +324,28 @@ export function PixelStudio({
       const pCtx = portrait.getContext('2d');
       if (pCtx) {
         pCtx.imageSmoothingEnabled = false;
-        const pScale = 4;
-        const pWidth = AVATAR_SPRITE_WIDTH * pScale;
-        const pHeight = AVATAR_SPRITE_HEIGHT * pScale;
         const ramp = getDepartmentRamp(inspectedActor.departmentId);
 
-        drawPixelRect(pCtx, 0, 0, pWidth, pHeight, '#0b0e14');
+        drawPixelRect(pCtx, 0, 0, PORTRAIT_WIDTH, PORTRAIT_HEIGHT, '#0b0e14');
         drawPixelRect(
           pCtx,
           0,
-          pHeight - 24,
-          pWidth,
+          PORTRAIT_HEIGHT - 24,
+          PORTRAIT_WIDTH,
           24,
           hexWithAlpha(ramp.base, 0.14),
         );
-        drawPixelRect(pCtx, 0, 0, pWidth, 2, ramp.base);
+        drawPixelRect(pCtx, 0, 0, PORTRAIT_WIDTH, 2, ramp.base);
 
-        renderAvatarFrame(
+        renderIsoAvatarFrame(
           pCtx,
-          0,
-          0,
-          pScale,
+          Math.round(PORTRAIT_WIDTH / 2),
+          PORTRAIT_HEIGHT - 3 * PORTRAIT_SCALE,
           inspectedActor.avatar,
           inspectedActor.state,
-          'down',
+          'SW',
           isPaused ? 0 : simulation.getTick(),
+          PORTRAIT_SCALE,
           { monitorGlowColor: ramp.base },
         );
       }
@@ -410,7 +408,7 @@ export function PixelStudio({
       const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
       const cx = (event.clientX - rect.left) * scaleX;
       const cy = (event.clientY - rect.top) * scaleY;
-      return simulation.hitTestAtPoint(cx, cy, { scale: zoom, originX: 0, originY: 0 });
+      return simulation.hitTestAtPoint(cx, cy, { scale: zoom });
     },
     [simulation, zoom],
   );
@@ -455,8 +453,12 @@ export function PixelStudio({
     setRenderVersion((v) => v + 1);
   }, [simulation]);
 
-  const canvasWidth = simulation.layout.widthTiles * simulation.layout.tileSize * zoom;
-  const canvasHeight = simulation.layout.heightTiles * simulation.layout.tileSize * zoom;
+  const sceneMetrics = useMemo(
+    () => simulation.getMetrics({ scale: zoom }),
+    [simulation, zoom],
+  );
+  const canvasWidth = sceneMetrics.canvasWidth;
+  const canvasHeight = sceneMetrics.canvasHeight;
 
   const inspectedCardFull = useMemo(() => {
     if (!inspectedActor?.currentCard) {
@@ -628,7 +630,7 @@ export function PixelStudio({
       {/* Main Studio Floor + Seat & Artifact Inspector Drawer */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[#060708] p-4">
-          <div className="rounded-md border border-[var(--bh-border-hairline)] bg-[#0b0c10] p-1.5 shadow-2xl">
+          <div className="flex max-w-full items-center justify-center rounded-md border border-[var(--bh-border-hairline)] bg-[#0b0c10] p-1.5 shadow-2xl">
             <canvas
               ref={sceneCanvasRef}
               width={canvasWidth}
@@ -639,8 +641,9 @@ export function PixelStudio({
               aria-label="Bureauhaus Pixel Studio Canvas"
               className={hoveredTarget ? 'block cursor-pointer' : 'block cursor-default'}
               style={{
-                width: `${String(canvasWidth)}px`,
-                height: `${String(canvasHeight)}px`,
+                width: `min(100%, ${String(canvasWidth)}px, calc((100vh - 14rem) * ${String(canvasWidth)} / ${String(canvasHeight)}))`,
+                height: 'auto',
+                aspectRatio: `${String(canvasWidth)} / ${String(canvasHeight)}`,
                 imageRendering: 'pixelated',
               }}
             />
@@ -719,12 +722,12 @@ export function PixelStudio({
                   <div className="shrink-0 overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[#0b0e14]">
                     <canvas
                       ref={portraitCanvasRef}
-                      width={AVATAR_SPRITE_WIDTH * 4}
-                      height={AVATAR_SPRITE_HEIGHT * 4}
+                      width={PORTRAIT_WIDTH}
+                      height={PORTRAIT_HEIGHT}
                       aria-label={`${inspectedActor.displayName} live avatar portrait`}
                       style={{
-                        width: `${String(AVATAR_SPRITE_WIDTH * 4)}px`,
-                        height: `${String(AVATAR_SPRITE_HEIGHT * 4)}px`,
+                        width: `${String(PORTRAIT_WIDTH)}px`,
+                        height: `${String(PORTRAIT_HEIGHT)}px`,
                         imageRendering: 'pixelated',
                       }}
                     />
@@ -954,7 +957,7 @@ export function PixelStudio({
               >
                 <div className="text-[10px] uppercase tracking-wider">Station</div>
                 <div className="mt-0.5 text-[var(--bh-text-secondary)]">
-                  {PROP_CATALOG[inspectedProp.propType].label} ({inspectedProp.id})
+                  {ISO_PROP_CATALOG[inspectedProp.propType].label} ({inspectedProp.id})
                 </div>
               </div>
             )}

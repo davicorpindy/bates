@@ -844,3 +844,137 @@ export function getTimeOfDayLighting(
     neonGlowStrength: lerpNumber(startFrame.neonGlowStrength, endFrame.neonGlowStrength, t),
   };
 }
+
+// ============================================================================
+// Three-Plane Isometric Shading (Slynyrd Warm-Light / Cool-Indigo Shadow)
+// ============================================================================
+
+export interface ThreePlaneShade {
+  readonly top: string;
+  readonly left: string;
+  readonly right: string;
+  readonly rim: string;
+  readonly shadow: string;
+}
+
+interface HslColor {
+  readonly h: number;
+  readonly s: number;
+  readonly l: number;
+}
+
+function rgbToHsl(rgb: RgbColor): HslColor {
+  const r = clamp01(rgb.r / 255);
+  const g = clamp01(rgb.g / 255);
+  const b = clamp01(rgb.b / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+
+  if (max === min) {
+    return { h: 0, s: 0, l };
+  }
+
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) {
+    h = (g - b) / d + (g < b ? 6 : 0);
+  } else if (max === g) {
+    h = (b - r) / d + 2;
+  } else {
+    h = (r - g) / d + 4;
+  }
+
+  return { h: (h / 6) * 360, s, l };
+}
+
+function hueToChannel(p: number, q: number, tInput: number): number {
+  let t = tInput;
+  if (t < 0) t += 1;
+  if (t > 1) t -= 1;
+  if (t < 1 / 6) return p + (q - p) * 6 * t;
+  if (t < 1 / 2) return q;
+  if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+  return p;
+}
+
+function hslToRgb(hsl: HslColor): RgbColor {
+  const h = (((hsl.h % 360) + 360) % 360) / 360;
+  const s = clamp01(hsl.s);
+  const l = clamp01(hsl.l);
+
+  if (s === 0) {
+    const byte = Math.round(l * 255);
+    return { r: byte, g: byte, b: byte };
+  }
+
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return {
+    r: Math.round(hueToChannel(p, q, h + 1 / 3) * 255),
+    g: Math.round(hueToChannel(p, q, h) * 255),
+    b: Math.round(hueToChannel(p, q, h - 1 / 3) * 255),
+  };
+}
+
+function srgbToLinear(channelByte: number): number {
+  const c = clamp01(channelByte / 255);
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const rgb = hexToRgb(hex);
+  return (
+    0.2126 * srgbToLinear(rgb.r) +
+    0.7152 * srgbToLinear(rgb.g) +
+    0.0722 * srgbToLinear(rgb.b)
+  );
+}
+
+/**
+ * Derives a cohesive 3-plane isometric shading ramp from a base hex color:
+ * - `top`: +18% lightness with a subtle warm shift
+ * - `left`: NE-facing lit midtone plane (normalized base color)
+ * - `right`: NW-facing shaded plane (-22% lightness, hue-shifted toward cool indigo/slate)
+ * - `rim`: crisp 1px specular highlight edge
+ * - `shadow`: deep cool contact AO tint
+ */
+export function deriveThreePlaneShade(hex: string): ThreePlaneShade {
+  const baseRgb = hexToRgb(hex);
+  const left = rgbToHex(baseRgb);
+  const baseHsl = rgbToHsl(baseRgb);
+  const leftLum = getRelativeLuminance(left);
+
+  // Top face: warm-shifted highlight (+18% lightness)
+  const warmHintRgb = hexToRgb(mixHexColors(left, '#ffe09e', 0.14));
+  const warmHsl = rgbToHsl(warmHintRgb);
+  let topL = baseHsl.l > 0.82 ? baseHsl.l + (1 - baseHsl.l) * 0.65 : Math.min(0.97, baseHsl.l + 0.18);
+  let top = rgbToHex(hslToRgb({ h: warmHsl.h, s: warmHsl.s, l: topL }));
+  for (let i = 0; i < 4 && getRelativeLuminance(top) <= leftLum && topL < 0.99; i += 1) {
+    topL = Math.min(0.99, topL + (1 - topL) * 0.45);
+    top = rgbToHex(hslToRgb({ h: warmHsl.h, s: warmHsl.s, l: topL }));
+  }
+
+  // Right (NW-facing) shaded plane: -22% lightness shifted toward cool indigo/slate
+  const coolHintRgb = hexToRgb(mixHexColors(left, '#1c2a5c', 0.28));
+  const coolHsl = rgbToHsl(coolHintRgb);
+  let rightL =
+    baseHsl.l >= 0.28 ? Math.max(0.05, baseHsl.l - 0.22) : Math.max(0.03, baseHsl.l * 0.48);
+  const rightS = Math.max(coolHsl.s, 0.22);
+  let right = rgbToHex(hslToRgb({ h: coolHsl.h, s: rightS, l: rightL }));
+  for (let i = 0; i < 4 && getRelativeLuminance(right) >= leftLum && rightL > 0.01; i += 1) {
+    rightL = Math.max(0.01, rightL * 0.72);
+    right = rgbToHex(hslToRgb({ h: coolHsl.h, s: rightS, l: rightL }));
+  }
+
+  const rim = mixHexColors(top, '#fff8eb', 0.42);
+
+  return {
+    top,
+    left,
+    right,
+    rim,
+    shadow: 'rgba(7, 10, 22, 0.48)',
+  };
+}
