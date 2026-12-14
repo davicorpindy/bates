@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-web/
 .worktrees/
+.bureauhaus/
 *.db
 *.db-wal
 *.db-shm
