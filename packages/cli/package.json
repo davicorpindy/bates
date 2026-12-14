@@ -12,7 +12,8 @@
     }
   },
   "bin": {
-    "bureauhaus": "./dist/index.js"
+    "bureauhaus": "./dist/index.js",
+    "b8s": "./dist/index.js"
   },
   "dependencies": {
     "@bureauhaus/core": "*",

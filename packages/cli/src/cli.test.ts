@@ -499,7 +499,7 @@ describe('@bureauhaus/cli', () => {
 
     const helpRes = await execCli(['--help'], workDir);
     expect(helpRes.code).toBe(0);
-    expect(helpRes.stdout.join('\n')).toContain('Usage: bureauhaus <command>');
+    expect(helpRes.stdout.join('\n')).toContain('Usage: bureauhaus (or b8s) <command> [options]');
 
     const verRes = await execCli(['--version'], workDir);
     expect(verRes.code).toBe(0);
@@ -735,5 +735,19 @@ describe('@bureauhaus/cli', () => {
     expect(serviceDryInstall.stderr).toEqual([]);
     expect(serviceDryInstall.stdout.join('\n')).toContain('Dry run: would write');
     expect(serviceDryInstall.stdout.join('\n')).toContain('serve');
+  });
+
+  it('exposes both bureauhaus and b8s binaries in package.json and mentions b8s in --help', async () => {
+    const pkgPath = path.resolve(import.meta.dirname, '..', 'package.json');
+    const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8')) as {
+      bin?: Record<string, string>;
+    };
+    expect(pkg.bin?.bureauhaus).toBe('./dist/index.js');
+    expect(pkg.bin?.b8s).toBe('./dist/index.js');
+
+    const workDir = await makeTempDir();
+    const helpRes = await execCli(['--help'], workDir);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout.join('\n')).toContain('b8s');
   });
 });

@@ -23,7 +23,7 @@ Local-first, passive, pull-based control plane for multi-vendor coding agents (C
 | `@bureauhaus/mcp` | Dual-transport MCP server (`stdio` + Streamable HTTP), dynamic project routing, & `ui://` MCP App resource |
 | `@bureauhaus/server` | `127.0.0.1` HTTP server, Host/Origin DNS-rebinding guard, bearer auth (`~/.bureauhaus/auth-token`), SSE stream, artifact store |
 | `@bureauhaus/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, 2:1 Isometric Cutaway Pixel Studio |
-| `@bureauhaus/cli` | `bureauhaus` CLI (`init`, `serve`, `mcp`, `projects`, `token`, `service`, `config`, `export`, `import`, `policy`, `status`, `update`) |
+| `@bureauhaus/cli` | `bureauhaus` / `b8s` CLI (`init`, `serve`, `mcp`, `projects`, `token`, `service`, `config`, `export`, `import`, `policy`, `status`, `update`) |
 
 ## Primary Project Onboarding (Read First)
 
@@ -95,6 +95,8 @@ npm run build:web
 npm run typecheck
 npm run test:run
 ```
+
+Run `npm link --workspace=@bureauhaus/cli` after building to expose both `bureauhaus` and the `b8s` shorthand alias globally on your `PATH` (for example, `b8s status`, `b8s serve`, or `b8s projects list`).
 
 Register your target repository (run `bureauhaus init` inside your target project directory, or use `projects add`), run the HTTP/SSE control plane or workspace-aware `stdio` MCP server, and inspect client MCP configs:
 
