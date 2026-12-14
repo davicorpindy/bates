@@ -13,14 +13,18 @@ import {
   GitBranch,
   Image as ImageIcon,
   Layers,
+  Maximize2,
+  Minus,
   Moon,
   Pause,
   Play,
+  Plus,
   Shuffle,
   Sparkles,
   Sun,
   Sunrise,
   Sunset,
+  Users,
   ZoomIn,
 } from 'lucide-react';
 import {
@@ -49,7 +53,7 @@ import {
   StudioSimulation,
 } from '../studio/renderer.js';
 
-export type StudioZoomLevel = 1 | 2 | 3;
+export type StudioZoomLevel = 'fit' | 1 | 1.5 | 2 | 3;
 
 export interface PixelStudioProps {
   snapshot?: BoardSnapshotOutput | undefined;
@@ -86,10 +90,21 @@ const EMPTY_SNAPSHOT: BoardSnapshotOutput = {
   truncated: false,
 };
 
-const ZOOM_LEVELS: readonly StudioZoomLevel[] = [1, 2, 3];
+const ZOOM_PRESET_LEVELS: readonly (1 | 1.5 | 2 | 3)[] = [1, 1.5, 2, 3];
+const MIN_MANUAL_ZOOM = 0.6;
+const MAX_MANUAL_ZOOM = 4;
+const PAN_DRAG_THRESHOLD_PX = 4;
+const DEFAULT_VIEWPORT_SIZE = { width: 960, height: 560 } as const;
 const PORTRAIT_SCALE = 4;
 const PORTRAIT_WIDTH = ISO_AVATAR_WIDTH * PORTRAIT_SCALE;
 const PORTRAIT_HEIGHT = (ISO_AVATAR_HEIGHT + 4) * PORTRAIT_SCALE;
+
+function clampManualZoom(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.max(MIN_MANUAL_ZOOM, Math.min(MAX_MANUAL_ZOOM, value));
+}
 
 const LIGHTING_PRESET_BUTTONS: readonly {
   readonly id: TimeOfDayPreset;
@@ -156,7 +171,7 @@ export function PixelStudio({
   projectId,
   isPreviewMode = false,
   nowMs: externalNowMs,
-  initialZoom = 2,
+  initialZoom = 'fit',
   initialHour = TIME_OF_DAY_PRESET_HOURS.golden_hour,
   onSelectCardId,
   onReturnToBoard,
@@ -167,10 +182,35 @@ export function PixelStudio({
   }
   const simulation = simulationRef.current;
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const sceneCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const portraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const [zoom, setZoom] = useState<StudioZoomLevel>(initialZoom);
+  const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>(
+    initialZoom === 'fit' ? 'fit' : 'manual',
+  );
+  const [manualZoom, setManualZoom] = useState<number>(
+    initialZoom === 'fit' ? 1 : clampManualZoom(initialZoom),
+  );
+  const [viewportSize, setViewportSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+  }>(DEFAULT_VIEWPORT_SIZE);
+  const [panOffset, setPanOffset] = useState<{ readonly x: number; readonly y: number }>({
+    x: 0,
+    y: 0,
+  });
+  const [isPanning, setIsPanning] = useState<boolean>(false);
+  const dragStateRef = useRef<{
+    startX: number;
+    startY: number;
+    panX: number;
+    panY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef<boolean>(false);
+
+  const [showDemoCrew, setShowDemoCrew] = useState<boolean>(false);
   const [lightingMode, setLightingMode] = useState<'manual' | 'live'>('manual');
   const [manualHour, setManualHour] = useState<number>(initialHour);
   const [internalNowMs, setInternalNowMs] = useState<number>(() => Date.now());
@@ -248,8 +288,36 @@ export function PixelStudio({
     return Array.from(byId.values());
   }, [artifacts, artifactsByCard, cards]);
 
-  // Sync simulation state whenever live board inputs change
+  // Measure studio viewport container for responsive Fit scaling and pan limits
   useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) {
+      return;
+    }
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const nextW = Math.max(160, Math.round(rect.width));
+      const nextH = Math.max(160, Math.round(rect.height));
+      setViewportSize((prev) =>
+        prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH },
+      );
+    };
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateSize);
+      return () => window.removeEventListener('resize', updateSize);
+    }
+    const observer = new ResizeObserver(() => updateSize());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Sync simulation state whenever live board inputs or Demo Crew toggle change
+  useEffect(() => {
+    const maybeSetDemoCrew: unknown = Reflect.get(simulation, 'setShowDemoCrew');
+    if (typeof maybeSetDemoCrew === 'function') {
+      Reflect.apply(maybeSetDemoCrew, simulation, [showDemoCrew]);
+    }
     simulation.sync({
       snapshot,
       agents,
@@ -259,7 +327,7 @@ export function PixelStudio({
       events,
     });
     setRenderVersion((v) => v + 1);
-  }, [simulation, snapshot, agents, cards, derivedLeases, derivedArtifacts, events]);
+  }, [simulation, snapshot, agents, cards, derivedLeases, derivedArtifacts, events, showDemoCrew]);
 
   const activeHour = useMemo(() => {
     if (lightingMode === 'live') {
@@ -301,6 +369,43 @@ export function PixelStudio({
     return null;
   }, [activeTarget, inspectedActor, simulation.layout.props]);
 
+  const baseMetrics = useMemo(() => simulation.getMetrics({ scale: 1 }), [simulation]);
+  const baseWidth = baseMetrics.canvasWidth;
+  const baseHeight = baseMetrics.canvasHeight;
+
+  const fitZoom = useMemo(() => {
+    const raw = Math.min(
+      (viewportSize.width - 16) / baseWidth,
+      (viewportSize.height - 16) / baseHeight,
+    );
+    return clampManualZoom(Number.isFinite(raw) ? raw : 1);
+  }, [viewportSize.width, viewportSize.height, baseWidth, baseHeight]);
+
+  const effectiveZoom = zoomMode === 'fit' ? fitZoom : manualZoom;
+  const renderScale: 1 | 2 | 3 =
+    effectiveZoom >= 2.25 ? 3 : effectiveZoom >= 1.25 ? 2 : 1;
+
+  const sceneMetrics = useMemo(
+    () => simulation.getMetrics({ scale: renderScale }),
+    [simulation, renderScale],
+  );
+  const canvasWidth = sceneMetrics.canvasWidth;
+  const canvasHeight = sceneMetrics.canvasHeight;
+  const displayWidth = Math.max(1, Math.round(baseWidth * effectiveZoom));
+  const displayHeight = Math.max(1, Math.round(baseHeight * effectiveZoom));
+
+  const clampPan = useCallback(
+    (x: number, y: number): { readonly x: number; readonly y: number } => {
+      const maxPanX = Math.max(120, Math.round((displayWidth + viewportSize.width) * 0.42));
+      const maxPanY = Math.max(120, Math.round((displayHeight + viewportSize.height) * 0.42));
+      return {
+        x: Math.round(Math.max(-maxPanX, Math.min(maxPanX, x))),
+        y: Math.round(Math.max(-maxPanY, Math.min(maxPanY, y))),
+      };
+    },
+    [displayWidth, displayHeight, viewportSize.width, viewportSize.height],
+  );
+
   const drawFrame = useCallback(() => {
     const canvas = sceneCanvasRef.current;
     if (canvas) {
@@ -308,7 +413,7 @@ export function PixelStudio({
       if (ctx) {
         ctx.imageSmoothingEnabled = false;
         simulation.render(ctx, {
-          scale: zoom,
+          scale: renderScale,
           lighting,
           selectedAgentId:
             pinnedTarget?.type === 'agent'
@@ -355,7 +460,7 @@ export function PixelStudio({
     }
   }, [
     simulation,
-    zoom,
+    renderScale,
     lighting,
     pinnedTarget,
     hoveredTarget,
@@ -400,25 +505,131 @@ export function PixelStudio({
     return () => window.cancelAnimationFrame(rafId);
   }, [isPaused, simulation]);
 
-  const hitTestEvent = useCallback(
-    (event: React.MouseEvent<HTMLCanvasElement>): StudioHitTarget | null => {
+  const clientToCanvasLogical = useCallback(
+    (clientX: number, clientY: number): { readonly x: number; readonly y: number } | null => {
       const canvas = sceneCanvasRef.current;
       if (!canvas) {
         return null;
       }
       const rect = canvas.getBoundingClientRect();
-      const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
-      const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
-      const cx = (event.clientX - rect.left) * scaleX;
-      const cy = (event.clientY - rect.top) * scaleY;
-      return simulation.hitTestAtPoint(cx, cy, { scale: zoom });
+      if (rect.width <= 0 || rect.height <= 0) {
+        return null;
+      }
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      };
     },
-    [simulation, zoom],
+    [],
   );
+
+  const hitTestClientPoint = useCallback(
+    (clientX: number, clientY: number): StudioHitTarget | null => {
+      const logical = clientToCanvasLogical(clientX, clientY);
+      if (!logical) {
+        return null;
+      }
+      return simulation.hitTestAtPoint(logical.x, logical.y, { scale: renderScale });
+    },
+    [clientToCanvasLogical, simulation, renderScale],
+  );
+
+  const handleViewportMouseDown = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      suppressNextClickRef.current = false;
+      dragStateRef.current = {
+        startX: event.clientX,
+        startY: event.clientY,
+        panX: panOffset.x,
+        panY: panOffset.y,
+        moved: false,
+      };
+    },
+    [panOffset.x, panOffset.y],
+  );
+
+  useEffect(() => {
+    const handleWindowMouseMove = (event: MouseEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) {
+        return;
+      }
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < PAN_DRAG_THRESHOLD_PX) {
+        return;
+      }
+      if (!drag.moved) {
+        drag.moved = true;
+        suppressNextClickRef.current = true;
+        setIsPanning(true);
+        setHoveredTarget(null);
+      }
+      setPanOffset(clampPan(drag.panX + dx, drag.panY + dy));
+    };
+
+    const handleWindowMouseUp = () => {
+      if (dragStateRef.current) {
+        dragStateRef.current = null;
+        setIsPanning(false);
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [clampPan]);
+
+  // Smooth wheel zoom toward cursor inside the viewport
+  useEffect(() => {
+    const viewportEl = viewportRef.current;
+    if (!viewportEl) {
+      return;
+    }
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) {
+        return;
+      }
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = clampManualZoom(Math.round(effectiveZoom * factor * 100) / 100);
+      if (Math.abs(nextZoom - effectiveZoom) < 0.005) {
+        return;
+      }
+
+      const rect = viewportEl.getBoundingClientRect();
+      const cursorDx = event.clientX - rect.left - rect.width / 2;
+      const cursorDy = event.clientY - rect.top - rect.height / 2;
+      const ratio = nextZoom / effectiveZoom;
+
+      setZoomMode('manual');
+      setManualZoom(nextZoom);
+      setPanOffset((prev) =>
+        clampPan(
+          cursorDx - (cursorDx - prev.x) * ratio,
+          cursorDy - (cursorDy - prev.y) * ratio,
+        ),
+      );
+    };
+
+    viewportEl.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewportEl.removeEventListener('wheel', handleWheel);
+  }, [effectiveZoom, clampPan]);
 
   const handleCanvasMouseMove = useCallback(
     (event: React.MouseEvent<HTMLCanvasElement>) => {
-      const hit = hitTestEvent(event);
+      if (dragStateRef.current?.moved) {
+        return;
+      }
+      const hit = hitTestClientPoint(event.clientX, event.clientY);
       setHoveredTarget((prev) => {
         if (prev?.type === hit?.type) {
           if (!prev && !hit) return prev;
@@ -440,28 +651,39 @@ export function PixelStudio({
         return hit;
       });
     },
-    [hitTestEvent],
+    [hitTestClientPoint],
   );
 
   const handleCanvasClick = useCallback(
     (event: React.MouseEvent<HTMLCanvasElement>) => {
-      const hit = hitTestEvent(event);
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
+      const hit = hitTestClientPoint(event.clientX, event.clientY);
       setPinnedTarget(hit);
     },
-    [hitTestEvent],
+    [hitTestClientPoint],
+  );
+
+  const handleSelectFit = useCallback(() => {
+    setZoomMode('fit');
+    setPanOffset({ x: 0, y: 0 });
+  }, []);
+
+  const handleStepZoom = useCallback(
+    (delta: number) => {
+      const next = clampManualZoom(Math.round((effectiveZoom + delta) * 20) / 20);
+      setZoomMode('manual');
+      setManualZoom(next);
+    },
+    [effectiveZoom],
   );
 
   const handleShuffleCrew = useCallback(() => {
     simulation.randomizeAllAvatars();
     setRenderVersion((v) => v + 1);
   }, [simulation]);
-
-  const sceneMetrics = useMemo(
-    () => simulation.getMetrics({ scale: zoom }),
-    [simulation, zoom],
-  );
-  const canvasWidth = sceneMetrics.canvasWidth;
-  const canvasHeight = sceneMetrics.canvasHeight;
 
   const inspectedCardFull = useMemo(() => {
     if (!inspectedActor?.currentCard) {
@@ -495,6 +717,7 @@ export function PixelStudio({
   return (
     <section
       aria-label="Bureauhaus Pixel Studio"
+      data-demo-crew={showDemoCrew ? 'true' : 'false'}
       className="flex min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]"
     >
       {/* Studio HUD Controls Bar */}
@@ -567,26 +790,82 @@ export function PixelStudio({
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="Studio integer zoom"
+            aria-label="Studio zoom and pan controls"
             className="flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5"
           >
             <ZoomIn className="ml-1.5 h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
-            {ZOOM_LEVELS.map((level) => (
-              <button
-                key={level}
-                type="button"
-                aria-pressed={zoom === level}
-                onClick={() => setZoom(level)}
-                className={`rounded px-2 py-1 text-[11px] tabular-nums transition-colors ${
-                  zoom === level
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
-                }`}
-              >
-                {String(level)}x
-              </button>
-            ))}
+            <button
+              type="button"
+              aria-pressed={zoomMode === 'fit'}
+              onClick={handleSelectFit}
+              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
+                zoomMode === 'fit'
+                  ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                  : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+              }`}
+            >
+              <Maximize2 className="h-3 w-3" />
+              Fit
+            </button>
+            {ZOOM_PRESET_LEVELS.map((level) => {
+              const active =
+                zoomMode === 'manual' && Math.abs(manualZoom - level) < 0.01;
+              return (
+                <button
+                  key={level}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setZoomMode('manual');
+                    setManualZoom(level);
+                  }}
+                  className={`rounded px-2 py-1 text-[11px] tabular-nums transition-colors ${
+                    active
+                      ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                      : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                  }`}
+                >
+                  {String(level)}x
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              aria-label="Zoom out"
+              disabled={effectiveZoom <= MIN_MANUAL_ZOOM + 0.01}
+              onClick={() => handleStepZoom(-0.25)}
+              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-40"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-[3.25rem] text-center text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
+              {String(Math.round(effectiveZoom * 100))}%
+            </span>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              disabled={effectiveZoom >= MAX_MANUAL_ZOOM - 0.01}
+              onClick={() => handleStepZoom(0.25)}
+              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowDemoCrew((prev) => !prev)}
+            aria-pressed={showDemoCrew}
+            data-demo-crew={showDemoCrew ? 'true' : 'false'}
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors ${
+              showDemoCrew
+                ? 'border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.16)] text-[#2bb3a3]'
+                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Demo Crew
+          </button>
 
           <button
             type="button"
@@ -635,29 +914,56 @@ export function PixelStudio({
 
       {/* Main Studio Floor + Seat & Artifact Inspector Drawer */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[#060708] p-4">
-          <div className="flex max-w-full items-center justify-center rounded-md border border-[var(--bh-border-hairline)] bg-[#0b0c10] p-1.5 shadow-2xl">
-            <canvas
-              ref={sceneCanvasRef}
-              width={canvasWidth}
-              height={canvasHeight}
-              onMouseMove={handleCanvasMouseMove}
-              onMouseLeave={() => setHoveredTarget(null)}
-              onClick={handleCanvasClick}
-              aria-label="Bureauhaus Pixel Studio Canvas"
-              className={hoveredTarget ? 'block cursor-pointer' : 'block cursor-default'}
-              style={{
-                width: `min(100%, ${String(canvasWidth)}px, calc((100vh - 14rem) * ${String(canvasWidth)} / ${String(canvasHeight)}))`,
-                height: 'auto',
-                aspectRatio: `${String(canvasWidth)} / ${String(canvasHeight)}`,
-                imageRendering: 'pixelated',
-              }}
-            />
+        <div className="flex min-h-0 flex-1 flex-col bg-[#060708]">
+          <div
+            ref={viewportRef}
+            onMouseDown={handleViewportMouseDown}
+            onDoubleClick={() => setPanOffset({ x: 0, y: 0 })}
+            className={`relative flex-1 min-h-0 overflow-hidden bg-[#060708] select-none ${
+              isPanning ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
+            <div className="flex h-full w-full items-center justify-center">
+              <div
+                style={{
+                  transform: `translate3d(${String(panOffset.x)}px, ${String(panOffset.y)}px, 0)`,
+                }}
+              >
+                <canvas
+                  ref={sceneCanvasRef}
+                  width={canvasWidth}
+                  height={canvasHeight}
+                  onMouseMove={handleCanvasMouseMove}
+                  onMouseLeave={() => setHoveredTarget(null)}
+                  onClick={handleCanvasClick}
+                  aria-label="Bureauhaus Pixel Studio Canvas"
+                  className={
+                    isPanning
+                      ? 'block cursor-grabbing'
+                      : hoveredTarget
+                        ? 'block cursor-pointer'
+                        : 'block cursor-grab'
+                  }
+                  style={{
+                    width: `${String(displayWidth)}px`,
+                    height: `${String(displayHeight)}px`,
+                    imageRendering: 'pixelated',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div
+              className="pointer-events-none absolute bottom-2 right-3 rounded border border-[var(--bh-border-hairline)] bg-[rgba(11,12,16,0.82)] px-2 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              {zoomMode === 'fit' ? 'Fit' : `${String(Math.round(effectiveZoom * 100))}%`} · Scroll to zoom · Drag to pan · Dbl-click reset
+            </div>
           </div>
 
           {/* Quick Crew Roster Pills */}
           <div
-            className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px]"
+            className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 text-[11px]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             {actors.map((actor) => {
@@ -668,10 +974,10 @@ export function PixelStudio({
                   key={actor.agentId}
                   type="button"
                   onClick={() => setPinnedTarget({ type: 'agent', agentId: actor.agentId })}
-                  className="inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 transition-colors"
                   style={{
                     borderColor: selected ? hue : 'var(--bh-border-hairline)',
-                    backgroundColor: selected ? `${hue}22` : 'var(--bh-bg-surface)',
+                    backgroundColor: selected ? `${hue}22` : 'var(--bh-bg-canvas)',
                     color: selected ? 'var(--bh-text-primary)' : 'var(--bh-text-secondary)',
                   }}
                 >
@@ -687,7 +993,7 @@ export function PixelStudio({
               );
             })}
             {reducedMotion && (
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-muted)]">
+              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--bh-text-muted)]">
                 reduced-motion
               </span>
             )}
