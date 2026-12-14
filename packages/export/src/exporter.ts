@@ -88,11 +88,57 @@ function canonicalizeJsonString(raw: string): string {
 }
 
 function canonicalizeCard(card: Card): Card {
-  return sortKeysDeep({
-    ...card,
+  const canonical: Card = {
+    id: card.id,
+    title: card.title,
     description: normalizeLf(card.description),
+    column: card.column,
+    priority: card.priority,
+    rank: card.rank,
+    department: card.department,
+    repo: card.repo,
+    branch: card.branch,
+    worktree_path: card.worktree_path,
+    pr_url: card.pr_url,
+    target_release: card.target_release,
+    semver_bump: card.semver_bump,
+    version: card.version,
+    reclaim_count: card.reclaim_count,
+    max_reclaims: card.max_reclaims,
+    tags: card.tags,
     metadata_json: canonicalizeJsonString(card.metadata_json),
-  });
+    created_at: card.created_at,
+    updated_at: card.updated_at,
+  };
+
+  if (typeof card.completion_summary === 'string' && card.completion_summary.trim().length > 0) {
+    canonical.completion_summary = normalizeLf(card.completion_summary);
+  }
+  if (typeof card.started_at === 'string' && card.started_at.length > 0) {
+    canonical.started_at = card.started_at;
+  }
+  if (typeof card.completed_at === 'string' && card.completed_at.length > 0) {
+    canonical.completed_at = card.completed_at;
+  }
+  if (typeof card.elapsed_ms === 'number' && Number.isFinite(card.elapsed_ms)) {
+    canonical.elapsed_ms = card.elapsed_ms;
+  }
+  if (
+    typeof card.active_work_ms === 'number' &&
+    Number.isFinite(card.active_work_ms) &&
+    card.active_work_ms > 0
+  ) {
+    canonical.active_work_ms = card.active_work_ms;
+  }
+  if (
+    typeof card.waiting_ms === 'number' &&
+    Number.isFinite(card.waiting_ms) &&
+    card.waiting_ms > 0
+  ) {
+    canonical.waiting_ms = card.waiting_ms;
+  }
+
+  return sortKeysDeep(canonical);
 }
 
 function canonicalizeDecision(decision: Decision): Decision {
@@ -197,6 +243,24 @@ export function formatCardMarkdown(card: Card, dependsOn: ReadonlyArray<string>)
     version: canonical.version,
     worktree_path: canonical.worktree_path,
   };
+  if (canonical.completion_summary !== undefined) {
+    frontmatter.completion_summary = canonical.completion_summary;
+  }
+  if (canonical.started_at !== undefined) {
+    frontmatter.started_at = canonical.started_at;
+  }
+  if (canonical.completed_at !== undefined) {
+    frontmatter.completed_at = canonical.completed_at;
+  }
+  if (canonical.elapsed_ms !== undefined) {
+    frontmatter.elapsed_ms = canonical.elapsed_ms;
+  }
+  if (canonical.active_work_ms !== undefined) {
+    frontmatter.active_work_ms = canonical.active_work_ms;
+  }
+  if (canonical.waiting_ms !== undefined) {
+    frontmatter.waiting_ms = canonical.waiting_ms;
+  }
   return stringifyFrontmatter(frontmatter, canonical.description);
 }
 
