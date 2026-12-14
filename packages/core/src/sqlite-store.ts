@@ -7,6 +7,7 @@ import {
   createBureauhausError,
   dagCycleError,
   deadLetteredError,
+  decisionApprovalRequiredError,
   leaseExpiredError,
   leaseSupersededError,
   notFoundError,
@@ -66,6 +67,9 @@ import type {
   CardColumn,
   CardComment,
   CardDependency,
+  CardWorkMetrics,
+  CardWorkSegment,
+  CardWorkSegmentKind,
   ClaimTaskInput,
   ClaimTaskOutput,
   ColumnCounts,
@@ -85,6 +89,7 @@ import type {
   NextTaskCandidate,
   NextTaskInput,
   NextTaskOutput,
+  PendingDecisionSummary,
   PendingFeedbackCard,
   PolicyRuleSummary,
   PostProgressInput,
@@ -99,6 +104,9 @@ import type {
   ReleaseTaskOutput,
   RequestReviewInput,
   RequestReviewOutput,
+  WorkMetricsFilter,
+  WorkMetricsOutput,
+  WorkState,
 } from './types.js';
 
 const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
@@ -190,8 +198,23 @@ interface CardRow {
   last_human_edit_version: number;
   last_human_edit_seq: number;
   last_agent_sync_seq: number;
+  completion_summary: string;
+  started_at: string | null;
+  completed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface CardWorkSegmentRow {
+  id: string;
+  card_id: string;
+  agent_id: string;
+  session_id: string;
+  lease_token: number;
+  kind: CardWorkSegmentKind;
+  started_at: string;
+  ended_at: string | null;
+  note: string;
 }
 
 interface LeaseRow {
@@ -274,8 +297,25 @@ function mapCardRow(row: CardRow): Card {
     max_reclaims: row.max_reclaims,
     tags: JSON.parse(row.tags_json) as string[],
     metadata_json: row.metadata_json,
+    completion_summary: row.completion_summary ?? '',
+    started_at: row.started_at ?? null,
+    completed_at: row.completed_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
+  };
+}
+
+function mapWorkSegmentRow(row: CardWorkSegmentRow): CardWorkSegment {
+  return {
+    id: row.id,
+    card_id: row.card_id,
+    agent_id: row.agent_id,
+    session_id: row.session_id,
+    lease_token: row.lease_token,
+    kind: row.kind,
+    started_at: row.started_at,
+    ended_at: row.ended_at,
+    note: row.note,
   };
 }
 
@@ -508,11 +548,310 @@ export class SqliteStore implements Store {
 
   private getCardSync(id: string): Card | null {
     const row = this.getCardRowSync(id);
-    return row ? mapCardRow(row) : null;
+    return row ? this.enrichCardSync(mapCardRow(row)) : null;
   }
 
   private getCardOrThrowSync(id: string): Card {
-    return mapCardRow(this.getCardRowOrThrowSync(id));
+    return this.enrichCardSync(mapCardRow(this.getCardRowOrThrowSync(id)));
+  }
+
+  private listCardWorkSegmentsSync(cardId?: string): CardWorkSegment[] {
+    const rows = cardId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM card_work_segments WHERE card_id = ? ORDER BY started_at ASC, rowid ASC',
+          )
+          .all(cardId) as unknown as CardWorkSegmentRow[])
+      : (this.db
+          .prepare('SELECT * FROM card_work_segments ORDER BY started_at ASC, rowid ASC')
+          .all() as unknown as CardWorkSegmentRow[]);
+    return rows.map(mapWorkSegmentRow);
+  }
+
+  private getOpenWorkSegmentSync(cardId: string): CardWorkSegment | null {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM card_work_segments WHERE card_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
+      )
+      .get(cardId) as CardWorkSegmentRow | undefined;
+    return row ? mapWorkSegmentRow(row) : null;
+  }
+
+  private closeOpenWorkSegmentsInTx(cardId: string, endedAt: string): void {
+    this.db
+      .prepare('UPDATE card_work_segments SET ended_at = ? WHERE card_id = ? AND ended_at IS NULL')
+      .run(endedAt, cardId);
+  }
+
+  private openWorkSegmentInTx(params: {
+    card_id: string;
+    agent_id: string;
+    session_id: string;
+    lease_token: number;
+    kind: CardWorkSegmentKind;
+    started_at: string;
+    note?: string | undefined;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO card_work_segments (
+           id, card_id, agent_id, session_id, lease_token, kind, started_at, ended_at, note
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(
+        createId('seg'),
+        params.card_id,
+        params.agent_id,
+        params.session_id,
+        params.lease_token,
+        params.kind,
+        params.started_at,
+        params.note ?? '',
+      );
+  }
+
+  private applyWorkStateTransitionInTx(params: {
+    cardId: string;
+    agentId: string;
+    sessionId: string;
+    leaseToken: number;
+    workState?: WorkState | undefined;
+    nowIso: string;
+    note?: string | undefined;
+  }): void {
+    const openSeg = this.getOpenWorkSegmentSync(params.cardId);
+    if (params.workState === 'waiting_for_input') {
+      if (openSeg?.kind !== 'waiting_input') {
+        this.closeOpenWorkSegmentsInTx(params.cardId, params.nowIso);
+        this.openWorkSegmentInTx({
+          card_id: params.cardId,
+          agent_id: params.agentId,
+          session_id: params.sessionId,
+          lease_token: params.leaseToken,
+          kind: 'waiting_input',
+          started_at: params.nowIso,
+          note: params.note,
+        });
+      }
+      return;
+    }
+
+    if (params.workState === 'working' || openSeg?.kind === 'waiting_input') {
+      if (openSeg?.kind !== 'working') {
+        this.closeOpenWorkSegmentsInTx(params.cardId, params.nowIso);
+        this.openWorkSegmentInTx({
+          card_id: params.cardId,
+          agent_id: params.agentId,
+          session_id: params.sessionId,
+          lease_token: params.leaseToken,
+          kind: 'working',
+          started_at: params.nowIso,
+          note: params.note,
+        });
+      }
+    }
+  }
+
+  private computeTimingBreakdownSync(
+    card: Pick<Card, 'started_at' | 'completed_at'>,
+    segments: readonly CardWorkSegment[],
+    nowMs: number,
+  ): {
+    elapsed_ms: number | null;
+    active_work_ms: number;
+    waiting_ms: number;
+    waiting_input_ms: number;
+    blocked_ms: number;
+    review_ms: number;
+  } {
+    const elapsed_ms =
+      card.started_at !== null && card.started_at !== undefined
+        ? Math.max(
+            0,
+            Math.round(
+              (card.completed_at !== null && card.completed_at !== undefined
+                ? Date.parse(card.completed_at)
+                : nowMs) - Date.parse(card.started_at),
+            ),
+          )
+        : null;
+
+    let active_work_ms = 0;
+    let waiting_input_ms = 0;
+    let blocked_ms = 0;
+    let review_ms = 0;
+
+    for (const seg of segments) {
+      const startMs = Date.parse(seg.started_at);
+      const endMs = seg.ended_at !== null ? Date.parse(seg.ended_at) : nowMs;
+      const duration = Math.max(0, Math.round(endMs - startMs));
+      if (seg.kind === 'working') {
+        active_work_ms += duration;
+      } else if (seg.kind === 'waiting_input') {
+        waiting_input_ms += duration;
+      } else if (seg.kind === 'blocked') {
+        blocked_ms += duration;
+      } else if (seg.kind === 'review') {
+        review_ms += duration;
+      }
+    }
+
+    return {
+      elapsed_ms,
+      active_work_ms,
+      waiting_ms: waiting_input_ms + blocked_ms + review_ms,
+      waiting_input_ms,
+      blocked_ms,
+      review_ms,
+    };
+  }
+
+  private enrichCardSync(
+    card: Card,
+    segments?: readonly CardWorkSegment[],
+    nowMs: number = this.now().getTime(),
+  ): Card {
+    const segs = segments ?? this.listCardWorkSegmentsSync(card.id);
+    const timing = this.computeTimingBreakdownSync(
+      {
+        started_at: card.started_at ?? null,
+        completed_at: card.completed_at ?? null,
+      },
+      segs,
+      nowMs,
+    );
+    return {
+      ...card,
+      elapsed_ms: timing.elapsed_ms,
+      active_work_ms: timing.active_work_ms,
+      waiting_ms: timing.waiting_ms,
+    };
+  }
+
+  private enrichCardsSync(cards: readonly Card[], nowMs: number = this.now().getTime()): Card[] {
+    if (cards.length === 0) {
+      return [];
+    }
+    const allSegments = this.listCardWorkSegmentsSync();
+    const byCard = new Map<string, CardWorkSegment[]>();
+    for (const seg of allSegments) {
+      const list = byCard.get(seg.card_id);
+      if (list) {
+        list.push(seg);
+      } else {
+        byCard.set(seg.card_id, [seg]);
+      }
+    }
+    return cards.map((card) =>
+      this.enrichCardSync(card, byCard.get(card.id) ?? [], nowMs),
+    );
+  }
+
+  private isDecisionGateEnabledSync(): boolean {
+    const row = this.db
+      .prepare('SELECT config_json FROM board_meta ORDER BY created_at ASC LIMIT 1')
+      .get() as { config_json: string } | undefined;
+    if (!row) {
+      return true;
+    }
+    try {
+      const parsed = JSON.parse(row.config_json) as { enforce_decision_gate?: unknown };
+      return parsed?.enforce_decision_gate !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private listPendingDecisionsSync(filter?: {
+    department?: string | undefined;
+    repo?: string | undefined;
+  }): PendingDecisionSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, title, scope, scope_target, status, rule_kind, rule_key
+         FROM decisions
+         WHERE status IN ('proposed', 'conflict')
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as unknown as PendingDecisionSummary[];
+    const mapped = rows.map(mapPlainObject);
+    if (filter?.department === undefined && filter?.repo === undefined) {
+      return mapped;
+    }
+    return mapped.filter((d) => {
+      if (d.scope === 'global') {
+        return true;
+      }
+      if (d.scope === 'department') {
+        return (
+          filter.department === undefined ||
+          d.scope_target === null ||
+          d.scope_target === filter.department
+        );
+      }
+      if (d.scope === 'repo') {
+        return (
+          filter.repo === undefined ||
+          d.scope_target === null ||
+          d.scope_target === filter.repo
+        );
+      }
+      return true;
+    });
+  }
+
+  private findBlockingPendingDecisionsForCardSync(
+    card: Pick<Card, 'repo' | 'department'>,
+    overrideDept?: string | undefined,
+  ): PendingDecisionSummary[] {
+    const effectiveDept = card.department ?? overrideDept ?? null;
+    const rows = this.db
+      .prepare(
+        `SELECT id, title, scope, scope_target, status, rule_kind, rule_key
+         FROM decisions
+         WHERE status IN ('proposed', 'conflict')
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as unknown as PendingDecisionSummary[];
+
+    return rows.map(mapPlainObject).filter((d) => {
+      if (d.scope === 'global') {
+        return true;
+      }
+      if (d.scope === 'repo') {
+        return (
+          d.scope_target === null ||
+          (card.repo !== null && d.scope_target === card.repo)
+        );
+      }
+      if (d.scope === 'department') {
+        return (
+          d.scope_target === null ||
+          (effectiveDept !== null && d.scope_target === effectiveDept)
+        );
+      }
+      return false;
+    });
+  }
+
+  private assertDecisionGateForClaimSync(
+    card: Card,
+    overrideDept?: string | undefined,
+  ): void {
+    if (!this.isDecisionGateEnabledSync()) {
+      return;
+    }
+    const pending = this.findBlockingPendingDecisionsForCardSync(card, overrideDept);
+    if (pending.length > 0) {
+      throw decisionApprovalRequiredError(
+        `Cannot claim card '${card.id}' while ${pending.length} matching decision(s) await approval`,
+        {
+          card_id: card.id,
+          pending_decision_ids: pending.map((d) => d.id),
+          pending_decisions: pending,
+        },
+      );
+    }
   }
 
   private listAllDependenciesSync(): CardDependency[] {
@@ -1097,11 +1436,13 @@ export class SqliteStore implements Store {
   }
 
   private computeReadySync(options?: ComputeReadyOptions): Card[] {
-    const allCards = (
-      this.db
-        .prepare('SELECT * FROM cards ORDER BY rank ASC, created_at ASC, id ASC')
-        .all() as unknown as CardRow[]
-    ).map(mapCardRow);
+    const allCards = this.enrichCardsSync(
+      (
+        this.db
+          .prepare('SELECT * FROM cards ORDER BY rank ASC, created_at ASC, id ASC')
+          .all() as unknown as CardRow[]
+      ).map(mapCardRow),
+    );
     const allDeps = this.listAllDependenciesSync();
     const activeLeaseRows = this.db
       .prepare("SELECT card_id FROM leases WHERE status = 'active'")
@@ -1350,6 +1691,10 @@ export class SqliteStore implements Store {
       repo: query.repo,
       target_release: query.target_release,
     });
+    const pendingDecisions = this.listPendingDecisionsSync({
+      department: query.department,
+      repo: query.repo,
+    });
 
     const output: BoardSnapshotOutput = {
       counts,
@@ -1360,6 +1705,9 @@ export class SqliteStore implements Store {
       truncated,
       ...(pendingFeedbackCards.length > 0
         ? { pending_feedback_cards: pendingFeedbackCards }
+        : {}),
+      ...(pendingDecisions.length > 0
+        ? { pending_decisions: pendingDecisions }
         : {}),
     };
 
@@ -1408,6 +1756,8 @@ export class SqliteStore implements Store {
       const rank = input.rank ?? nextLexRank(lastRankRow?.rank ?? null);
       const tags = input.tags ?? [];
       const metadataJson = input.metadata_json ?? '{}';
+      const initialStartedAt = column === 'in_progress' ? nowIso : null;
+      const initialCompletedAt = column === 'done' ? nowIso : null;
 
       const inserted = this.db
         .prepare(
@@ -1415,8 +1765,8 @@ export class SqliteStore implements Store {
              id, title, description, "column", priority, rank,
              department, repo, branch, worktree_path, pr_url, target_release,
              semver_bump, version, reclaim_count, max_reclaims,
-             tags_json, metadata_json, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)
+             tags_json, metadata_json, started_at, completed_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)
            RETURNING *`,
         )
         .get(
@@ -1436,6 +1786,8 @@ export class SqliteStore implements Store {
           input.max_reclaims ?? 3,
           JSON.stringify(tags),
           metadataJson,
+          initialStartedAt,
+          initialCompletedAt,
           nowIso,
           nowIso,
         ) as unknown as CardRow;
@@ -1455,7 +1807,7 @@ export class SqliteStore implements Store {
         insertDepStmt.run(id, depId, nowIso);
       }
 
-      const card = mapCardRow(inserted);
+      const card = this.enrichCardSync(mapCardRow(inserted), []);
       this.upsertAgentActivitySync(actor, {
         department_id: card.department,
         nowIso,
@@ -1541,7 +1893,7 @@ export class SqliteStore implements Store {
       )
       .all(...params) as unknown as CardRow[];
 
-    return rows.map(mapCardRow);
+    return this.enrichCardsSync(rows.map(mapCardRow));
   }
 
   async updateCard(
@@ -1580,6 +1932,51 @@ export class SqliteStore implements Store {
       const nowIso = this.nowIso();
       const nextColumn = input.column ?? existing.column;
       const nextTags = input.tags ?? existing.tags;
+      const columnChanged = nextColumn !== existing.column;
+      const activeLease = this.getActiveLeaseSync(existing.id);
+
+      let nextStartedAt = existing.started_at ?? null;
+      let nextCompletedAt = existing.completed_at ?? null;
+      if (columnChanged) {
+        this.closeOpenWorkSegmentsInTx(existing.id, nowIso);
+        if (nextColumn === 'in_progress') {
+          nextStartedAt = existing.started_at ?? nowIso;
+          if (activeLease) {
+            this.openWorkSegmentInTx({
+              card_id: existing.id,
+              agent_id: activeLease.agent_id,
+              session_id: activeLease.session_id,
+              lease_token: activeLease.lease_token,
+              kind: 'working',
+              started_at: nowIso,
+            });
+          }
+        } else if (nextColumn === 'blocked') {
+          this.openWorkSegmentInTx({
+            card_id: existing.id,
+            agent_id: activeLease?.agent_id ?? actor.actor_id,
+            session_id: activeLease?.session_id ?? actor.session_id ?? 'manual',
+            lease_token: activeLease?.lease_token ?? 0,
+            kind: 'blocked',
+            started_at: nowIso,
+          });
+        } else if (nextColumn === 'review') {
+          this.openWorkSegmentInTx({
+            card_id: existing.id,
+            agent_id: activeLease?.agent_id ?? actor.actor_id,
+            session_id: activeLease?.session_id ?? actor.session_id ?? 'manual',
+            lease_token: activeLease?.lease_token ?? 0,
+            kind: 'review',
+            started_at: nowIso,
+          });
+        }
+
+        if (nextColumn === 'done') {
+          nextCompletedAt = existing.completed_at ?? nowIso;
+        } else if (nextColumn !== 'archived') {
+          nextCompletedAt = null;
+        }
+      }
 
       const updatedRow = this.db
         .prepare(
@@ -1599,6 +1996,8 @@ export class SqliteStore implements Store {
                max_reclaims = ?,
                tags_json = ?,
                metadata_json = ?,
+               started_at = ?,
+               completed_at = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -1620,6 +2019,8 @@ export class SqliteStore implements Store {
           input.max_reclaims ?? existing.max_reclaims,
           JSON.stringify(nextTags),
           input.metadata_json ?? existing.metadata_json,
+          nextStartedAt,
+          nextCompletedAt,
           nowIso,
           input.id,
           input.expected_version,
@@ -1632,7 +2033,7 @@ export class SqliteStore implements Store {
         });
       }
 
-      const updatedCard = mapCardRow(updatedRow);
+      const updatedCard = this.enrichCardSync(mapCardRow(updatedRow));
       const eventType =
         nextColumn !== existing.column
           ? EVENT_TYPES.CARD_MOVED
@@ -1654,7 +2055,6 @@ export class SqliteStore implements Store {
       });
 
       if (actor.actor_type === 'user') {
-        const activeLease = this.getActiveLeaseSync(updatedCard.id);
         const markNeedsSync =
           !activeLease &&
           (existing.column === 'review' ||
@@ -1925,6 +2325,10 @@ export class SqliteStore implements Store {
       repo: input.repo,
       target_release: input.target_release,
     });
+    const pendingDecisions = this.listPendingDecisionsSync({
+      department: input.department,
+      repo: input.repo,
+    });
 
     return {
       candidates,
@@ -1936,6 +2340,9 @@ export class SqliteStore implements Store {
       },
       ...(pendingFeedbackCards.length > 0
         ? { pending_feedback_cards: pendingFeedbackCards }
+        : {}),
+      ...(pendingDecisions.length > 0
+        ? { pending_decisions: pendingDecisions }
         : {}),
     };
   }
@@ -2010,6 +2417,8 @@ export class SqliteStore implements Store {
         { card_id: card.id, blocked_by: blockedBy },
       );
     }
+
+    this.assertDecisionGateForClaimSync(card, input.department);
 
     const effectiveDeptId = card.department ?? input.department ?? null;
     const department = effectiveDeptId ? this.getDepartmentSync(effectiveDeptId) : null;
@@ -2120,12 +2529,13 @@ export class SqliteStore implements Store {
           `UPDATE cards
            SET "column" = 'in_progress',
                needs_agent_sync = 0,
+               started_at = COALESCE(started_at, ?),
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
            RETURNING *`,
         )
-        .get(nowIso, card.id, card.version) as unknown as CardRow | undefined;
+        .get(nowIso, nowIso, card.id, card.version) as unknown as CardRow | undefined;
 
       if (!updatedCardRow) {
         throw alreadyClaimedError(`Card '${card.id}' was modified concurrently`, {
@@ -2133,7 +2543,17 @@ export class SqliteStore implements Store {
         });
       }
 
-      const afterCard = mapCardRow(updatedCardRow);
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+      this.openWorkSegmentInTx({
+        card_id: card.id,
+        agent_id: input.agent_id,
+        session_id: input.session_id,
+        lease_token: leaseToken,
+        kind: 'working',
+        started_at: nowIso,
+      });
+
+      const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
       this.upsertAgentActivitySync(
         {
           ...actor,
@@ -2258,6 +2678,16 @@ export class SqliteStore implements Store {
         )
         .run(leaseExpiresAt, nowIso, latestArtifactId, lease.id);
 
+      this.applyWorkStateTransitionInTx({
+        cardId: input.card_id,
+        agentId: input.agent_id,
+        sessionId: input.session_id,
+        leaseToken: lease.lease_token,
+        workState: input.work_state,
+        nowIso,
+        note: input.progress_note,
+      });
+
       const inbox = this.syncLeaseAckAndBuildInboxInTx(
         cardRow,
         leaseRow,
@@ -2293,6 +2723,7 @@ export class SqliteStore implements Store {
           lease_expires_at: leaseExpiresAt,
           latest_artifact_id: latestArtifactId,
           progress_note: input.progress_note ?? null,
+          work_state: input.work_state ?? null,
         }),
         created_at: nowIso,
       });
@@ -2366,6 +2797,16 @@ export class SqliteStore implements Store {
         }
       }
 
+      this.applyWorkStateTransitionInTx({
+        cardId: input.card_id,
+        agentId: input.agent_id,
+        sessionId: input.session_id,
+        leaseToken: lease.lease_token,
+        workState: input.work_state,
+        nowIso,
+        note: input.summary,
+      });
+
       const inbox = this.syncLeaseAckAndBuildInboxInTx(
         cardRow,
         leaseRow,
@@ -2400,6 +2841,7 @@ export class SqliteStore implements Store {
           lease_token: lease.lease_token,
           summary: input.summary,
           percent_complete: input.percent_complete ?? null,
+          work_state: input.work_state ?? null,
           artifact_ids: artifactIds,
           metadata: input.metadata ?? null,
         }),
@@ -2553,6 +2995,7 @@ export class SqliteStore implements Store {
       }
 
       const nowIso = this.nowIso();
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
       const activeLease = this.getActiveLeaseSync(card.id);
       if (activeLease) {
         this.db
@@ -2596,7 +3039,7 @@ export class SqliteStore implements Store {
         });
       }
 
-      const afterCard = mapCardRow(updatedRow);
+      const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
       const moveEvent = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_MOVED,
         entity_type: 'card',
@@ -2791,11 +3234,17 @@ export class SqliteStore implements Store {
         }
       }
 
+      const nextCompletionSummary =
+        input.summary !== undefined && input.summary.trim().length > 0
+          ? input.summary
+          : cardRow.completion_summary;
+
       const updatedRow = this.db
         .prepare(
           `UPDATE cards
            SET "column" = 'review',
                pr_url = ?,
+               completion_summary = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -2803,6 +3252,7 @@ export class SqliteStore implements Store {
         )
         .get(
           input.pr_url ?? card.pr_url,
+          nextCompletionSummary,
           nowIso,
           card.id,
           card.version,
@@ -2814,7 +3264,18 @@ export class SqliteStore implements Store {
         });
       }
 
-      const afterCard = mapCardRow(updatedRow);
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+      this.openWorkSegmentInTx({
+        card_id: card.id,
+        agent_id: input.agent_id,
+        session_id: input.session_id,
+        lease_token: lease.lease_token,
+        kind: 'review',
+        started_at: nowIso,
+        note: input.summary ?? '',
+      });
+
+      const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
       const lastArtifactId =
         artifactIds.length > 0 ? artifactIds[artifactIds.length - 1] ?? null : null;
       this.upsertAgentActivitySync(
@@ -3068,11 +3529,21 @@ export class SqliteStore implements Store {
         .prepare("UPDATE leases SET status = 'completed' WHERE id = ?")
         .run(lease.id);
 
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+
+      const nextCompletionSummary =
+        input.summary !== undefined && input.summary.trim().length > 0
+          ? input.summary
+          : cardRow.completion_summary;
+
       const updatedCardRow = this.db
         .prepare(
           `UPDATE cards
            SET "column" = 'done',
                pr_url = ?,
+               completion_summary = ?,
+               started_at = COALESCE(started_at, ?),
+               completed_at = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -3080,6 +3551,9 @@ export class SqliteStore implements Store {
         )
         .get(
           input.pr_url ?? card.pr_url,
+          nextCompletionSummary,
+          lease.created_at,
+          nowIso,
           nowIso,
           card.id,
           card.version,
@@ -3091,7 +3565,7 @@ export class SqliteStore implements Store {
         });
       }
 
-      const afterCard = mapCardRow(updatedCardRow);
+      const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
       this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso, 'idle', actor);
 
       if (receipt.verification_mode === 'verified') {
@@ -3199,6 +3673,19 @@ export class SqliteStore implements Store {
         .prepare("UPDATE leases SET status = 'released' WHERE id = ?")
         .run(lease.id);
 
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+      if (targetColumn === 'blocked') {
+        this.openWorkSegmentInTx({
+          card_id: card.id,
+          agent_id: input.agent_id,
+          session_id: input.session_id,
+          lease_token: lease.lease_token,
+          kind: 'blocked',
+          started_at: nowIso,
+          note: input.reason ?? '',
+        });
+      }
+
       const updatedRow = this.db
         .prepare(
           `UPDATE cards
@@ -3216,7 +3703,7 @@ export class SqliteStore implements Store {
         });
       }
 
-      const afterCard = mapCardRow(updatedRow);
+      const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
       const nextAgentStatus: AgentStatus =
         targetColumn === 'blocked' ? 'blocked' : 'idle';
       this.releaseAgentFromCardInTx(
@@ -3295,10 +3782,24 @@ export class SqliteStore implements Store {
           .prepare("UPDATE leases SET status = 'expired' WHERE id = ?")
           .run(lease.id);
 
+        this.closeOpenWorkSegmentsInTx(lease.card_id, nowIso);
+
         const card = this.getCardOrThrowSync(lease.card_id);
         const nextReclaimCount = card.reclaim_count + 1;
         const deadLettered = nextReclaimCount >= card.max_reclaims;
         const nextColumn: CardColumn = deadLettered ? 'blocked' : 'ready';
+
+        if (deadLettered) {
+          this.openWorkSegmentInTx({
+            card_id: card.id,
+            agent_id: lease.agent_id,
+            session_id: lease.session_id,
+            lease_token: lease.lease_token,
+            kind: 'blocked',
+            started_at: nowIso,
+            note: 'dead-lettered after max_reclaims',
+          });
+        }
 
         const updatedCardRow = this.db
           .prepare(
@@ -3312,7 +3813,7 @@ export class SqliteStore implements Store {
           )
           .get(nextColumn, nextReclaimCount, nowIso, card.id) as unknown as CardRow;
 
-        const afterCard = mapCardRow(updatedCardRow);
+        const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
         this.releaseAgentFromCardInTx(lease.agent_id, card.id, nowIso);
 
         const event = this.appendEventInTx({
@@ -3380,6 +3881,118 @@ export class SqliteStore implements Store {
       .all(...params) as unknown as LeaseRow[];
 
     return rows.map(mapLeaseRow);
+  }
+
+  async getWorkMetrics(filter: WorkMetricsFilter = {}): Promise<WorkMetricsOutput> {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (filter.card_id !== undefined) {
+      clauses.push('id = ?');
+      params.push(filter.card_id);
+    }
+    if (filter.department !== undefined) {
+      clauses.push('department = ?');
+      params.push(filter.department);
+    }
+    if (filter.repo !== undefined) {
+      clauses.push('repo = ?');
+      params.push(filter.repo);
+    }
+    if (filter.column !== undefined) {
+      clauses.push('"column" = ?');
+      params.push(filter.column);
+    }
+
+    const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const cardRows = (
+      this.db
+        .prepare(`SELECT * FROM cards ${whereClause} ORDER BY rank ASC, created_at ASC, id ASC`)
+        .all(...params) as unknown as CardRow[]
+    ).map(mapCardRow);
+
+    const allSegments = this.listCardWorkSegmentsSync(filter.card_id);
+    const segmentsByCard = new Map<string, CardWorkSegment[]>();
+    for (const seg of allSegments) {
+      if (filter.agent_id !== undefined && seg.agent_id !== filter.agent_id) {
+        continue;
+      }
+      const list = segmentsByCard.get(seg.card_id);
+      if (list) {
+        list.push(seg);
+      } else {
+        segmentsByCard.set(seg.card_id, [seg]);
+      }
+    }
+
+    const nowMs = this.now().getTime();
+    const cards: CardWorkMetrics[] = [];
+    let totalElapsedMs = 0;
+    let totalActiveWorkMs = 0;
+    let totalWaitingMs = 0;
+    let completedCount = 0;
+    let elapsedSampleCount = 0;
+    let activeSampleCount = 0;
+
+    for (const card of cardRows) {
+      const segs = segmentsByCard.get(card.id) ?? [];
+      if (filter.agent_id !== undefined && segs.length === 0) {
+        continue;
+      }
+      const timing = this.computeTimingBreakdownSync(
+        {
+          started_at: card.started_at ?? null,
+          completed_at: card.completed_at ?? null,
+        },
+        segs,
+        nowMs,
+      );
+
+      if (card.completed_at !== null && card.completed_at !== undefined) {
+        completedCount += 1;
+      }
+      if (timing.elapsed_ms !== null) {
+        totalElapsedMs += timing.elapsed_ms;
+        elapsedSampleCount += 1;
+      }
+      if ((card.started_at !== null && card.started_at !== undefined) || segs.length > 0) {
+        activeSampleCount += 1;
+      }
+      totalActiveWorkMs += timing.active_work_ms;
+      totalWaitingMs += timing.waiting_ms;
+
+      cards.push({
+        card_id: card.id,
+        title: card.title,
+        column: card.column,
+        department: card.department,
+        repo: card.repo,
+        started_at: card.started_at ?? null,
+        completed_at: card.completed_at ?? null,
+        elapsed_ms: timing.elapsed_ms,
+        active_work_ms: timing.active_work_ms,
+        waiting_ms: timing.waiting_ms,
+        blocked_ms: timing.blocked_ms,
+        review_ms: timing.review_ms,
+        waiting_input_ms: timing.waiting_input_ms,
+        segments: segs,
+      });
+    }
+
+    return {
+      cards,
+      totals: {
+        card_count: cards.length,
+        completed_count: completedCount,
+        elapsed_ms: totalElapsedMs,
+        active_work_ms: totalActiveWorkMs,
+        waiting_ms: totalWaitingMs,
+        avg_elapsed_ms:
+          elapsedSampleCount > 0 ? Math.round(totalElapsedMs / elapsedSampleCount) : null,
+        avg_active_work_ms:
+          activeSampleCount > 0 ? Math.round(totalActiveWorkMs / activeSampleCount) : null,
+      },
+    };
   }
 
   // ==========================================================================

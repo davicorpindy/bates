@@ -17,6 +17,9 @@ import type {
   CardCommentSchema,
   CardDependencySchema,
   CardSchema,
+  CardWorkMetricsSchema,
+  CardWorkSegmentKindSchema,
+  CardWorkSegmentSchema,
   ClaimTaskInputSchema,
   ClaimTaskOutputSchema,
   ColumnCountsSchema,
@@ -46,6 +49,7 @@ import type {
   NextTaskCandidateSchema,
   NextTaskInputSchema,
   NextTaskOutputSchema,
+  PendingDecisionSummarySchema,
   PendingFeedbackCardSchema,
   PolicyRuleSummarySchema,
   PostProgressInputSchema,
@@ -65,6 +69,9 @@ import type {
   RoomZoneSchema,
   SemverBumpSchema,
   VerificationModeSchema,
+  WorkMetricsFilterSchema,
+  WorkMetricsOutputSchema,
+  WorkStateSchema,
 } from './schemas.js';
 
 export type CardColumn = z.infer<typeof CardColumnSchema>;
@@ -80,10 +87,17 @@ export type ReleaseBump = z.infer<typeof ReleaseBumpSchema>;
 export type ReleaseStatus = z.infer<typeof ReleaseStatusSchema>;
 export type AgentStatus = z.infer<typeof AgentStatusSchema>;
 export type AgentRole = z.infer<typeof AgentRoleSchema>;
+export type WorkState = z.infer<typeof WorkStateSchema>;
+export type CardWorkSegmentKind = z.infer<typeof CardWorkSegmentKindSchema>;
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 export type CommentKind = z.infer<typeof CommentKindSchema>;
 
 export type Card = z.infer<typeof CardSchema>;
+export type CardWorkSegment = z.infer<typeof CardWorkSegmentSchema>;
+export type CardWorkMetrics = z.infer<typeof CardWorkMetricsSchema>;
+export type WorkMetricsFilter = z.infer<typeof WorkMetricsFilterSchema>;
+export type WorkMetricsOutput = z.infer<typeof WorkMetricsOutputSchema>;
+export type PendingDecisionSummary = z.infer<typeof PendingDecisionSummarySchema>;
 export type CardDependency = z.infer<typeof CardDependencySchema>;
 export type Lease = z.infer<typeof LeaseSchema>;
 export type ReceiptSubmission = z.infer<typeof ReceiptSubmissionSchema>;

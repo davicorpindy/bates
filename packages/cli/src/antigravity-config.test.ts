@@ -278,6 +278,86 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
     expect(a).toBe(b);
   });
+
+  it('uses nodeExecPath/process.execPath and resolved cliEntryPath on win32 instead of bare bureauhaus', () => {
+    const winNodePath = 'C:\\Program Files\\nodejs\\node.exe';
+    const winCliEntry = 'C:\\Users\\walter\\AppData\\Roaming\\npm\\node_modules\\bureauhaus\\dist\\index.js';
+
+    for (const client of ['antigravity', 'claude', 'gemini'] as const) {
+      const raw = generateClientMcpConfig(client, {
+        platform: 'win32',
+        nodeExecPath: winNodePath,
+        cliEntryPath: winCliEntry,
+        dbPath: 'C:\\repo\\.bureauhaus\\bureauhaus.db',
+      });
+      const parsed = JSON.parse(raw) as {
+        mcpServers: { bureauhaus: { command: string; args: string[] } };
+      };
+      expect(parsed.mcpServers.bureauhaus).toEqual({
+        command: winNodePath,
+        args: [
+          winCliEntry,
+          'mcp',
+          '--db',
+          'C:\\repo\\.bureauhaus\\bureauhaus.db',
+        ],
+      });
+    }
+
+    const codexWinToml = generateClientMcpConfig('codex', {
+      platform: 'win32',
+      nodeExecPath: winNodePath,
+      cliEntryPath: winCliEntry,
+      repoPath: 'C:\\repo',
+    });
+    const codexWinParsed = parseToml(codexWinToml) as {
+      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(codexWinParsed.mcp_servers.bureauhaus).toEqual({
+      command: winNodePath,
+      args: [winCliEntry, 'mcp', '--repo', 'C:\\repo'],
+    });
+
+    const defaultWinEntry = buildClientMcpServerEntry('antigravity', {
+      platform: 'win32',
+      dbPath: 'C:\\repo\\.bureauhaus\\bureauhaus.db',
+    }) as { command: string; args: string[] };
+    expect(defaultWinEntry.command).toBe(process.execPath);
+    expect(defaultWinEntry.command).not.toBe('bureauhaus');
+    expect(defaultWinEntry.args[0]).toMatch(/index\.js$/);
+    expect(defaultWinEntry.args.slice(1)).toEqual([
+      'mcp',
+      '--db',
+      'C:\\repo\\.bureauhaus\\bureauhaus.db',
+    ]);
+
+    const explicitWinCmd = buildClientMcpServerEntry('claude', {
+      platform: 'win32',
+      command: 'C:\\tools\\bureauhaus.exe',
+      cliEntryPath: winCliEntry,
+    }) as { command: string; args: string[] };
+    expect(explicitWinCmd).toEqual({
+      command: 'C:\\tools\\bureauhaus.exe',
+      args: ['mcp'],
+    });
+
+    const posixWithEntry = buildClientMcpServerEntry('antigravity', {
+      platform: 'linux',
+      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+    });
+    expect(posixWithEntry).toEqual({
+      command: 'node',
+      args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+    });
+
+    const posixDefault = buildClientMcpServerEntry('antigravity', {
+      platform: 'darwin',
+    });
+    expect(posixDefault).toEqual({
+      command: 'bureauhaus',
+      args: ['mcp'],
+    });
+  });
 });
 
 describe('@bureauhaus/cli config-writer', () => {
@@ -490,5 +570,135 @@ describe('@bureauhaus/cli config-writer', () => {
     expect(await fs.readFile(badTomlServersPath, 'utf8')).toBe(
       'mcp_servers = "not-a-table"\n',
     );
+  });
+
+  it('tolerates UTF-8 BOM in existing JSON and TOML configs and writes BOM-free UTF-8 output', async () => {
+    const homeDir = await makeTempDir();
+
+    const antigravityPath = resolveClientConfigPath('antigravity', homeDir);
+    await fs.mkdir(path.dirname(antigravityPath), { recursive: true });
+    await fs.writeFile(
+      antigravityPath,
+      `\uFEFF${JSON.stringify({ existingFlag: true, mcpServers: { other: { command: 'echo' } } }, null, 2)}`,
+      'utf8',
+    );
+    const antigravityRes = await writeClientMcpConfig('antigravity', {
+      homeDir,
+      platform: 'win32',
+      nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliEntryPath: 'C:\\app\\dist\\index.js',
+    });
+    expect(antigravityRes.merged).toBe(true);
+    const antigravityBytes = await fs.readFile(antigravityPath);
+    expect(antigravityBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(
+      false,
+    );
+    const antigravityDisk = antigravityBytes.toString('utf8');
+    expect(antigravityDisk.startsWith('\uFEFF')).toBe(false);
+    expect(JSON.parse(antigravityDisk)).toEqual({
+      existingFlag: true,
+      mcpServers: {
+        other: { command: 'echo' },
+        bureauhaus: {
+          command: 'C:\\Program Files\\nodejs\\node.exe',
+          args: ['C:\\app\\dist\\index.js', 'mcp'],
+        },
+      },
+    });
+
+    const geminiPath = resolveClientConfigPath('gemini', homeDir);
+    await fs.mkdir(path.dirname(geminiPath), { recursive: true });
+    await fs.writeFile(
+      geminiPath,
+      `\uFEFF${JSON.stringify({ theme: 'dark', mcpServers: { alpha: { url: 'http://127.0.0.1:1111' } } })}`,
+      'utf8',
+    );
+    const geminiRes = await writeClientMcpConfig('gemini', {
+      homeDir,
+      cliEntryPath: '/app/dist/index.js',
+    });
+    expect(geminiRes.merged).toBe(true);
+    const geminiDisk = await fs.readFile(geminiPath, 'utf8');
+    expect(geminiDisk.startsWith('\uFEFF')).toBe(false);
+    expect(JSON.parse(geminiDisk)).toEqual({
+      theme: 'dark',
+      mcpServers: {
+        alpha: { url: 'http://127.0.0.1:1111' },
+        bureauhaus: {
+          command: 'node',
+          args: ['/app/dist/index.js', 'mcp'],
+        },
+      },
+    });
+
+    const claudePath = resolveClientConfigPath('claude', homeDir);
+    await fs.writeFile(
+      claudePath,
+      `\uFEFF${JSON.stringify({ numStartups: 3 })}`,
+      'utf8',
+    );
+    const claudeRes = await writeClientMcpConfig('claude', {
+      homeDir,
+      cliEntryPath: '/app/dist/index.js',
+    });
+    expect(claudeRes.merged).toBe(true);
+    const claudeDisk = await fs.readFile(claudePath, 'utf8');
+    expect(claudeDisk.startsWith('\uFEFF')).toBe(false);
+    expect(JSON.parse(claudeDisk)).toEqual({
+      numStartups: 3,
+      mcpServers: {
+        bureauhaus: {
+          command: 'node',
+          args: ['/app/dist/index.js', 'mcp'],
+        },
+      },
+    });
+
+    const codexPath = resolveClientConfigPath('codex', homeDir);
+    await fs.mkdir(path.dirname(codexPath), { recursive: true });
+    await fs.writeFile(
+      codexPath,
+      '\uFEFFmodel = "gpt-5"\n\n[mcp_servers.other]\ncommand = "echo"\n',
+      'utf8',
+    );
+    const codexRes = await writeClientMcpConfig('codex', {
+      homeDir,
+      cliEntryPath: '/app/dist/index.js',
+    });
+    expect(codexRes.merged).toBe(true);
+    const codexBytes = await fs.readFile(codexPath);
+    expect(codexBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(
+      false,
+    );
+    const codexDisk = codexBytes.toString('utf8');
+    expect(codexDisk.startsWith('\uFEFF')).toBe(false);
+    expect(parseToml(codexDisk)).toEqual({
+      model: 'gpt-5',
+      mcp_servers: {
+        other: { command: 'echo' },
+        bureauhaus: {
+          command: 'node',
+          args: ['/app/dist/index.js', 'mcp'],
+        },
+      },
+    });
+
+    const bomOnlyPath = path.join(homeDir, 'bom-only.json');
+    await fs.writeFile(bomOnlyPath, '\uFEFF', 'utf8');
+    const bomOnlyRes = await writeClientMcpConfig('antigravity', {
+      targetPath: bomOnlyPath,
+      cliEntryPath: '/app/dist/index.js',
+    });
+    expect(bomOnlyRes.merged).toBe(false);
+    const bomOnlyDisk = await fs.readFile(bomOnlyPath, 'utf8');
+    expect(bomOnlyDisk.startsWith('\uFEFF')).toBe(false);
+    expect(JSON.parse(bomOnlyDisk)).toEqual({
+      mcpServers: {
+        bureauhaus: {
+          command: 'node',
+          args: ['/app/dist/index.js', 'mcp'],
+        },
+      },
+    });
   });
 });

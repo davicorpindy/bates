@@ -9,6 +9,7 @@ export const ERROR_CODES = [
   'RECEIPT_REQUIRED',
   'RECEIPT_INVALID',
   'POLICY_DENIED',
+  'DECISION_APPROVAL_REQUIRED',
   'DEAD_LETTERED',
   'VALIDATION_ERROR',
   'UNAUTHORIZED',
@@ -28,6 +29,7 @@ export const ERROR_STATUS_CODES: Readonly<Record<ErrorCode, number>> = {
   RECEIPT_REQUIRED: 422,
   RECEIPT_INVALID: 422,
   POLICY_DENIED: 403,
+  DECISION_APPROVAL_REQUIRED: 412,
   DEAD_LETTERED: 409,
   VALIDATION_ERROR: 400,
   UNAUTHORIZED: 401,
@@ -189,6 +191,13 @@ export function policyDeniedError(
   return new BureauhausError('POLICY_DENIED', message, { details });
 }
 
+export function decisionApprovalRequiredError(
+  message: string,
+  details?: Record<string, unknown> | undefined,
+): BureauhausError {
+  return new BureauhausError('DECISION_APPROVAL_REQUIRED', message, { details });
+}
+
 export function deadLetteredError(
   message: string,
   details?: Record<string, unknown> | undefined,
@@ -229,6 +238,7 @@ export const errors = {
   receiptRequired: receiptRequiredError,
   receiptInvalid: receiptInvalidError,
   policyDenied: policyDeniedError,
+  decisionApprovalRequired: decisionApprovalRequiredError,
   deadLettered: deadLetteredError,
   validation: validationError,
   unauthorized: unauthorizedError,

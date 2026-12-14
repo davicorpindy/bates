@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.0-dev]
+
+### Windows & Onboarding (`#6`, `#7`, `#8`, `#9`, `#10`)
+- **Direct Windows MCP invocation & UTF-8 BOM safety (`t_046`, `t_047`, `#6`, `#7`)**: Default Windows MCP client configs to `process.execPath` (`node.exe`) with the absolute CLI entry path, and strip UTF-8 BOMs across `projects.json` and JSON/TOML config writers.
+- **Native Windows service persistence & PowerShell 5.1/7 installer (`t_048`, `#8`)**: Add Windows Scheduled Task / native background service persistence for `bureauhaus service` alongside a cross-version PowerShell 5.1/7 `scripts/install.ps1` and `docs/windows-setup.md`.
+- **Real project name inference (`t_046`, `t_056`, `#9`)**: Infer meaningful project names from `package.json`, git remote, or directory basename during `bureauhaus init` and `bureauhaus projects add` instead of generic fallbacks.
+- **Primary-repo onboarding contract (`t_057`, `#10`)**: Update `README.md`, `docs/setup-agents.md`, and `SetupGuideModal` so setup agents ask for the user's primary repository instead of initializing inside the Bureauhaus tool clone or hardcoding a `--db` path.
+
+### Deterministic MCP Projects, Auth Recovery, Live Governance & E2E Sync (`#5`, `#11`, `#14`, `#15`)
+- **Dynamic MCP project routing & fail-closed guards (`t_053`, `t_056`, `#11`)**: Add dynamic per-session project routing, `roots/list` auto-binding, `list_projects` / `register_project` / `select_project` MCP tools, fail-closed `bureauhaus mcp` routing without silent fallback, and non-hijacking `bureauhaus serve`.
+- **Unified global auth token & localhost auto-resync (`t_054`, `t_056`, `t_058`, `t_061`, `#15`)**: Store the default bearer token at `~/.bureauhaus/auth-token` (`0o600`), expose `bureauhaus token`, add `/api/auth/local-token` same-origin recovery, and wire automatic 401 re-sync, `AuthModal`, and live SSE project switching into the web app shell.
+- **Fail-closed pre-work governance gate (`t_045`, `t_052`, `t_053`, `t_059`, `t_061`, `#14`)**: Surface pending (`proposed`/`conflict`) decisions in `board_snapshot`, `next_task`, `GovernanceBanner`, and `DecisionsBoard` badges, and reject `claim_task` with `DECISION_APPROVAL_REQUIRED` while unresolved global or matching-repo decisions exist.
+- **Live WAL-to-SSE zero-refresh sync & E2E regression matrix (`t_054`, `t_058`, `t_061`, `t_062`, `#5`)**: Backfill recent events on SSE connect, stream live SQLite WAL mutations from stdio MCP agents to the web shell without refreshes, and verify `#1`–`#15` end-to-end in `e2e-live-sync.test.ts`.
+
+### Task Completion Summaries & Dual Work-Hours Metrics (`#13`)
+- **Work timing, segments & completion summaries (`t_045`, `t_052`, `t_053`, `t_054`, `t_055`, `#13`)**: Persist `completion_summary`, `started_at`, `completed_at`, and `card_work_segments` in SQLite; enforce summary capture in compiled harness contracts; preserve metrics across Markdown/JSON export and import; and aggregate board/release work-hours in the server API.
+- **Metrics UI across cards, board & releases (`t_060`, `t_061`, `#13`)**: Render wall-clock elapsed duration, active agent work duration, and completion summaries in `WorkMetricsBadge`, `CardModal`, `OpsBoard`, and `ReleaseTrain`.
+
+### Ops Board & Isometric Pixel Studio (`#1`, `#2`, `#3`, `#4`, `#12`)
+- **Unified sky panorama & celestial drift (`t_049`, `#1`, `#2`)**: Share a single building-wide sun/moon cycle and unified screen-space cloud drift across both NW and NE cutaway windows.
+- **Calm avatars & readable nameplates (`t_050`, `#3`, `#4`)**: Tune avatar walking speed, dwell timing, and animation cadence for calmer studio motion with crisp, legible nameplates.
+- **Ops Board Backlog column (`t_051`, `#12`)**: Expose the `Backlog` column and backlog card support directly in `OpsBoard` and `CardModal`.
+
 ## 0.8.0-dev
 
 - t_040

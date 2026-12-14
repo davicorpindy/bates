@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,6 +55,67 @@ function emptyRegistry(): ProjectsRegistry {
 function normalizeOptionalString(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Strips a leading UTF-8 byte order mark (`\uFEFF`) if present.
+ */
+export function stripUtf8Bom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+/**
+ * Infers a human-friendly project name from `<repoPath>/package.json`
+ * (stripping any `@scope/` prefix and handling UTF-8 BOM), falling back to
+ * the resolved directory basename or `'Project'`.
+ */
+export function inferProjectName(repoPath: string): string {
+  const resolved = path.resolve(repoPath);
+  const baseName = path.basename(resolved);
+  const fallback = baseName.length > 0 ? baseName : 'Project';
+
+  let rawPackageJson: string;
+  try {
+    rawPackageJson = fsSync.readFileSync(path.join(resolved, 'package.json'), 'utf8');
+  } catch {
+    return fallback;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripUtf8Bom(rawPackageJson));
+  } catch {
+    return fallback;
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return fallback;
+  }
+
+  const rawPkgName: unknown = Reflect.get(parsed, 'name');
+  if (typeof rawPkgName !== 'string') {
+    return fallback;
+  }
+
+  const trimmed = rawPkgName.trim();
+  if (trimmed.length === 0) {
+    return fallback;
+  }
+
+  const unscoped =
+    trimmed.startsWith('@') && trimmed.includes('/')
+      ? trimmed.slice(trimmed.indexOf('/') + 1).trim()
+      : trimmed;
+
+  if (unscoped.length === 0) {
+    return fallback;
+  }
+
+  if (unscoped.toLowerCase() === 'bureauhaus' && baseName.toLowerCase() !== 'bureauhaus') {
+    return fallback;
+  }
+
+  return unscoped;
 }
 
 /**
@@ -128,7 +190,7 @@ export async function loadProjectsRegistry(
 
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(raw);
+    parsedJson = JSON.parse(stripUtf8Bom(raw));
   } catch {
     throw errors.validation(`Malformed projects registry JSON at "${targetPath}"`, {
       registry_path: targetPath,
@@ -202,7 +264,6 @@ export async function registerProject(
 
   const defaultDbPath = path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
   const defaultArtifactsDir = path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
-  const defaultName = path.basename(resolvedRepoPath) || 'bureauhaus';
 
   const registry = await loadProjectsRegistry(registryPath);
   const nowIso = new Date().toISOString();
@@ -236,7 +297,7 @@ export async function registerProject(
     const id = deriveProjectId(resolvedRepoPath, existingIds);
     project = {
       id,
-      name: explicitName ?? defaultName,
+      name: explicitName ?? inferProjectName(resolvedRepoPath),
       repo_path: resolvedRepoPath,
       db_path: explicitDbPath !== undefined ? path.resolve(explicitDbPath) : defaultDbPath,
       artifacts_dir:

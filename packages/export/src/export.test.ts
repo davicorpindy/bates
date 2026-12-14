@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EVENT_TYPES,
+  SqliteStore,
   errors,
   type ActorContext,
   type AddDependencyInput,
@@ -72,6 +73,7 @@ import {
   FileExportAdapter,
   compareStrings,
   exportBoard,
+  formatCardMarkdown,
   importBoard,
   migrateProjectKanban,
   migrateProjectKanbanData,
@@ -1598,5 +1600,345 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
     await expect(
       migrateProjectKanbanData(freshStore, { project: '' }, TEST_ACTOR),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  it('deterministically exports completion_summary, timing, and work metrics only when present/non-empty', async () => {
+    const emptyCard: Card = {
+      id: 't_empty_metrics',
+      title: 'Unstarted card',
+      description: 'No summary or timing yet.',
+      column: 'ready',
+      priority: 'P1',
+      rank: 'a0000',
+      department: 'core',
+      repo: 'bureauhaus',
+      branch: null,
+      worktree_path: null,
+      pr_url: null,
+      target_release: null,
+      semver_bump: 'none',
+      version: 1,
+      reclaim_count: 0,
+      max_reclaims: 3,
+      tags: [],
+      metadata_json: '{}',
+      completion_summary: '',
+      started_at: null,
+      completed_at: null,
+      elapsed_ms: null,
+      active_work_ms: 0,
+      waiting_ms: 0,
+      created_at: FIXED_ISO,
+      updated_at: FIXED_ISO,
+    };
+
+    const emptyMd = formatCardMarkdown(emptyCard, []);
+    expect(emptyMd).not.toContain('completion_summary');
+    expect(emptyMd).not.toContain('started_at');
+    expect(emptyMd).not.toContain('completed_at');
+    expect(emptyMd).not.toContain('elapsed_ms');
+    expect(emptyMd).not.toContain('active_work_ms');
+    expect(emptyMd).not.toContain('waiting_ms');
+
+    const completedCard: Card = {
+      ...emptyCard,
+      id: 't_with_metrics',
+      title: 'Completed timed card',
+      column: 'done',
+      completion_summary: 'Shipped #13 export metrics\r\nVerified round-trip',
+      started_at: '2026-12-14T01:00:00.000Z',
+      completed_at: '2026-12-14T01:01:50.000Z',
+      elapsed_ms: 110_000,
+      active_work_ms: 48_000,
+      waiting_ms: 32_000,
+    };
+
+    const completedMd = formatCardMarkdown(completedCard, []);
+    expect(completedMd).not.toContain('\r\n');
+    expect(completedMd).toContain('active_work_ms: 48000');
+    expect(completedMd).toContain('completed_at: 2026-12-14T01:01:50.000Z');
+    expect(completedMd).toContain('completion_summary: |-');
+    expect(completedMd).toContain('elapsed_ms: 110000');
+    expect(completedMd).toContain('started_at: 2026-12-14T01:00:00.000Z');
+    expect(completedMd).toContain('waiting_ms: 32000');
+
+    // Verify zero-elapsed_ms with active timestamps is preserved while zero work/wait is omitted
+    const instantCard: Card = {
+      ...emptyCard,
+      id: 't_instant',
+      column: 'done',
+      started_at: FIXED_ISO,
+      completed_at: FIXED_ISO,
+      elapsed_ms: 0,
+      active_work_ms: 0,
+      waiting_ms: 0,
+    };
+    const instantMd = formatCardMarkdown(instantCard, []);
+    expect(instantMd).toContain('elapsed_ms: 0');
+    expect(instantMd).not.toContain('active_work_ms');
+    expect(instantMd).not.toContain('waiting_ms');
+  });
+
+  it('round-trips SqliteStore completion_summary, started_at, completed_at, and work metrics with 0-byte determinism', async () => {
+    let nowMs = Date.parse(FIXED_ISO);
+    const advanceMs = (deltaMs: number): void => {
+      nowMs += deltaMs;
+    };
+
+    const storeA = new SqliteStore(':memory:', { now: () => new Date(nowMs) });
+    try {
+      await storeA.upsertBoardMeta(
+        { id: 'default', name: 'SQLite Roundtrip', description: 'Timing export test' },
+        TEST_ACTOR,
+      );
+      await storeA.upsertDepartment(
+        { id: 'core', name: 'Core', hue: '#2bb3a3', wip_limit: 5 },
+        TEST_ACTOR,
+      );
+      await storeA.createCard(
+        {
+          id: 't_sqlite_done',
+          title: 'Completed card with metrics',
+          description: 'Full lifecycle card.',
+          column: 'ready',
+          priority: 'P0',
+          department: 'core',
+        },
+        TEST_ACTOR,
+      );
+      await storeA.createCard(
+        {
+          id: 't_sqlite_ready',
+          title: 'Unstarted ready card',
+          description: 'Still waiting in ready.',
+          column: 'ready',
+          priority: 'P1',
+          department: 'core',
+        },
+        TEST_ACTOR,
+      );
+
+      const agentActor: ActorContext = {
+        actor_type: 'agent',
+        actor_id: 'export-engineer',
+        session_id: 's_roundtrip',
+      };
+
+      // Claim at +10s -> work 48s -> waiting_for_input 32s -> complete at +90s (elapsed 80s? wait: 48 + 32 = 80s)
+      advanceMs(10_000);
+      const startedAtIso = new Date(nowMs).toISOString();
+      const claim = await storeA.claimCard(
+        { card_id: 't_sqlite_done', agent_id: 'export-engineer', session_id: 's_roundtrip' },
+        agentActor,
+      );
+
+      advanceMs(48_000);
+      await storeA.heartbeatLease(
+        {
+          card_id: 't_sqlite_done',
+          agent_id: 'export-engineer',
+          session_id: 's_roundtrip',
+          lease_token: claim.lease_token,
+          work_state: 'waiting_for_input',
+        },
+        agentActor,
+      );
+
+      advanceMs(32_000);
+      const completedAtIso = new Date(nowMs).toISOString();
+      await storeA.completeCard(
+        {
+          card_id: 't_sqlite_done',
+          agent_id: 'export-engineer',
+          session_id: 's_roundtrip',
+          lease_token: claim.lease_token,
+          summary: 'Implemented export metrics\nPreserved SHA-256 determinism',
+          receipt: {
+            branch: 'feat/t_055-export-summary-metrics',
+            commit_shas: ['deadbeef1234'],
+            test_command: 'npm run test:run -- packages/export',
+            test_exit_code: 0,
+            test_output_tail: 'ok',
+          },
+        },
+        agentActor,
+      );
+
+      const dirA = await makeTempDir('bureauhaus-sqlite-export-a-');
+      const dirB = await makeTempDir('bureauhaus-sqlite-export-b-');
+
+      await exportBoard(storeA, dirA);
+
+      const boardJsonA = JSON.parse(
+        await fs.readFile(path.join(dirA, 'board.json'), 'utf8'),
+      ) as { cards: Card[] };
+      const doneJsonA = boardJsonA.cards.find((c) => c.id === 't_sqlite_done');
+      const readyJsonA = boardJsonA.cards.find((c) => c.id === 't_sqlite_ready');
+      expect(doneJsonA).toMatchObject({
+        completion_summary: 'Implemented export metrics\nPreserved SHA-256 determinism',
+        started_at: startedAtIso,
+        completed_at: completedAtIso,
+        elapsed_ms: 80_000,
+        active_work_ms: 48_000,
+        waiting_ms: 32_000,
+      });
+      expect(readyJsonA).not.toHaveProperty('completion_summary');
+      expect(readyJsonA).not.toHaveProperty('started_at');
+      expect(readyJsonA).not.toHaveProperty('completed_at');
+      expect(readyJsonA).not.toHaveProperty('elapsed_ms');
+      expect(readyJsonA).not.toHaveProperty('active_work_ms');
+      expect(readyJsonA).not.toHaveProperty('waiting_ms');
+
+      const storeB = new SqliteStore(':memory:', { now: () => new Date(FIXED_ISO) });
+      try {
+        const importRes = await importBoard(storeB, dirA, TEST_ACTOR);
+        expect(importRes.drifts).toEqual([]);
+        expect(importRes.imported_cards).toBe(2);
+
+        const importedDone = await storeB.getCardOrThrow('t_sqlite_done');
+        expect(importedDone.completion_summary).toBe(
+          'Implemented export metrics\nPreserved SHA-256 determinism',
+        );
+        expect(importedDone.started_at).toBe(startedAtIso);
+        expect(importedDone.completed_at).toBe(completedAtIso);
+        expect(importedDone.elapsed_ms).toBe(80_000);
+        expect(importedDone.active_work_ms).toBe(48_000);
+        expect(importedDone.waiting_ms).toBe(32_000);
+
+        const metricsB = await storeB.getWorkMetrics({ card_id: 't_sqlite_done' });
+        expect(metricsB.cards).toHaveLength(1);
+        expect(metricsB.cards[0]).toMatchObject({
+          started_at: startedAtIso,
+          completed_at: completedAtIso,
+          elapsed_ms: 80_000,
+          active_work_ms: 48_000,
+          waiting_ms: 32_000,
+        });
+
+        await exportBoard(storeB, dirB);
+        const treeA = await readDirectoryTreeBytes(dirA);
+        const treeB = await readDirectoryTreeBytes(dirB);
+        expect([...treeB.keys()]).toEqual([...treeA.keys()]);
+        for (const relPath of treeA.keys()) {
+          expect(Buffer.compare(treeA.get(relPath)!, treeB.get(relPath)!)).toBe(0);
+        }
+
+        // Re-importing exported directory into storeB reports zero SHA-256 drift
+        const reimportRes = await importBoard(storeB, dirA, TEST_ACTOR);
+        expect(reimportRes.drifts).toEqual([]);
+      } finally {
+        await storeB.close();
+      }
+    } finally {
+      await storeA.close();
+    }
+  });
+
+  it('imports legacy exports lacking summary/timing fields cleanly without drift or clobbering existing DB timing', async () => {
+    const legacyDir = await makeTempDir('bureauhaus-legacy-export-');
+    await fs.mkdir(path.join(legacyDir, 'cards'), { recursive: true });
+
+    const legacyDoneMd = [
+      '---',
+      'branch: null',
+      'column: done',
+      `created_at: ${FIXED_ISO}`,
+      'department: null',
+      'depends_on: []',
+      'id: t_legacy_done',
+      'max_reclaims: 3',
+      'metadata_json: "{}"',
+      'pr_url: null',
+      'priority: P0',
+      'rank: a0000',
+      'reclaim_count: 0',
+      'repo: null',
+      'semver_bump: patch',
+      'tags: []',
+      'target_release: null',
+      'title: Legacy done card',
+      `updated_at: ${FIXED_ISO}`,
+      'version: 1',
+      'worktree_path: null',
+      '---',
+      '',
+      'Exported before #13 existed.',
+      '',
+    ].join('\n');
+
+    await fs.writeFile(path.join(legacyDir, 'cards', 't_legacy_done.md'), legacyDoneMd, 'utf8');
+
+    const store = new SqliteStore(':memory:', { now: () => new Date(FIXED_ISO) });
+    try {
+      const importRes = await importBoard(store, legacyDir, TEST_ACTOR);
+      expect(importRes.drifts).toEqual([]);
+      expect(importRes.imported_cards).toBe(1);
+
+      const imported = await store.getCardOrThrow('t_legacy_done');
+      expect(imported.column).toBe('done');
+      expect(imported.completion_summary).toBe('');
+      expect(imported.started_at).toBeNull();
+      expect(imported.completed_at).toBeNull();
+      expect(imported.elapsed_ms).toBeNull();
+      expect(imported.active_work_ms).toBe(0);
+      expect(imported.waiting_ms).toBe(0);
+
+      // Re-exporting produces byte-identical card markdown (no spurious null/empty keys added)
+      const reexportDir = await makeTempDir('bureauhaus-legacy-reexport-');
+      await exportBoard(store, reexportDir);
+      const reexportedMd = await fs.readFile(
+        path.join(reexportDir, 'cards', 't_legacy_done.md'),
+        'utf8',
+      );
+      expect(reexportedMd).toBe(legacyDoneMd);
+
+      // Updating an existing DB card that has summary/timing from an untracked legacy export preserves DB summary/timing
+      await store.createCard(
+        { id: 't_preserve', title: 'Original title', column: 'ready' },
+        TEST_ACTOR,
+      );
+      const claim = await store.claimCard(
+        { card_id: 't_preserve', agent_id: 'a1', session_id: 's1' },
+        { actor_type: 'agent', actor_id: 'a1', session_id: 's1' },
+      );
+      await store.completeCard(
+        {
+          card_id: 't_preserve',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim.lease_token,
+          summary: 'Pre-existing completion summary',
+          receipt: {
+            branch: 'feat/preserve',
+            commit_shas: ['cafebabe'],
+            test_command: 'npm test',
+            test_exit_code: 0,
+            test_output_tail: 'ok',
+          },
+        },
+        { actor_type: 'agent', actor_id: 'a1', session_id: 's1' },
+      );
+      const before = await store.getCardOrThrow('t_preserve');
+
+      const untrackedLegacyDir = await makeTempDir('bureauhaus-legacy-update-');
+      await fs.mkdir(path.join(untrackedLegacyDir, 'cards'), { recursive: true });
+      await fs.writeFile(
+        path.join(untrackedLegacyDir, 'cards', 't_preserve.md'),
+        legacyDoneMd.replace(/t_legacy_done/g, 't_preserve').replace('Legacy done card', 'Updated title from legacy'),
+        'utf8',
+      );
+
+      const updateRes = await importBoard(store, untrackedLegacyDir, TEST_ACTOR);
+      expect(updateRes.drifts).toEqual([]);
+      expect(updateRes.imported_cards).toBe(1);
+
+      const after = await store.getCardOrThrow('t_preserve');
+      expect(after.title).toBe('Updated title from legacy');
+      expect(after.completion_summary).toBe(before.completion_summary);
+      expect(after.started_at).toBe(before.started_at);
+      expect(after.completed_at).toBe(before.completed_at);
+    } finally {
+      await store.close();
+    }
   });
 });

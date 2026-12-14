@@ -1,3 +1,6 @@
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stringify as stringifyToml, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
 
@@ -15,6 +18,8 @@ export interface ClientMcpConfigOptions {
   command?: string | undefined;
   cliEntryPath?: string | undefined;
   serverName?: string | undefined;
+  platform?: NodeJS.Platform | string | undefined;
+  nodeExecPath?: string | undefined;
 }
 
 const DEFAULT_SERVER_NAME = 'bureauhaus';
@@ -81,17 +86,50 @@ function buildBearerHeaders(
   };
 }
 
+function resolveDefaultCliEntryPath(): string {
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const sibling = path.join(selfDir, 'index.js');
+  if (fsSync.existsSync(sibling)) {
+    return sibling;
+  }
+  return path.resolve(selfDir, '..', 'dist', 'index.js');
+}
+
 function buildStdioEntry(
   explicitCommand: string | undefined,
   cliEntryPath: string | undefined,
   dbPath: string | undefined,
   repoPath: string | undefined,
+  platform: string,
+  nodeExecPath: string,
 ): TomlTable {
-  const useCliEntry = explicitCommand === undefined && cliEntryPath !== undefined;
-  const command = useCliEntry ? 'node' : (explicitCommand ?? 'bureauhaus');
+  if (explicitCommand !== undefined) {
+    return {
+      command: explicitCommand,
+      args: buildStdioArgs(undefined, dbPath, repoPath),
+    };
+  }
+
+  // Windows MCP clients fail to spawn bare `.cmd` shims without a shell, so
+  // always invoke the Node binary directly with an explicit JS entrypoint.
+  if (platform === 'win32') {
+    const resolvedEntry = cliEntryPath ?? resolveDefaultCliEntryPath();
+    return {
+      command: nodeExecPath,
+      args: buildStdioArgs(resolvedEntry, dbPath, repoPath),
+    };
+  }
+
+  if (cliEntryPath !== undefined) {
+    return {
+      command: 'node',
+      args: buildStdioArgs(cliEntryPath, dbPath, repoPath),
+    };
+  }
+
   return {
-    command,
-    args: buildStdioArgs(useCliEntry ? cliEntryPath : undefined, dbPath, repoPath),
+    command: 'bureauhaus',
+    args: buildStdioArgs(undefined, dbPath, repoPath),
   };
 }
 
@@ -111,10 +149,19 @@ export function buildClientMcpServerEntry(
   const repoPath = normalizeOptional(options.repoPath);
   const explicitCommand = normalizeOptional(options.command);
   const cliEntryPath = normalizeOptional(options.cliEntryPath);
+  const platform = normalizeOptional(options.platform) ?? process.platform;
+  const nodeExecPath = normalizeOptional(options.nodeExecPath) ?? process.execPath;
   const headers = buildBearerHeaders(bearerToken);
 
   if (serverUrl === undefined) {
-    return buildStdioEntry(explicitCommand, cliEntryPath, explicitDbPath, repoPath);
+    return buildStdioEntry(
+      explicitCommand,
+      cliEntryPath,
+      explicitDbPath,
+      repoPath,
+      platform,
+      nodeExecPath,
+    );
   }
 
   switch (parsedClient) {

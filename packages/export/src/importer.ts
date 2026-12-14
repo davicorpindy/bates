@@ -8,6 +8,7 @@ import {
   NonEmptyStringSchema,
   ReleaseSchema,
   Sha256Schema,
+  SqliteStore,
   type ActorContext,
   type Card,
   type Decision,
@@ -177,6 +178,124 @@ async function resolveExpectedHash(
     return dbHash.sha256;
   }
   return manifestHashes.get(relPath) ?? null;
+}
+
+function preserveSqliteCardSummaryAndTiming(
+  store: SqliteStore,
+  card: Card,
+  isNewCard: boolean,
+  actor: ActorContext,
+): void {
+  store.runInWriteTx(() => {
+    if (isNewCard) {
+      store.db
+        .prepare(
+          `UPDATE cards
+           SET completion_summary = ?,
+               started_at = ?,
+               completed_at = ?,
+               version = ?,
+               reclaim_count = ?,
+               created_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          card.completion_summary ?? '',
+          card.started_at ?? null,
+          card.completed_at ?? null,
+          card.version,
+          card.reclaim_count,
+          card.created_at,
+          card.updated_at,
+          card.id,
+        );
+    } else {
+      const updates: string[] = [];
+      const params: Array<string | null> = [];
+      if (card.completion_summary !== undefined) {
+        updates.push('completion_summary = ?');
+        params.push(card.completion_summary);
+      }
+      if (card.started_at !== undefined) {
+        updates.push('started_at = ?');
+        params.push(card.started_at);
+      }
+      if (card.completed_at !== undefined) {
+        updates.push('completed_at = ?');
+        params.push(card.completed_at);
+      }
+      if (updates.length > 0) {
+        params.push(card.id);
+        store.db
+          .prepare(`UPDATE cards SET ${updates.join(', ')} WHERE id = ?`)
+          .run(...params);
+      }
+    }
+
+    const activeWorkMs =
+      typeof card.active_work_ms === 'number' && Number.isFinite(card.active_work_ms)
+        ? Math.max(0, Math.round(card.active_work_ms))
+        : 0;
+    const waitingMs =
+      typeof card.waiting_ms === 'number' && Number.isFinite(card.waiting_ms)
+        ? Math.max(0, Math.round(card.waiting_ms))
+        : 0;
+
+    if (activeWorkMs === 0 && waitingMs === 0) {
+      return;
+    }
+
+    const nonImportRow = store.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM card_work_segments WHERE card_id = ? AND id NOT LIKE 'seg_import_%'",
+      )
+      .get(card.id) as { cnt: number } | undefined;
+
+    if ((nonImportRow?.cnt ?? 0) > 0) {
+      return;
+    }
+
+    store.db
+      .prepare("DELETE FROM card_work_segments WHERE card_id = ? AND id LIKE 'seg_import_%'")
+      .run(card.id);
+
+    const parsedAnchor = Date.parse(card.started_at ?? card.created_at);
+    const anchorMs = Number.isFinite(parsedAnchor) ? parsedAnchor : Date.now();
+    const sessionId = actor.session_id ?? 'import';
+    const insertStmt = store.db.prepare(
+      `INSERT INTO card_work_segments (
+         id, card_id, agent_id, session_id, lease_token, kind, started_at, ended_at, note
+       ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+    );
+
+    if (activeWorkMs > 0) {
+      insertStmt.run(
+        `seg_import_work_${card.id}`,
+        card.id,
+        actor.actor_id,
+        sessionId,
+        'working',
+        new Date(anchorMs).toISOString(),
+        new Date(anchorMs + activeWorkMs).toISOString(),
+        'imported active work metric',
+      );
+    }
+
+    if (waitingMs > 0) {
+      const waitStartMs = anchorMs + activeWorkMs;
+      insertStmt.run(
+        `seg_import_wait_${card.id}`,
+        card.id,
+        actor.actor_id,
+        sessionId,
+        'waiting_input',
+        new Date(waitStartMs).toISOString(),
+        new Date(waitStartMs + waitingMs).toISOString(),
+        'imported waiting metric',
+      );
+    }
+  });
 }
 
 /**
@@ -430,6 +549,9 @@ export async function importBoard(
         },
         actor,
       );
+      if (store instanceof SqliteStore) {
+        preserveSqliteCardSummaryAndTiming(store, card, true, actor);
+      }
       importedCards += 1;
     } else if (expectedSha256 === null) {
       await store.updateCard(
@@ -454,6 +576,9 @@ export async function importBoard(
         },
         actor,
       );
+      if (store instanceof SqliteStore) {
+        preserveSqliteCardSummaryAndTiming(store, card, false, actor);
+      }
       importedCards += 1;
     }
 

@@ -25,13 +25,18 @@ import {
   isCardReadyAndUnclaimed,
 } from '../api/client.js';
 import { DitherTransition } from './DitherTransition.js';
+import {
+  WorkMetricsBadge,
+  type WorkMetricsCardInput,
+} from './WorkMetricsBadge.js';
 
 export interface OpsBoardProps {
-  cards: ReadonlyArray<BoardCardView>;
+  cards: ReadonlyArray<BoardCardView & WorkMetricsCardInput>;
   agents: ReadonlyArray<AgentIdentity>;
   nowMs: number;
   movingCardId: string | null;
   rgbFringe?: boolean | undefined;
+  workMetricsByCardId?: Readonly<Record<string, WorkMetricsCardInput>> | undefined;
   onSelectCard: (card: BoardCardView) => void;
   onMoveCard: (params: {
     card: BoardCardView;
@@ -45,6 +50,11 @@ const COLUMN_META: Record<
   OpsBoardColumn,
   { title: string; subtitle: string; accent: string }
 > = {
+  backlog: {
+    title: 'Backlog',
+    subtitle: 'Queued & untriaged',
+    accent: '#7c8596',
+  },
   ready: {
     title: 'Ready',
     subtitle: 'Unblocked & unclaimed',
@@ -78,6 +88,7 @@ export function OpsBoard({
   nowMs,
   movingCardId,
   rgbFringe = true,
+  workMetricsByCardId,
   onSelectCard,
   onMoveCard,
   onOpenNewCard,
@@ -158,7 +169,7 @@ export function OpsBoard({
 
   return (
     <div className="flex-1 overflow-x-auto overflow-y-hidden p-4">
-      <div className="grid h-full min-w-[1120px] grid-cols-5 gap-3">
+      <div className="grid h-full min-w-[1500px] grid-cols-6 gap-3">
         {OPS_BOARD_COLUMNS.map((col) => {
           const meta = COLUMN_META[col];
           const columnCards = grouped[col];
@@ -186,7 +197,7 @@ export function OpsBoard({
                 }
               }}
               onDrop={(e) => handleColumnDrop(e, col)}
-              className={`flex h-full min-h-0 flex-col rounded-md border transition-colors ${
+              className={`flex h-full min-h-0 min-w-[240px] flex-col rounded-md border transition-colors ${
                 isDropActive
                   ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.05)]'
                   : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]'
@@ -257,6 +268,7 @@ export function OpsBoard({
                       }
                       nowMs={nowMs}
                       rgbFringe={rgbFringe}
+                      workMetrics={workMetricsByCardId?.[card.id]}
                       isDragging={draggedCardId === card.id}
                       isMoving={movingCardId === card.id}
                       isDropBefore={dropTargetCardId === card.id && draggedCardId !== card.id}
@@ -288,6 +300,7 @@ function OpsCardSurface({
   agent,
   nowMs,
   rgbFringe,
+  workMetrics,
   isDragging,
   isMoving,
   isDropBefore,
@@ -297,11 +310,12 @@ function OpsCardSurface({
   onDragEnd,
   onDrop,
 }: {
-  card: BoardCardView;
+  card: BoardCardView & WorkMetricsCardInput;
   column: OpsBoardColumn;
   agent: AgentIdentity | null;
   nowMs: number;
   rgbFringe: boolean;
+  workMetrics?: WorkMetricsCardInput | undefined;
   isDragging: boolean;
   isMoving: boolean;
   isDropBefore: boolean;
@@ -321,6 +335,9 @@ function OpsCardSurface({
     : null;
   const deadLettered =
     card.max_reclaims > 0 && card.reclaim_count >= card.max_reclaims;
+  const metricsCard: WorkMetricsCardInput = workMetrics
+    ? { ...card, ...workMetrics }
+    : card;
 
   return (
     <article
@@ -412,6 +429,31 @@ function OpsCardSurface({
         {card.title}
       </h3>
 
+      {column === 'backlog' && (
+        <div
+          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          <span
+            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5"
+            style={{
+              borderColor: 'var(--bh-border-hairline)',
+              backgroundColor: 'var(--bh-bg-canvas)',
+              color: 'var(--bh-text-muted)',
+            }}
+          >
+            {card.blocked_by.length > 0
+              ? `DEFERRED · ${String(card.blocked_by.length)} DEP${card.blocked_by.length === 1 ? '' : 'S'}`
+              : 'QUEUED'}
+          </span>
+          {card.target_release && (
+            <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-muted)]">
+              {card.target_release}
+            </span>
+          )}
+        </div>
+      )}
+
       {column === 'ready' && (
         <div
           className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]"
@@ -479,6 +521,8 @@ function OpsCardSurface({
               </span>
             </div>
           )}
+
+          <WorkMetricsBadge card={metricsCard} compact />
         </div>
       )}
 
@@ -540,6 +584,8 @@ function OpsCardSurface({
               Awaiting receipt inspection
             </div>
           )}
+
+          <WorkMetricsBadge card={metricsCard} compact />
         </div>
       )}
 
@@ -573,21 +619,27 @@ function OpsCardSurface({
               </span>
             )}
           </div>
+
+          <WorkMetricsBadge card={metricsCard} compact />
         </div>
       )}
 
       {column === 'done' && (
         <div
-          className="mt-2.5 flex items-center justify-between gap-2 text-[10px] tabular-nums"
+          className="mt-2.5 space-y-1.5 text-[10px] tabular-nums"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
-          <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
-            <CheckCircle2 className="h-3 w-3" />
-            {receiptBadge ? receiptBadge.label : 'COMPLETED'}
-          </span>
-          <span className="text-[var(--bh-text-muted)]">
-            {card.target_release ?? card.semver_bump}
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
+              <CheckCircle2 className="h-3 w-3" />
+              {receiptBadge ? receiptBadge.label : 'COMPLETED'}
+            </span>
+            <span className="text-[var(--bh-text-muted)]">
+              {card.target_release ?? card.semver_bump}
+            </span>
+          </div>
+
+          <WorkMetricsBadge card={metricsCard} compact />
         </div>
       )}
       </DitherTransition>

@@ -7,10 +7,12 @@ import { runCli } from './index.js';
 
 const tempDirs: string[] = [];
 const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
+const originalAuthTokenDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
 
 beforeEach(async () => {
   const regDir = await makeTempDir('bureauhaus-cli-reg-');
   process.env.BUREAUHAUS_PROJECTS_FILE = path.join(regDir, 'projects.json');
+  process.env.BUREAUHAUS_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
 });
 
 afterEach(async () => {
@@ -18,6 +20,11 @@ afterEach(async () => {
     delete process.env.BUREAUHAUS_PROJECTS_FILE;
   } else {
     process.env.BUREAUHAUS_PROJECTS_FILE = originalProjectsFile;
+  }
+  if (originalAuthTokenDir === undefined) {
+    delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+  } else {
+    process.env.BUREAUHAUS_AUTH_TOKEN_DIR = originalAuthTokenDir;
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -277,16 +284,29 @@ describe('@bureauhaus/cli', () => {
     expect(stdout.join('\n')).toContain(`ui: ${baseUrl}/ (${staticDir})`);
   });
 
-  it('persists and reuses .bureauhaus/auth-token across serve restarts when --token and BUREAUHAUS_TOKEN are omitted', async () => {
+  it('persists and reuses global auth-token across init, serve restarts, and bureauhaus token', async () => {
     const workDir = await makeTempDir();
     const stateDir = path.join(workDir, '.bureauhaus');
     const dbPath = path.join(stateDir, 'bureauhaus.db');
     const artifactsDir = path.join(stateDir, 'artifacts');
+    const globalAuthDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR!;
 
     const prevEnvToken = process.env.BUREAUHAUS_TOKEN;
     delete process.env.BUREAUHAUS_TOKEN;
 
     try {
+      const initRes = await execCli(['init', '--dir', workDir], workDir);
+      expect(initRes.code).toBe(0);
+      const initTokenLine =
+        initRes.stdout.find((line) => line.trim().startsWith('token:')) ?? '';
+
+      const tokenPath = path.join(globalAuthDir, 'auth-token');
+      const tokenStat = await fs.stat(tokenPath);
+      expect(tokenStat.mode & 0o777).toBe(0o600);
+      const persistedToken = (await fs.readFile(tokenPath, 'utf8')).trim();
+      expect(persistedToken).toMatch(/^[0-9a-f]{64}$/);
+      expect(initTokenLine).toContain(persistedToken);
+
       const startOnce = async (): Promise<string> => {
         const stdout: string[] = [];
         const stderr: string[] = [];
@@ -331,15 +351,14 @@ describe('@bureauhaus/cli', () => {
       };
 
       const firstTokenLine = await startOnce();
-      const tokenPath = path.join(stateDir, 'auth-token');
-      const tokenStat = await fs.stat(tokenPath);
-      expect(tokenStat.mode & 0o777).toBe(0o600);
-      const persistedToken = (await fs.readFile(tokenPath, 'utf8')).trim();
-      expect(persistedToken).toMatch(/^[0-9a-f]{64}$/);
       expect(firstTokenLine).toContain(persistedToken);
 
       const secondTokenLine = await startOnce();
       expect(secondTokenLine).toContain(persistedToken);
+
+      const cliTokenRes = await execCli(['token'], workDir);
+      expect(cliTokenRes.code).toBe(0);
+      expect(cliTokenRes.stdout).toEqual([persistedToken]);
     } finally {
       if (prevEnvToken !== undefined) {
         process.env.BUREAUHAUS_TOKEN = prevEnvToken;
@@ -347,6 +366,132 @@ describe('@bureauhaus/cli', () => {
         delete process.env.BUREAUHAUS_TOKEN;
       }
     }
+  });
+
+  it('infers project name on init when --name is omitted', async () => {
+    const root = await makeTempDir();
+    const pkgRepo = path.join(root, 'scoped-repo');
+    const plainRepo = path.join(root, 'plain-folder-name');
+    await fs.mkdir(pkgRepo, { recursive: true });
+    await fs.mkdir(plainRepo, { recursive: true });
+    await fs.writeFile(
+      path.join(pkgRepo, 'package.json'),
+      JSON.stringify({ name: '@acme/widget-app' }),
+      'utf8',
+    );
+
+    const pkgInit = await execCli(['init', '--dir', pkgRepo], pkgRepo);
+    expect(pkgInit.code).toBe(0);
+    expect(pkgInit.stdout.join('\n')).toContain('Initialized Bureauhaus board "widget-app"');
+
+    const plainInit = await execCli(['init', '--dir', plainRepo], plainRepo);
+    expect(plainInit.code).toBe(0);
+    expect(plainInit.stdout.join('\n')).toContain('Initialized Bureauhaus board "plain-folder-name"');
+  });
+
+  it('supports bureauhaus token [--rotate] [--json] and respects BUREAUHAUS_TOKEN', async () => {
+    const workDir = await makeTempDir();
+    const prevEnvToken = process.env.BUREAUHAUS_TOKEN;
+    delete process.env.BUREAUHAUS_TOKEN;
+
+    try {
+      const firstJson = await execCli(['token', '--json'], workDir);
+      expect(firstJson.code).toBe(0);
+      const parsedFirst = JSON.parse(firstJson.stdout.join('\n')) as {
+        token: string;
+        source: string;
+        rotated: boolean;
+        token_path: string;
+      };
+      expect(parsedFirst.token).toMatch(/^[0-9a-f]{64}$/);
+      expect(parsedFirst.source).toBe('file');
+      expect(parsedFirst.rotated).toBe(false);
+      expect(parsedFirst.token_path).toBe(
+        path.join(process.env.BUREAUHAUS_AUTH_TOKEN_DIR!, 'auth-token'),
+      );
+
+      process.env.BUREAUHAUS_TOKEN = 'env-override-token';
+      const envRes = await execCli(['token', '--json'], workDir);
+      expect(envRes.code).toBe(0);
+      const parsedEnv = JSON.parse(envRes.stdout.join('\n')) as {
+        token: string;
+        source: string;
+        rotated: boolean;
+      };
+      expect(parsedEnv).toMatchObject({
+        token: 'env-override-token',
+        source: 'env',
+        rotated: false,
+      });
+
+      const rotatedPlain = await execCli(['token', '--rotate'], workDir);
+      expect(rotatedPlain.code).toBe(0);
+      expect(rotatedPlain.stdout[0]).toMatch(/^[0-9a-f]{64}$/);
+      expect(rotatedPlain.stdout[0]).not.toBe(parsedFirst.token);
+
+      delete process.env.BUREAUHAUS_TOKEN;
+      const afterRotate = await execCli(['token'], workDir);
+      expect(afterRotate.code).toBe(0);
+      expect(afterRotate.stdout).toEqual([rotatedPlain.stdout[0]]);
+
+      const badPos = await execCli(['token', 'extra'], workDir);
+      expect(badPos.code).toBe(1);
+      expect(badPos.stderr.join('\n')).toContain('Unexpected positional arguments');
+    } finally {
+      if (prevEnvToken !== undefined) {
+        process.env.BUREAUHAUS_TOKEN = prevEnvToken;
+      } else {
+        delete process.env.BUREAUHAUS_TOKEN;
+      }
+    }
+  });
+
+  it('supports mcp --project fail-closed validation and dynamic registry routing without creating orphan DBs', async () => {
+    const workDir = await makeTempDir();
+    const emptyDir = await makeTempDir('bureauhaus-mcp-empty-');
+
+    const missingProject = await execCli(['mcp', '--project', 'ghost'], workDir);
+    expect(missingProject.code).toBe(1);
+    expect(missingProject.stderr.join('\n')).toContain('not registered');
+
+    const conflictFlags = await execCli(
+      ['mcp', '--db', path.join(workDir, 'a.db'), '--project', 'ghost'],
+      workDir,
+    );
+    expect(conflictFlags.code).toBe(1);
+    expect(conflictFlags.stderr.join('\n')).toContain('Cannot specify both --db and --project');
+
+    const repoDir = path.join(workDir, 'registered-proj');
+    await fs.mkdir(repoDir, { recursive: true });
+    const initRes = await execCli(['init', '--dir', repoDir, '--name', 'MCP Target'], repoDir);
+    expect(initRes.code).toBe(0);
+
+    const projectController = new AbortController();
+    const projectMcpPromise = execCli(
+      ['mcp', '--project', 'registered-proj', '--no-ui'],
+      emptyDir,
+      projectController.signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    projectController.abort();
+    const projectMcpRes = await projectMcpPromise;
+    expect(projectMcpRes.code).toBe(0);
+    expect(projectMcpRes.stderr).toEqual([]);
+
+    const dynamicController = new AbortController();
+    const dynamicMcpPromise = execCli(
+      ['mcp', '--no-ui'],
+      emptyDir,
+      dynamicController.signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    dynamicController.abort();
+    const dynamicMcpRes = await dynamicMcpPromise;
+    expect(dynamicMcpRes.code).toBe(0);
+    expect(dynamicMcpRes.stderr).toEqual([]);
+    await expect(
+      fs.stat(path.join(emptyDir, '.bureauhaus', 'bureauhaus.db')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('handles help, version, and invalid arguments cleanly', async () => {

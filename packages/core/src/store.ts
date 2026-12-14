@@ -49,6 +49,8 @@ import type {
   RequestReviewOutput,
   SemverBump,
   VerificationMode,
+  WorkMetricsFilter,
+  WorkMetricsOutput,
 } from './types.js';
 
 // ============================================================================
@@ -514,6 +516,7 @@ export interface Store {
   ): Promise<SweepExpiredLeasesResult>;
   getActiveLease(cardId: string): Promise<Lease | null>;
   listLeases(filter?: ListLeasesFilter): Promise<Lease[]>;
+  getWorkMetrics?(filter?: WorkMetricsFilter): Promise<WorkMetricsOutput>;
 
   // Receipts & Artifacts
   getReceipt(id: string): Promise<Receipt | null>;

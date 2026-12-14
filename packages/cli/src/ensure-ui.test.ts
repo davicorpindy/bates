@@ -87,6 +87,36 @@ describe('resolveWorkspaceDbPath', () => {
     expect(resolved).toBe(path.join(workDir, '.bureauhaus', 'bureauhaus.db'));
   });
 
+  it('skips $HOME/.bureauhaus/bureauhaus.db during upward walk and fails closed at $HOME or root', async () => {
+    const fakeHome = await makeTempDir('bureauhaus-fake-home-');
+    const orphanHomeDb = path.join(fakeHome, '.bureauhaus', 'bureauhaus.db');
+    const projectDir = path.join(fakeHome, 'Projects', 'fresh-repo');
+    const emptyRegistry = path.join(fakeHome, 'empty-projects.json');
+    await fs.mkdir(path.dirname(orphanHomeDb), { recursive: true });
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.writeFile(orphanHomeDb, 'legacy-orphan', 'utf8');
+
+    const resolvedNested = await resolveWorkspaceDbPath(projectDir, undefined, {
+      HOME: fakeHome,
+      BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+    });
+    expect(resolvedNested).toBe(path.join(projectDir, '.bureauhaus', 'bureauhaus.db'));
+
+    await expect(
+      resolveWorkspaceDbPath(fakeHome, undefined, {
+        HOME: fakeHome,
+        BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+      }),
+    ).rejects.toThrow(/Refusing to create orphan Bureauhaus database/i);
+
+    await expect(
+      resolveWorkspaceDbPath(path.parse(fakeHome).root, undefined, {
+        HOME: fakeHome,
+        BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+      }),
+    ).rejects.toThrow(/Refusing to create orphan Bureauhaus database/i);
+  });
+
   it('resolveMcpDbPath resolves explicit --db relative to cwd and walks up from --repo otherwise', async () => {
     const root = await makeTempDir();
     const repoDir = path.join(root, 'repo');
@@ -336,5 +366,39 @@ describe('ensureUiServerRunning', () => {
       detail: 'spawn ENOENT',
     });
     await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('skips spawning when dbPath is omitted and UI is offline, but reports already_running when healthy', async () => {
+    const stateDir = await makeTempDir();
+    const spawnFn = vi.fn();
+
+    const offlineResult = await ensureUiServerRunning({
+      dbPath: undefined,
+      stateDir,
+      env: {},
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      spawnFn,
+    });
+    expect(offlineResult).toEqual({
+      status: 'skipped',
+      url: 'http://127.0.0.1:8767',
+      detail: 'no_project_db',
+    });
+    expect(spawnFn).not.toHaveBeenCalled();
+
+    const onlineResult = await ensureUiServerRunning({
+      dbPath: undefined,
+      stateDir,
+      env: {},
+      fetchFn: async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 }),
+      spawnFn,
+    });
+    expect(onlineResult).toEqual({
+      status: 'already_running',
+      url: 'http://127.0.0.1:8767',
+    });
+    expect(spawnFn).not.toHaveBeenCalled();
   });
 });

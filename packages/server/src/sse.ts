@@ -16,6 +16,7 @@ interface SseClient {
   ready: boolean;
   lastSentSeq: number;
   pending: EventRecord[];
+  pendingRawFrames: string[];
   closed: boolean;
 }
 
@@ -24,6 +25,14 @@ interface SseClient {
  */
 export function formatSseEvent(event: EventRecord): string {
   return `id: ${String(event.seq)}\nevent: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+/**
+ * Formats a non-ledger notification SSE frame (without `id:` so it never
+ * interferes with SQLite `Last-Event-ID` or WAL tailing sequence numbers).
+ */
+export function formatSseCustomEvent(eventType: string, payload: unknown): string {
+  return `event: ${eventType}\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
 /**
@@ -115,6 +124,7 @@ export class SseHub {
     }
     client.closed = true;
     client.pending.length = 0;
+    client.pendingRawFrames.length = 0;
     this.clients.delete(client);
     this.stopKeepaliveTimerIfIdle();
   }
@@ -136,6 +146,27 @@ export class SseHub {
   sendKeepalive(): void {
     for (const client of this.clients) {
       this.writeFrame(client, ': keepalive\n\n');
+    }
+  }
+
+  /**
+   * Broadcasts an ephemeral control-plane SSE event (e.g. `projects.changed` or
+   * `project.switched`) without advancing `lastBroadcastSeq` or `Last-Event-ID`.
+   */
+  broadcastCustomEvent(eventType: string, payload: unknown): void {
+    if (this.closed || this.clients.size === 0) {
+      return;
+    }
+    const frame = formatSseCustomEvent(eventType, payload);
+    for (const client of this.clients) {
+      if (client.closed) {
+        continue;
+      }
+      if (!client.ready) {
+        client.pendingRawFrames.push(frame);
+        continue;
+      }
+      this.writeFrame(client, frame);
     }
   }
 
@@ -200,6 +231,7 @@ export class SseHub {
       ready: false,
       lastSentSeq: replaySinceSeq ?? 0,
       pending: [],
+      pendingRawFrames: [],
       closed: false,
     };
 
@@ -258,6 +290,15 @@ export class SseHub {
         }
       }
 
+      if (client.pendingRawFrames.length > 0) {
+        const bufferedFrames = client.pendingRawFrames.splice(0);
+        for (const rawFrame of bufferedFrames) {
+          if (!this.writeFrame(client, rawFrame)) {
+            return;
+          }
+        }
+      }
+
       client.ready = true;
     } catch (error) {
       this.removeClient(client);
@@ -277,6 +318,7 @@ export class SseHub {
     for (const client of this.clients) {
       client.closed = true;
       client.pending.length = 0;
+      client.pendingRawFrames.length = 0;
       if (!client.res.writableEnded && !client.res.destroyed) {
         client.res.end();
       }

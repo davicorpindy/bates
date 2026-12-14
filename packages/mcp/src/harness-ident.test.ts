@@ -4,7 +4,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { DefaultDagEngine, SqliteStore, type ActorContext } from '@bureauhaus/core';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  DefaultDagEngine,
+  SqliteStore,
+  registerProject,
+  type ActorContext,
+} from '@bureauhaus/core';
 import {
   BUREAUHAUS_BLOCK_BEGIN,
   BUREAUHAUS_BLOCK_END,
@@ -309,5 +315,73 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
       harness: 'gemini',
     });
     expect(repeat.updatedFiles).toEqual([]);
+  });
+
+  it('auto-syncs instruction files for a workspace bound dynamically via roots/list', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mcp-roots-sync-'));
+    const repoDir = path.join(rootDir, 'bound-repo');
+    const registryPath = path.join(rootDir, 'projects.json');
+    await fs.mkdir(repoDir, { recursive: true });
+
+    const { project } = await registerProject(
+      { repoPath: repoDir, name: 'Bound Repo' },
+      registryPath,
+    );
+    await fs.mkdir(path.dirname(project.db_path), { recursive: true });
+    const seedStore = new SqliteStore(project.db_path, {
+      dag_engine: new DefaultDagEngine(),
+    });
+    const proposed = await seedStore.proposeDecision(
+      {
+        title: 'Enforce roots sync rule',
+        rationale: 'Verify dynamic workspace instruction sync',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'roots_sync_rule',
+        rule_value: 'enabled',
+      },
+      OPERATOR_ACTOR,
+    );
+    await seedStore.updateDecision(
+      {
+        id: proposed.decision.id,
+        expected_version: proposed.decision.version,
+        status: 'active',
+        approved_by: OPERATOR_ACTOR.actor_id,
+        approved_at: new Date().toISOString(),
+      },
+      OPERATOR_ACTOR,
+    );
+    await seedStore.close();
+
+    const server = createBureauhausMcpServer(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+      autoSyncInstructions: true,
+    });
+    const client = new Client(
+      { name: 'antigravity-ide', version: '2.0' },
+      { capabilities: { roots: {} } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [{ uri: `file://${repoDir}` }],
+    }));
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    cleanupFns.push(async () => {
+      await Promise.allSettled([client.close(), server.close()]);
+      await fs.rm(rootDir, { recursive: true, force: true });
+    });
+
+    await vi.waitFor(async () => {
+      const content = await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8');
+      expect(content).toContain('Active Harness:** `antigravity`');
+      expect(content).toContain('roots_sync_rule');
+    });
   });
 });

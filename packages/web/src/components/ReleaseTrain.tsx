@@ -29,6 +29,12 @@ import {
 } from 'lucide-react';
 import { DitherTransition } from './DitherTransition.js';
 import { MarkdownView } from './MarkdownView.js';
+import {
+  type AggregateWorkMetrics,
+  WorkMetricsBadge,
+  computeAggregateWorkMetrics,
+  formatDurationCompact,
+} from './WorkMetricsBadge.js';
 
 export interface ReleaseExecutionActions {
   write_changelog: boolean;
@@ -774,6 +780,55 @@ function formatShortTimestamp(iso: string | null): string {
   return new Date(parsed).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
 }
 
+function WorkHoursSummaryStrip({
+  metrics,
+  testId,
+  compact = false,
+}: {
+  metrics: AggregateWorkMetrics;
+  testId: string;
+  compact?: boolean | undefined;
+}) {
+  const hasTimed = metrics.timed_card_count > 0;
+  const activeText = hasTimed
+    ? formatDurationCompact(metrics.total_active_work_ms)
+    : '—';
+  const elapsedText = hasTimed
+    ? formatDurationCompact(metrics.total_elapsed_ms)
+    : '—';
+  const waitingText = hasTimed
+    ? formatDurationCompact(metrics.total_waiting_ms)
+    : '—';
+
+  return (
+    <div
+      data-testid={testId}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 ${
+        compact ? 'py-1 text-[10px]' : 'py-1.5 text-[11px]'
+      } tabular-nums`}
+      style={{ fontFamily: 'var(--bh-font-mono)' }}
+    >
+      <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
+        <span>Active Agent Hours:</span>
+        <strong className="font-medium text-[#2bb3a3]">{activeText}</strong>
+      </span>
+      <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
+        <span>Wall-Clock Elapsed:</span>
+        <strong className="font-medium text-[var(--bh-text-primary)]">
+          {elapsedText}
+        </strong>
+      </span>
+      <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
+        <span>Waiting/Paused:</span>
+        <strong className="font-medium text-[#e0a63e]">{waitingText}</strong>
+      </span>
+      <span className="text-[var(--bh-text-muted)]">
+        ({String(metrics.timed_card_count)}/{String(metrics.card_count)} timed)
+      </span>
+    </div>
+  );
+}
+
 function makeDemoCard(
   id: string,
   title: string,
@@ -782,6 +837,13 @@ function makeDemoCard(
   targetRelease: string,
   semverBump: SemverBump,
   nowIso: string,
+  timing?: {
+    active_work_ms?: number;
+    elapsed_ms?: number;
+    waiting_ms?: number;
+    started_at?: string;
+    completed_at?: string;
+  },
 ): Card {
   return {
     id,
@@ -802,6 +864,7 @@ function makeDemoCard(
     max_reclaims: 3,
     tags: [targetRelease],
     metadata_json: '{}',
+    ...(timing ?? {}),
     created_at: nowIso,
     updated_at: nowIso,
   };
@@ -838,6 +901,7 @@ function makeDemoReceipt(
 
 export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
   const nowIso = new Date(nowMs).toISOString();
+  const min = 60_000;
   return [
     makeDemoCard(
       't_001',
@@ -847,6 +911,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.1.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 4 * 3_600_000).toISOString(),
+        completed_at: new Date(nowMs - 3 * 3_600_000).toISOString(),
+        active_work_ms: 48 * min,
+        waiting_ms: 12 * min,
+        elapsed_ms: 60 * min,
+      },
     ),
     makeDemoCard(
       't_002',
@@ -856,6 +927,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.1.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 3 * 3_600_000).toISOString(),
+        completed_at: new Date(nowMs - 2 * 3_600_000).toISOString(),
+        active_work_ms: 42 * min,
+        waiting_ms: 18 * min,
+        elapsed_ms: 60 * min,
+      },
     ),
     makeDemoCard(
       't_003',
@@ -865,6 +943,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.1.0-dev',
       'patch',
       nowIso,
+      {
+        started_at: new Date(nowMs - 2 * 3_600_000).toISOString(),
+        completed_at: new Date(nowMs - 90 * min).toISOString(),
+        active_work_ms: 25 * min,
+        waiting_ms: 5 * min,
+        elapsed_ms: 30 * min,
+      },
     ),
     makeDemoCard(
       't_004',
@@ -874,6 +959,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.2.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 150 * min).toISOString(),
+        completed_at: new Date(nowMs - 110 * min).toISOString(),
+        active_work_ms: 32 * min,
+        waiting_ms: 8 * min,
+        elapsed_ms: 40 * min,
+      },
     ),
     makeDemoCard(
       't_005',
@@ -883,6 +975,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.2.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 110 * min).toISOString(),
+        completed_at: new Date(nowMs - 60 * min).toISOString(),
+        active_work_ms: 40 * min,
+        waiting_ms: 10 * min,
+        elapsed_ms: 50 * min,
+      },
     ),
     makeDemoCard(
       't_006',
@@ -892,6 +991,12 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.2.0-dev',
       'patch',
       nowIso,
+      {
+        started_at: new Date(nowMs - 45 * min).toISOString(),
+        active_work_ms: 22 * min,
+        waiting_ms: 15 * min,
+        elapsed_ms: 37 * min,
+      },
     ),
     makeDemoCard(
       't_007',
@@ -901,6 +1006,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.3.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 90 * min).toISOString(),
+        completed_at: new Date(nowMs - 30 * min).toISOString(),
+        active_work_ms: 50 * min,
+        waiting_ms: 10 * min,
+        elapsed_ms: 60 * min,
+      },
     ),
     makeDemoCard(
       't_008',
@@ -910,6 +1022,12 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.3.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 25 * min).toISOString(),
+        active_work_ms: 18 * min,
+        waiting_ms: 7 * min,
+        elapsed_ms: 25 * min,
+      },
     ),
     makeDemoCard(
       't_019',
@@ -919,6 +1037,13 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.4.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 70 * min).toISOString(),
+        completed_at: new Date(nowMs - 35 * min).toISOString(),
+        active_work_ms: 28 * min,
+        waiting_ms: 7 * min,
+        elapsed_ms: 35 * min,
+      },
     ),
     makeDemoCard(
       't_020',
@@ -928,6 +1053,12 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
       '0.4.0-dev',
       'minor',
       nowIso,
+      {
+        started_at: new Date(nowMs - 20 * min).toISOString(),
+        active_work_ms: 14 * min,
+        waiting_ms: 6 * min,
+        elapsed_ms: 20 * min,
+      },
     ),
     makeDemoCard(
       't_021',
@@ -1351,6 +1482,10 @@ export function ReleaseTrain({
   const proposedCount = useMemo(
     () => releases.filter((r) => r.status === 'proposed').length,
     [releases],
+  );
+  const trainWorkMetrics = useMemo(
+    () => computeAggregateWorkMetrics(effectiveCards),
+    [effectiveCards],
   );
 
   const handleCopyText = useCallback(async (key: string, text: string) => {
@@ -1973,6 +2108,13 @@ export function ReleaseTrain({
             </button>
           </div>
         )}
+
+        <div className="mt-2.5">
+          <WorkHoursSummaryStrip
+            metrics={trainWorkMetrics}
+            testId="release-train-work-metrics"
+          />
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto p-4">
@@ -1988,6 +2130,7 @@ export function ReleaseTrain({
             partition.orderedReleases.map((release) => {
               const releaseCards = partition.byReleaseId[release.id] ?? [];
               const progress = computeMilestoneProgress(releaseCards);
+              const milestoneMetrics = computeAggregateWorkMetrics(releaseCards);
               const isShipped = release.status === 'shipped';
               const isProposed = release.status === 'proposed';
               const isConfirming = confirmingReleaseId === release.id;
@@ -2189,6 +2332,13 @@ export function ReleaseTrain({
                           </span>
                         )}
                       </div>
+                      <div className="mt-2">
+                        <WorkHoursSummaryStrip
+                          metrics={milestoneMetrics}
+                          testId={`release-milestone-work-metrics-${release.version}`}
+                          compact
+                        />
+                      </div>
                     </div>
                   </header>
 
@@ -2323,6 +2473,12 @@ export function ReleaseTrain({
                                     </span>
                                   </div>
                                 )}
+
+                                <WorkMetricsBadge
+                                  card={card}
+                                  compact
+                                  className="mt-1.5"
+                                />
                               </DitherTransition>
                             );
                           })}

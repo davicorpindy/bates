@@ -24,6 +24,10 @@ import {
 } from 'lucide-react';
 import { buildProjectScopedUrl } from '../api/client.js';
 import { DitherTransition } from './DitherTransition.js';
+import {
+  countPendingDecisions,
+  getPendingDecisions,
+} from './GovernanceBanner.js';
 import { MarkdownView } from './MarkdownView.js';
 
 export const DEFAULT_CODEX_BUDGET_BYTES = 32 * 1024;
@@ -515,6 +519,34 @@ export function createDemoDecisions(nowMs: number = Date.now()): Decision[] {
   ];
 }
 
+/**
+ * Identify decisions that newly arrived or newly entered a pending (`proposed` / `conflict`)
+ * state between two board snapshots, preserving `next` order.
+ */
+export function detectNewlyArrivedDecisionIds(
+  previous: ReadonlyArray<Decision>,
+  next: ReadonlyArray<Decision>,
+): string[] {
+  const prevById = new Map<string, Decision>(previous.map((d) => [d.id, d]));
+  const arrived: string[] = [];
+
+  for (const decision of next) {
+    const prev = prevById.get(decision.id);
+    if (prev === undefined) {
+      arrived.push(decision.id);
+      continue;
+    }
+    const becamePending =
+      prev.status !== decision.status &&
+      (decision.status === 'proposed' || decision.status === 'conflict');
+    if (becamePending) {
+      arrived.push(decision.id);
+    }
+  }
+
+  return arrived;
+}
+
 function getSeverityColors(severity: BudgetSeverity): {
   stroke: string;
   bg: string;
@@ -565,6 +597,44 @@ export function DecisionsBoard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [scopeFilter, setScopeFilter] = useState<DecisionScope | 'all'>('all');
+  const [newlyArrivedIds, setNewlyArrivedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  const decisionsRef = useRef<Decision[]>(decisions);
+  decisionsRef.current = decisions;
+  const hasLoadedLiveOnceRef = useRef<boolean>(false);
+  const arrivalClearTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (arrivalClearTimerRef.current !== undefined) {
+        window.clearTimeout(arrivalClearTimerRef.current);
+      }
+    };
+  }, []);
+
+  const markNewlyArrived = useCallback((ids: ReadonlyArray<string>) => {
+    if (ids.length === 0) {
+      return;
+    }
+    setNewlyArrivedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        next.add(id);
+      }
+      return next;
+    });
+    if (arrivalClearTimerRef.current !== undefined) {
+      window.clearTimeout(arrivalClearTimerRef.current);
+    }
+    if (typeof window !== 'undefined') {
+      arrivalClearTimerRef.current = window.setTimeout(() => {
+        arrivalClearTimerRef.current = undefined;
+        setNewlyArrivedIds(new Set());
+      }, 8000);
+    }
+  }, []);
 
   useEffect(() => {
     setEffectiveBudgetBytes(budgetBytes);
@@ -607,6 +677,15 @@ export function DecisionsBoard({
         const rawJson: unknown = await response.json();
         const payload = parseDecisionsListResponse(rawJson);
         if (payload !== null) {
+          if (hasLoadedLiveOnceRef.current) {
+            const arrivedIds = detectNewlyArrivedDecisionIds(
+              decisionsRef.current,
+              payload.decisions,
+            );
+            markNewlyArrived(arrivedIds);
+          } else {
+            hasLoadedLiveOnceRef.current = true;
+          }
           setDecisions(payload.decisions);
           if (payload.compiled_preview_bytes !== undefined) {
             setServerBytesUsed(payload.compiled_preview_bytes);
@@ -629,7 +708,7 @@ export function DecisionsBoard({
         }
       }
     },
-    [apiBaseUrl, bearerToken, projectId],
+    [apiBaseUrl, bearerToken, markNewlyArrived, projectId],
   );
 
   useEffect(() => {
@@ -801,6 +880,26 @@ export function DecisionsBoard({
     [decisions],
   );
 
+  const pendingDecisions = useMemo(
+    () => getPendingDecisions(decisions),
+    [decisions],
+  );
+  const pendingCounts = useMemo(
+    () => countPendingDecisions(pendingDecisions),
+    [pendingDecisions],
+  );
+  const blockingGateDecisions = useMemo(
+    () =>
+      pendingDecisions.filter(
+        (d) => d.scope === 'global' || d.scope === 'repo',
+      ),
+    [pendingDecisions],
+  );
+  const newlyArrivedPendingCount = useMemo(
+    () => pendingDecisions.filter((d) => newlyArrivedIds.has(d.id)).length,
+    [pendingDecisions, newlyArrivedIds],
+  );
+
   const nowMs = Date.now();
 
   return (
@@ -970,6 +1069,106 @@ export function DecisionsBoard({
           </div>
         </div>
 
+        {pendingCounts.total > 0 && (
+          <section
+            role="status"
+            aria-label="Pre-Work Governance Gate"
+            data-governance-gate="blocked"
+            data-gate-severity={
+              pendingCounts.conflict > 0 ? 'conflict' : 'proposed'
+            }
+            className="mt-3 rounded border px-3 py-2.5 transition-colors duration-300"
+            style={{
+              borderColor:
+                pendingCounts.conflict > 0
+                  ? 'rgba(224, 82, 82, 0.55)'
+                  : 'rgba(224, 166, 62, 0.5)',
+              backgroundColor:
+                pendingCounts.conflict > 0
+                  ? 'rgba(224, 82, 82, 0.1)'
+                  : 'rgba(224, 166, 62, 0.1)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"
+                  style={{
+                    fontFamily: 'var(--bh-font-display)',
+                    color: pendingCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                  }}
+                >
+                  {pendingCounts.conflict > 0 ? (
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  Pre-Work Governance Gate
+                </span>
+                <span
+                  className="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tabular-nums"
+                  style={{
+                    fontFamily: 'var(--bh-font-mono)',
+                    borderColor:
+                      pendingCounts.conflict > 0
+                        ? 'rgba(224, 82, 82, 0.45)'
+                        : 'rgba(224, 166, 62, 0.45)',
+                    backgroundColor: 'var(--bh-bg-canvas)',
+                    color: pendingCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                  }}
+                >
+                  {String(pendingCounts.total)} awaiting resolution
+                </span>
+                {blockingGateDecisions.length > 0 && (
+                  <span
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-primary)] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {String(blockingGateDecisions.length)} global/repo blocker
+                    {blockingGateDecisions.length === 1 ? '' : 's'}
+                  </span>
+                )}
+                {newlyArrivedPendingCount > 0 && (
+                  <span
+                    data-sse-arrival-badge="true"
+                    className="inline-flex items-center gap-1 rounded border border-[rgba(111,168,220,0.55)] bg-[rgba(111,168,220,0.16)] px-1.5 py-0.5 text-[10px] font-medium text-[#6fa8dc] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    +{String(newlyArrivedPendingCount)} live SSE update
+                  </span>
+                )}
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                {pendingCounts.conflict > 0 && (
+                  <span className="text-[#e05252]">
+                    {String(pendingCounts.conflict)} conflict
+                  </span>
+                )}
+                {pendingCounts.proposed > 0 && (
+                  <span className="text-[#e0a63e]">
+                    {String(pendingCounts.proposed)} proposed
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <p
+              className="mt-1 text-[11px] text-[var(--bh-text-secondary)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              Unresolved <code className="text-[var(--bh-text-primary)]">global</code>{' '}
+              or matching-<code className="text-[var(--bh-text-primary)]">repo</code>{' '}
+              decisions block{' '}
+              <code className="text-[var(--bh-text-primary)]">claim_task</code>{' '}
+              until approved or retired.
+            </p>
+          </section>
+        )}
+
         {actionError && (
           <div
             role="alert"
@@ -1066,23 +1265,30 @@ export function DecisionsBoard({
                       No {meta.title.toLowerCase()} decisions
                     </div>
                   ) : (
-                    items.map((decision) => (
-                      <DecisionCard
-                        key={decision.id}
-                        decision={decision}
-                        lane={col}
-                        conflictingDecision={
-                          decision.conflicts_with_id
-                            ? decisionById.get(decision.conflicts_with_id) ?? null
-                            : null
-                        }
-                        nowMs={nowMs}
-                        rgbFringe={rgbFringe}
-                        isMutating={mutatingId === decision.id}
-                        onApprove={() => void mutateDecision(decision, 'approve')}
-                        onRetire={() => void mutateDecision(decision, 'retire')}
-                      />
-                    ))
+                    [...items]
+                      .sort((a, b) => {
+                        const aNew = newlyArrivedIds.has(a.id) ? 1 : 0;
+                        const bNew = newlyArrivedIds.has(b.id) ? 1 : 0;
+                        return bNew - aNew;
+                      })
+                      .map((decision) => (
+                        <DecisionCard
+                          key={decision.id}
+                          decision={decision}
+                          lane={col}
+                          conflictingDecision={
+                            decision.conflicts_with_id
+                              ? decisionById.get(decision.conflicts_with_id) ?? null
+                              : null
+                          }
+                          nowMs={nowMs}
+                          rgbFringe={rgbFringe}
+                          isMutating={mutatingId === decision.id}
+                          isNewlyArrived={newlyArrivedIds.has(decision.id)}
+                          onApprove={() => void mutateDecision(decision, 'approve')}
+                          onRetire={() => void mutateDecision(decision, 'retire')}
+                        />
+                      ))
                   )}
                 </div>
               </section>
@@ -1101,6 +1307,7 @@ function DecisionCard({
   nowMs,
   rgbFringe,
   isMutating,
+  isNewlyArrived = false,
   onApprove,
   onRetire,
 }: {
@@ -1110,6 +1317,7 @@ function DecisionCard({
   nowMs: number;
   rgbFringe: boolean;
   isMutating: boolean;
+  isNewlyArrived?: boolean;
   onApprove: () => void;
   onRetire: () => void;
 }) {
@@ -1128,12 +1336,15 @@ function DecisionCard({
       aria-label={`Decision ${decision.id}: ${decision.title}`}
       data-decision-id={decision.id}
       data-decision-status={decision.status}
-      className={`rounded border bg-[var(--bh-bg-elevated)] transition-colors ${
-        isConflict
-          ? 'border-[rgba(224,122,99,0.5)]'
-          : isDrift
-            ? 'border-[rgba(224,166,62,0.45)]'
-            : 'border-[var(--bh-border-hairline)]'
+      data-newly-arrived={isNewlyArrived ? 'true' : undefined}
+      className={`rounded border bg-[var(--bh-bg-elevated)] transition-all duration-300 ${
+        isNewlyArrived
+          ? 'border-[#6fa8dc] ring-1 ring-[rgba(111,168,220,0.45)]'
+          : isConflict
+            ? 'border-[rgba(224,122,99,0.5)]'
+            : isDrift
+              ? 'border-[rgba(224,166,62,0.45)]'
+              : 'border-[var(--bh-border-hairline)]'
       }`}
     >
       <DitherTransition
@@ -1162,6 +1373,11 @@ function DecisionCard({
               {decision.scope}
               {decision.scope_target ? `:${decision.scope_target}` : ''}
             </span>
+            {isNewlyArrived && (
+              <span className="rounded border border-[rgba(111,168,220,0.5)] bg-[rgba(111,168,220,0.16)] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#6fa8dc]">
+                New
+              </span>
+            )}
           </div>
 
           <span
