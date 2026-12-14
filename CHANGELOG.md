@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.3-dev]
+
+- Fixed: `b8s update` on Windows no longer fails with `spawn EINVAL` — npm/.cmd shims now run through a shell on win32 (Node CVE-2024-27980 hardening), with shell-metacharacter rejection and a manual fallback hint on EINVAL/ENOENT (t_069).
+
 ## [0.9.2-dev]
 
 - Fixed: `b8s update` no longer aborts after `npm install` on git-clone installs — regenerated stale package-lock.json, updater now ignores/restores lockfile-only changes before `git pull --ff-only`, and lists offending files when the tree is genuinely dirty (t_068).
