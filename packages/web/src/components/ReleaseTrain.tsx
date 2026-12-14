@@ -1,0 +1,2179 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  ActorContext,
+  Card,
+  CardColumn,
+  Receipt,
+  Release,
+  ReleaseBump,
+  SemverBump,
+} from '@bureauhaus/core';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  FileCode2,
+  GitCommit,
+  GitPullRequestArrow,
+  KeyRound,
+  Lock,
+  PackageCheck,
+  RefreshCw,
+  Rocket,
+  ShieldAlert,
+  ShieldCheck,
+  Tag,
+} from 'lucide-react';
+import { DitherTransition } from './DitherTransition.js';
+
+export interface ReleaseTrainProps {
+  apiBaseUrl?: string | undefined;
+  bearerToken?: string | undefined;
+  rgbFringe?: boolean | undefined;
+  initialReleases?: ReadonlyArray<Release> | undefined;
+  cards?: ReadonlyArray<Card> | undefined;
+  receiptsByCardId?: ReadonlyMap<string, ReadonlyArray<Receipt>> | undefined;
+  onReleaseShipped?: ((release: Release) => void) | undefined;
+}
+
+export interface MilestoneProgress {
+  total: number;
+  done: number;
+  review: number;
+  inProgress: number;
+  ready: number;
+  blocked: number;
+  backlog: number;
+  percent: number;
+  isComplete: boolean;
+}
+
+export interface ReleaseCardPartition {
+  orderedReleases: Release[];
+  byReleaseId: Record<string, Card[]>;
+  unassigned: Card[];
+}
+
+export interface BumpBadgeMeta {
+  bump: SemverBump;
+  label: string;
+  accent: string;
+  bg: string;
+  border: string;
+}
+
+interface ParsedSemverTuple {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string | null;
+}
+
+type SnippetTab = 'release-please' | 'changeset';
+
+const DEFAULT_OPERATOR_ACTOR: ActorContext = {
+  actor_type: 'user',
+  actor_id: 'local-operator',
+};
+
+const SEMVER_PATTERN =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+const BUMP_RANK: Readonly<Record<SemverBump, number>> = {
+  major: 0,
+  minor: 1,
+  patch: 2,
+  none: 3,
+};
+
+const CHANGELOG_GROUP_ORDER: ReadonlyArray<{
+  readonly bump: SemverBump;
+  readonly heading: string;
+}> = [
+  { bump: 'major', heading: 'Breaking' },
+  { bump: 'minor', heading: 'Features' },
+  { bump: 'patch', heading: 'Fixes' },
+  { bump: 'none', heading: 'Other' },
+] as const;
+
+const COLUMN_LABELS: Readonly<Record<CardColumn, string>> = {
+  backlog: 'backlog',
+  ready: 'ready',
+  in_progress: 'in_progress',
+  review: 'review',
+  blocked: 'blocked',
+  done: 'done',
+  archived: 'archived',
+};
+
+const RELEASE_PLEASE_SCHEMA_URL =
+  'https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json';
+
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function parseSemverTuple(version: string): ParsedSemverTuple | null {
+  const match = SEMVER_PATTERN.exec(version.trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ?? null,
+  };
+}
+
+function compareReleaseVersions(a: string, b: string): number {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (pa === null || pb === null) {
+    return compareAscii(a, b);
+  }
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (pa.prerelease === pb.prerelease) return 0;
+  if (pa.prerelease === null) return 1;
+  if (pb.prerelease === null) return -1;
+  return compareAscii(pa.prerelease, pb.prerelease);
+}
+
+/**
+ * Sort releases in deterministic ascending SemVer order (`0.1.0-dev`..`0.5.0-dev`).
+ */
+export function sortReleasesBySemver(
+  releases: ReadonlyArray<Release>,
+): Release[] {
+  return [...releases].sort((a, b) => {
+    const versionCmp = compareReleaseVersions(a.version, b.version);
+    return versionCmp !== 0 ? versionCmp : compareAscii(a.id, b.id);
+  });
+}
+
+function normalizeReleaseKey(version: string): string {
+  return version.trim().replace(/^v/, '').replace(/-dev$/, '');
+}
+
+/**
+ * Compute completion progress (`done` cards / total tagged cards) for a release milestone.
+ * When `targetRelease` is provided, filters `cards` to that release first.
+ */
+export function computeMilestoneProgress(
+  cards: ReadonlyArray<Card>,
+  targetRelease?: string,
+): MilestoneProgress {
+  const scoped =
+    targetRelease !== undefined
+      ? cards.filter((card) => {
+          if (!card.target_release) return false;
+          if (card.target_release.trim() === targetRelease.trim()) return true;
+          return (
+            normalizeReleaseKey(card.target_release) ===
+            normalizeReleaseKey(targetRelease)
+          );
+        })
+      : cards;
+
+  let done = 0;
+  let review = 0;
+  let inProgress = 0;
+  let ready = 0;
+  let blocked = 0;
+  let backlog = 0;
+
+  for (const card of scoped) {
+    switch (card.column) {
+      case 'done':
+        done += 1;
+        break;
+      case 'review':
+        review += 1;
+        break;
+      case 'in_progress':
+        inProgress += 1;
+        break;
+      case 'ready':
+        ready += 1;
+        break;
+      case 'blocked':
+        blocked += 1;
+        break;
+      case 'backlog':
+      case 'archived':
+        backlog += 1;
+        break;
+    }
+  }
+
+  const total = scoped.length;
+  const percent = total === 0 ? 0 : Math.round((done / total) * 100);
+
+  return {
+    total,
+    done,
+    review,
+    inProgress,
+    ready,
+    blocked,
+    backlog,
+    percent,
+    isComplete: total > 0 && done === total,
+  };
+}
+
+/**
+ * Partition cards into ordered release milestones by `target_release`,
+ * matching exact versions first and falling back to `-dev`-stripped versions.
+ */
+export function partitionReleaseCards(
+  releases: ReadonlyArray<Release>,
+  cards: ReadonlyArray<Card>,
+): ReleaseCardPartition {
+  const orderedReleases = sortReleasesBySemver(releases);
+  const byReleaseId: Record<string, Card[]> = {};
+  const exactVersionToReleaseId = new Map<string, string>();
+  const normalizedVersionToReleaseId = new Map<string, string>();
+
+  for (const release of orderedReleases) {
+    byReleaseId[release.id] = [];
+    const exactKey = release.version.trim().replace(/^v/, '');
+    if (!exactVersionToReleaseId.has(exactKey)) {
+      exactVersionToReleaseId.set(exactKey, release.id);
+    }
+    const normKey = normalizeReleaseKey(release.version);
+    if (!normalizedVersionToReleaseId.has(normKey)) {
+      normalizedVersionToReleaseId.set(normKey, release.id);
+    }
+  }
+
+  const unassigned: Card[] = [];
+
+  for (const card of cards) {
+    const rawTarget = card.target_release?.trim() ?? '';
+    if (rawTarget.length === 0) {
+      unassigned.push(card);
+      continue;
+    }
+
+    const stripped = rawTarget.replace(/^v/, '');
+    const matchedReleaseId =
+      exactVersionToReleaseId.get(stripped) ??
+      normalizedVersionToReleaseId.get(normalizeReleaseKey(stripped));
+
+    if (matchedReleaseId !== undefined) {
+      const bucket = byReleaseId[matchedReleaseId];
+      if (bucket) {
+        bucket.push(card);
+        continue;
+      }
+    }
+
+    unassigned.push(card);
+  }
+
+  for (const release of orderedReleases) {
+    const bucket = byReleaseId[release.id];
+    if (!bucket) continue;
+    bucket.sort((a, b) => {
+      const bumpDiff = BUMP_RANK[a.semver_bump] - BUMP_RANK[b.semver_bump];
+      if (bumpDiff !== 0) return bumpDiff;
+      return compareAscii(a.id, b.id);
+    });
+  }
+
+  unassigned.sort((a, b) => compareAscii(a.id, b.id));
+
+  return {
+    orderedReleases,
+    byReleaseId,
+    unassigned,
+  };
+}
+
+/**
+ * Format a `SemverBump` or `ReleaseBump` into display label and dark-matte pill colors.
+ */
+export function formatBumpBadge(bump: SemverBump | ReleaseBump): BumpBadgeMeta {
+  switch (bump) {
+    case 'major':
+      return {
+        bump: 'major',
+        label: 'major',
+        accent: '#e07a63',
+        bg: 'rgba(224, 122, 99, 0.14)',
+        border: 'rgba(224, 122, 99, 0.45)',
+      };
+    case 'minor':
+      return {
+        bump: 'minor',
+        label: 'minor',
+        accent: '#2bb3a3',
+        bg: 'rgba(43, 179, 163, 0.14)',
+        border: 'rgba(43, 179, 163, 0.45)',
+      };
+    case 'patch':
+      return {
+        bump: 'patch',
+        label: 'patch',
+        accent: '#e0a63e',
+        bg: 'rgba(224, 166, 62, 0.14)',
+        border: 'rgba(224, 166, 62, 0.45)',
+      };
+    case 'none':
+      return {
+        bump: 'none',
+        label: 'none',
+        accent: '#9aa3b2',
+        bg: 'rgba(154, 163, 178, 0.1)',
+        border: 'rgba(154, 163, 178, 0.35)',
+      };
+  }
+}
+
+/**
+ * Select the authoritative receipt deterministically:
+ * prefers the latest `'verified'` receipt, falling back to the latest receipt overall.
+ */
+export function selectAuthoritativeReceipt(
+  receipts: ReadonlyArray<Receipt> | undefined,
+): Receipt | null {
+  if (!receipts || receipts.length === 0) {
+    return null;
+  }
+
+  const sorted = [...receipts].sort((a, b) => {
+    const createdCmp = compareAscii(a.created_at, b.created_at);
+    return createdCmp !== 0 ? createdCmp : compareAscii(a.id, b.id);
+  });
+
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const candidate = sorted[i];
+    if (candidate && candidate.verification_mode === 'verified') {
+      return candidate;
+    }
+  }
+
+  return sorted[sorted.length - 1] ?? null;
+}
+
+function normalizeSingleLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function formatShortShas(commitShas: ReadonlyArray<string>): string {
+  if (commitShas.length === 0) {
+    return 'none';
+  }
+  return commitShas.map((sha) => sha.trim().slice(0, 7)).join(', ');
+}
+
+function formatReceiptVerificationBadge(
+  mode: Receipt['verification_mode'],
+): '[VERIFIED]' | '[AGENT_ASSERTED]' {
+  return mode === 'verified' ? '[VERIFIED]' : '[AGENT_ASSERTED]';
+}
+
+/**
+ * Generate a deterministic receipt-grounded Markdown changelog preview for a milestone.
+ */
+export function generateReceiptChangelogPreview(
+  version: string,
+  cards: ReadonlyArray<Card>,
+  receiptsByCardId?: ReadonlyMap<string, ReadonlyArray<Receipt>>,
+): string {
+  const trimmedVersion = version.trim() || '0.0.0-dev';
+  const lines: string[] = [`## ${trimmedVersion}`];
+
+  if (cards.length === 0) {
+    lines.push('', '_No cards tagged for this milestone._');
+    return `${lines.join('\n')}\n`;
+  }
+
+  const grouped = new Map<SemverBump, Card[]>();
+  for (const spec of CHANGELOG_GROUP_ORDER) {
+    grouped.set(spec.bump, []);
+  }
+  for (const card of cards) {
+    const bucket = grouped.get(card.semver_bump);
+    if (bucket) {
+      bucket.push(card);
+    }
+  }
+
+  for (const spec of CHANGELOG_GROUP_ORDER) {
+    const groupCards = grouped.get(spec.bump);
+    if (!groupCards || groupCards.length === 0) {
+      continue;
+    }
+    const sortedCards = [...groupCards].sort((a, b) => compareAscii(a.id, b.id));
+    lines.push('', `### ${spec.heading}`);
+    for (const card of sortedCards) {
+      const title = normalizeSingleLine(card.title);
+      const receipt = selectAuthoritativeReceipt(receiptsByCardId?.get(card.id));
+      if (!receipt) {
+        lines.push(`- **${card.id}** ${title} [UNVERIFIED — no receipt recorded]`);
+        continue;
+      }
+      const badge = formatReceiptVerificationBadge(receipt.verification_mode);
+      const shortShas = formatShortShas(receipt.commit_shas);
+      const diffstat = normalizeSingleLine(receipt.diffstat) || 'none';
+      const testCommand = normalizeSingleLine(receipt.test_command);
+      lines.push(
+        `- **${card.id}** ${title} ${badge} — commits: ${shortShas}; diffstat: ${diffstat}; test: \`${testCommand}\` (exit ${String(receipt.test_exit_code)})`,
+      );
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+function inferPackageNameForCard(card: Card): string {
+  if (card.repo && card.repo.trim().length > 0 && card.repo.startsWith('@')) {
+    return card.repo.trim();
+  }
+  switch (card.department) {
+    case 'art':
+    case 'sound':
+      return '@bureauhaus/web';
+    case 'qa':
+      return '@bureauhaus/release';
+    case 'release':
+      return '@bureauhaus/cli';
+    case 'core':
+    default:
+      return '@bureauhaus/core';
+  }
+}
+
+/**
+ * Build deterministic `release-please-config.json` preview content for a milestone.
+ */
+export function buildReleasePleaseConfigPreview(
+  release: Release,
+  cards: ReadonlyArray<Card>,
+): string {
+  const packageNames = new Set<string>(['@bureauhaus/core', '@bureauhaus/web']);
+  for (const card of cards) {
+    packageNames.add(inferPackageNameForCard(card));
+  }
+
+  const packages: Record<
+    string,
+    {
+      'release-type': string;
+      'package-name': string;
+      'include-component-in-tag': boolean;
+      'extra-label': string;
+    }
+  > = {};
+
+  for (const pkgName of [...packageNames].sort(compareAscii)) {
+    const shortName = pkgName.replace(/^@bureauhaus\//, '');
+    packages[`packages/${shortName}`] = {
+      'release-type': 'node',
+      'package-name': pkgName,
+      'include-component-in-tag': true,
+      'extra-label': release.version,
+    };
+  }
+
+  return `${JSON.stringify(
+    {
+      $schema: RELEASE_PLEASE_SCHEMA_URL,
+      'separate-pull-requests': true,
+      packages,
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+/**
+ * Build deterministic `.changeset/<card.id>.md` preview snippet for a milestone card.
+ */
+export function buildChangesetSnippetPreview(
+  card: Card,
+  receipt: Receipt | null,
+): { filename: string; content: string } {
+  const pkgName = inferPackageNameForCard(card);
+  const frontmatter =
+    card.semver_bump === 'none'
+      ? ['---', '---']
+      : ['---', `${JSON.stringify(pkgName)}: ${card.semver_bump}`, '---'];
+
+  const lines = [
+    ...frontmatter,
+    '',
+    `${card.id}: ${normalizeSingleLine(card.title)}`,
+    '',
+  ];
+
+  if (receipt) {
+    lines.push(
+      `- Verification: ${formatReceiptVerificationBadge(receipt.verification_mode)}`,
+    );
+    lines.push(`- Branch: \`${normalizeSingleLine(receipt.branch)}\``);
+    lines.push(`- Commits: ${formatShortShas(receipt.commit_shas)}`);
+    lines.push(`- Diffstat: ${normalizeSingleLine(receipt.diffstat) || 'none'}`);
+    lines.push(
+      `- Test: \`${normalizeSingleLine(receipt.test_command)}\` (exit ${String(receipt.test_exit_code)})`,
+    );
+  } else {
+    lines.push('- Verification: [UNVERIFIED — no receipt recorded]');
+  }
+
+  return {
+    filename: `.changeset/${card.id}.md`,
+    content: `${lines.join('\n')}\n`,
+  };
+}
+
+function proposeNextReleaseBump(cards: ReadonlyArray<Card>): ReleaseBump {
+  let hasMajor = false;
+  let hasMinor = false;
+  for (const card of cards) {
+    if (card.semver_bump === 'major') {
+      hasMajor = true;
+    } else if (card.semver_bump === 'minor') {
+      hasMinor = true;
+    }
+  }
+  if (hasMajor) return 'major';
+  if (hasMinor) return 'minor';
+  return 'patch';
+}
+
+function normalizeBaseUrl(baseUrl: string | undefined): string {
+  const trimmed = (baseUrl ?? '').trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
+}
+
+function buildApiUrl(baseUrl: string | undefined, path: string): string {
+  return `${normalizeBaseUrl(baseUrl)}${path}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isReleaseRecord(value: unknown): value is Release {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.version === 'string' &&
+    typeof value.bump === 'string' &&
+    typeof value.theme === 'string' &&
+    typeof value.status === 'string' &&
+    typeof value.changelog_md === 'string'
+  );
+}
+
+function isCardRecord(value: unknown): value is Card {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.title === 'string' &&
+    typeof value.column === 'string' &&
+    typeof value.semver_bump === 'string' &&
+    typeof value.version === 'number'
+  );
+}
+
+function isReceiptRecord(value: unknown): value is Receipt {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.card_id === 'string' &&
+    typeof value.verification_mode === 'string' &&
+    typeof value.test_command === 'string' &&
+    typeof value.test_exit_code === 'number' &&
+    Array.isArray(value.commit_shas)
+  );
+}
+
+function parseReleasesListResponse(raw: unknown): Release[] | null {
+  if (!isRecord(raw) || !Array.isArray(raw.releases)) {
+    return null;
+  }
+  return raw.releases.filter(isReleaseRecord);
+}
+
+function parseReleaseMutationResponse(raw: unknown): Release | null {
+  if (!isRecord(raw) || !isReleaseRecord(raw.release)) {
+    return null;
+  }
+  return raw.release;
+}
+
+function parseApiErrorMessage(raw: unknown): string | null {
+  if (!isRecord(raw) || !isRecord(raw.error)) {
+    return null;
+  }
+  return typeof raw.error.message === 'string' ? raw.error.message : null;
+}
+
+function formatShortTimestamp(iso: string | null): string {
+  if (!iso) return 'pending';
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+}
+
+function makeDemoCard(
+  id: string,
+  title: string,
+  column: CardColumn,
+  department: string,
+  targetRelease: string,
+  semverBump: SemverBump,
+  nowIso: string,
+): Card {
+  return {
+    id,
+    title,
+    description: `${title} (${targetRelease})`,
+    column,
+    priority: 'P1',
+    rank: id,
+    department,
+    repo: `@bureauhaus/${department === 'art' || department === 'sound' ? 'web' : 'core'}`,
+    branch: `feat/${id}`,
+    worktree_path: `.worktrees/${id}`,
+    pr_url: null,
+    target_release: targetRelease,
+    semver_bump: semverBump,
+    version: 1,
+    reclaim_count: 0,
+    max_reclaims: 3,
+    tags: [targetRelease],
+    metadata_json: '{}',
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+}
+
+function makeDemoReceipt(
+  id: string,
+  cardId: string,
+  branch: string,
+  commitSha: string,
+  diffstat: string,
+  testCommand: string,
+  verificationMode: Receipt['verification_mode'],
+  nowIso: string,
+): Receipt {
+  return {
+    id,
+    card_id: cardId,
+    agent_id: 'claude-sonnet-4',
+    lease_token: 1,
+    branch,
+    commit_shas: [commitSha],
+    diffstat,
+    test_command: testCommand,
+    test_exit_code: 0,
+    test_output_tail: 'All tests passed',
+    artifact_ids: [],
+    verification_mode: verificationMode,
+    verification_details: null,
+    verified_at: verificationMode === 'verified' ? nowIso : null,
+    created_at: nowIso,
+  };
+}
+
+export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
+  const nowIso = new Date(nowMs).toISOString();
+  return [
+    makeDemoCard(
+      't_001',
+      'SQLite STRICT schema, event log & OCC store',
+      'done',
+      'core',
+      '0.1.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_002',
+      'Frozen @bureauhaus/core contracts & error taxonomy',
+      'done',
+      'core',
+      '0.1.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_003',
+      'Content-addressed artifact store & SHA-256 verification',
+      'done',
+      'qa',
+      '0.1.0-dev',
+      'patch',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_004',
+      'Policy compiler & 32 KiB AGENTS.md budget guard',
+      'done',
+      'core',
+      '0.2.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_005',
+      'Decisions Governance 4-lane Kanban & conflict trap',
+      'done',
+      'art',
+      '0.2.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_006',
+      'Markdown / YAML / TOML lossless round-trip exporter',
+      'review',
+      'qa',
+      '0.2.0-dev',
+      'patch',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_007',
+      'Bayer 4x4 / 8x8 DitherTransition & queue stagger',
+      'done',
+      'art',
+      '0.3.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_008',
+      'Hi-bit Pixel Studio office canvas & avatar generator',
+      'in_progress',
+      'art',
+      '0.3.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_019',
+      'Smart SemVer engine & receipt-grounded changelog',
+      'done',
+      'release',
+      '0.4.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_020',
+      'Release Train UI with confirmation gate & dither stagger',
+      'in_progress',
+      'release',
+      '0.4.0-dev',
+      'minor',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_021',
+      'Wave 2b live Bureauhaus dogfooding cutover',
+      'ready',
+      'core',
+      '0.5.0-dev',
+      'major',
+      nowIso,
+    ),
+    makeDemoCard(
+      't_022',
+      'Release-please & Changesets CI publish verification',
+      'backlog',
+      'release',
+      '0.5.0-dev',
+      'patch',
+      nowIso,
+    ),
+  ];
+}
+
+export function createDemoReleaseReceipts(
+  nowMs: number = Date.now(),
+): Map<string, Receipt[]> {
+  const nowIso = new Date(nowMs).toISOString();
+  const entries: Array<[string, Receipt[]]> = [
+    [
+      't_001',
+      [
+        makeDemoReceipt(
+          'rcpt_001',
+          't_001',
+          'feat/t001-sqlite-store',
+          'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+          '4 files changed, 512 insertions(+)',
+          'npm run test:run -- packages/core',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_002',
+      [
+        makeDemoReceipt(
+          'rcpt_002',
+          't_002',
+          'feat/t002-contracts',
+          'b2c3d4e5f60718293a4b5c6d7e8f901234567890',
+          '2 files changed, 340 insertions(+)',
+          'npm run typecheck',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_003',
+      [
+        makeDemoReceipt(
+          'rcpt_003',
+          't_003',
+          'feat/t003-artifacts',
+          'c3d4e5f60718293a4b5c6d7e8f901234567890ab',
+          '2 files changed, 210 insertions(+)',
+          'npm run test:run -- packages/server',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_004',
+      [
+        makeDemoReceipt(
+          'rcpt_004',
+          't_004',
+          'feat/t004-policy',
+          'd4e5f60718293a4b5c6d7e8f901234567890abcd',
+          '3 files changed, 284 insertions(+)',
+          'npm run test:run -- packages/policy',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_005',
+      [
+        makeDemoReceipt(
+          'rcpt_005',
+          't_005',
+          'feat/t005-decisions',
+          'e5f60718293a4b5c6d7e8f901234567890abcdef',
+          '2 files changed, 610 insertions(+)',
+          'npm run test:run -- packages/web',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_006',
+      [
+        makeDemoReceipt(
+          'rcpt_006',
+          't_006',
+          'feat/t006-exporter',
+          'f60718293a4b5c6d7e8f901234567890abcdef01',
+          '3 files changed, 195 insertions(+)',
+          'npm run test:run -- packages/export',
+          'agent_asserted',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_007',
+      [
+        makeDemoReceipt(
+          'rcpt_007',
+          't_007',
+          'feat/t007-dither',
+          '0718293a4b5c6d7e8f901234567890abcdef0123',
+          '3 files changed, 480 insertions(+)',
+          'npm run test:run -- DitherTransition',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+    [
+      't_019',
+      [
+        makeDemoReceipt(
+          'rcpt_019',
+          't_019',
+          'feat/t019-release-engine',
+          '18293a4b5c6d7e8f901234567890abcdef012345',
+          '4 files changed, 540 insertions(+)',
+          'npm run test:run -- packages/release',
+          'verified',
+          nowIso,
+        ),
+      ],
+    ],
+  ];
+  return new Map<string, Receipt[]>(entries);
+}
+
+export function createDemoReleases(nowMs: number = Date.now()): Release[] {
+  const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+  const demoCards = createDemoReleaseCards(nowMs);
+  const demoReceipts = createDemoReleaseReceipts(nowMs);
+
+  const cardsFor = (version: string) =>
+    demoCards.filter((card) => card.target_release === version);
+
+  return [
+    {
+      id: 'rel_0_1_0_dev',
+      version: '0.1.0-dev',
+      bump: 'minor',
+      theme: 'Foundations, SQLite Event Log & Core Contracts',
+      status: 'shipped',
+      changelog_md: generateReceiptChangelogPreview(
+        '0.1.0-dev',
+        cardsFor('0.1.0-dev'),
+        demoReceipts,
+      ),
+      confirmed_by: 'local-operator',
+      confirmed_at: iso(-86_400_000 * 5),
+      tag_name: 'v0.1.0-dev',
+      created_at: iso(-86_400_000 * 8),
+      updated_at: iso(-86_400_000 * 5),
+    },
+    {
+      id: 'rel_0_2_0_dev',
+      version: '0.2.0-dev',
+      bump: 'minor',
+      theme: 'Policy Compiler, Decisions Governance & Round-Trip Export',
+      status: 'proposed',
+      changelog_md: generateReceiptChangelogPreview(
+        '0.2.0-dev',
+        cardsFor('0.2.0-dev'),
+        demoReceipts,
+      ),
+      confirmed_by: null,
+      confirmed_at: null,
+      tag_name: null,
+      created_at: iso(-86_400_000 * 3),
+      updated_at: iso(-3_600_000 * 2),
+    },
+    {
+      id: 'rel_0_3_0_dev',
+      version: '0.3.0-dev',
+      bump: 'minor',
+      theme: 'Hi-Bit Pixel Studio & Bayer Dither Transition Engine',
+      status: 'planned',
+      changelog_md: '',
+      confirmed_by: null,
+      confirmed_at: null,
+      tag_name: null,
+      created_at: iso(-86_400_000 * 2),
+      updated_at: iso(-86_400_000 * 2),
+    },
+    {
+      id: 'rel_0_4_0_dev',
+      version: '0.4.0-dev',
+      bump: 'minor',
+      theme: 'Smart SemVer Release Train & Receipt Changelogs',
+      status: 'planned',
+      changelog_md: '',
+      confirmed_by: null,
+      confirmed_at: null,
+      tag_name: null,
+      created_at: iso(-86_400_000),
+      updated_at: iso(-86_400_000),
+    },
+    {
+      id: 'rel_0_5_0_dev',
+      version: '0.5.0-dev',
+      bump: 'major',
+      theme: 'Wave 2b Dogfood Cutover & Release Tooling Hand-off',
+      status: 'planned',
+      changelog_md: '',
+      confirmed_by: null,
+      confirmed_at: null,
+      tag_name: null,
+      created_at: iso(-43_200_000),
+      updated_at: iso(-43_200_000),
+    },
+  ];
+}
+
+export function ReleaseTrain({
+  apiBaseUrl,
+  bearerToken,
+  rgbFringe = true,
+  initialReleases,
+  cards: cardsProp,
+  receiptsByCardId: receiptsProp,
+  onReleaseShipped,
+}: ReleaseTrainProps) {
+  const usesDemoDataset = initialReleases === undefined && cardsProp === undefined;
+
+  const [releases, setReleases] = useState<Release[]>(() =>
+    initialReleases ? [...initialReleases] : createDemoReleases(),
+  );
+  const [fetchedCards, setFetchedCards] = useState<Card[]>(() =>
+    usesDemoDataset ? createDemoReleaseCards() : [],
+  );
+  const [fetchedReceiptsByCardId, setFetchedReceiptsByCardId] = useState<
+    Map<string, Receipt[]>
+  >(() => (usesDemoDataset ? createDemoReleaseReceipts() : new Map()));
+
+  const [connectionState, setConnectionState] = useState<'live' | 'preview'>(
+    'preview',
+  );
+  const [loading, setLoading] = useState<boolean>(false);
+  const [mutatingReleaseId, setMutatingReleaseId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [confirmingReleaseId, setConfirmingReleaseId] = useState<string | null>(
+    null,
+  );
+  const [tagDraftByReleaseId, setTagDraftByReleaseId] = useState<
+    Record<string, string>
+  >({});
+  const [operatorTokenOverride, setOperatorTokenOverride] = useState<string>('');
+  const [snippetTabByReleaseId, setSnippetTabByReleaseId] = useState<
+    Record<string, SnippetTab>
+  >({});
+  const [selectedCardByReleaseId, setSelectedCardByReleaseId] = useState<
+    Record<string, string>
+  >({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const effectiveCards = cardsProp ?? fetchedCards;
+  const effectiveReceiptsByCardId = receiptsProp ?? fetchedReceiptsByCardId;
+  const effectiveToken = useMemo(() => {
+    const fromProp = bearerToken?.trim() ?? '';
+    if (fromProp.length > 0) return fromProp;
+    return operatorTokenOverride.trim();
+  }, [bearerToken, operatorTokenOverride]);
+
+  const fetchReleases = useCallback(async () => {
+    setLoading(true);
+    try {
+      const headers = new Headers({ Accept: 'application/json' });
+      if (effectiveToken.length > 0) {
+        headers.set('Authorization', `Bearer ${effectiveToken}`);
+      }
+
+      const response = await fetch(buildApiUrl(apiBaseUrl, '/api/releases'), {
+        method: 'GET',
+        headers,
+      });
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        setConnectionState('preview');
+        return;
+      }
+
+      const rawJson: unknown = await response.json();
+      const parsedReleases = parseReleasesListResponse(rawJson);
+      if (parsedReleases === null) {
+        setConnectionState('preview');
+        return;
+      }
+
+      setReleases(parsedReleases);
+      setConnectionState('live');
+      setActionError(null);
+
+      if (cardsProp === undefined) {
+        const cardsRes = await fetch(buildApiUrl(apiBaseUrl, '/api/cards'), {
+          method: 'GET',
+          headers,
+        }).catch(() => null);
+        const cardsCt = cardsRes?.headers.get('content-type') ?? '';
+        if (cardsRes && cardsRes.ok && cardsCt.includes('application/json')) {
+          const rawCards: unknown = await cardsRes.json().catch(() => null);
+          if (Array.isArray(rawCards)) {
+            const validCards = rawCards.filter(isCardRecord);
+            setFetchedCards(validCards);
+
+            if (receiptsProp === undefined) {
+              const tagged = validCards.filter(
+                (card) => card.target_release !== null,
+              );
+              const receiptEntries = await Promise.all(
+                tagged.map(async (card): Promise<[string, Receipt[]]> => {
+                  const res = await fetch(
+                    buildApiUrl(
+                      apiBaseUrl,
+                      `/api/cards/${encodeURIComponent(card.id)}/receipts`,
+                    ),
+                    { method: 'GET', headers },
+                  ).catch(() => null);
+                  const ct = res?.headers.get('content-type') ?? '';
+                  if (!res || !res.ok || !ct.includes('application/json')) {
+                    return [card.id, []];
+                  }
+                  const rawRcpts: unknown = await res.json().catch(() => null);
+                  if (!Array.isArray(rawRcpts)) {
+                    return [card.id, []];
+                  }
+                  return [card.id, rawRcpts.filter(isReceiptRecord)];
+                }),
+              );
+              setFetchedReceiptsByCardId(new Map(receiptEntries));
+            }
+          }
+        }
+      }
+    } catch {
+      setConnectionState('preview');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiBaseUrl, cardsProp, effectiveToken, receiptsProp]);
+
+  useEffect(() => {
+    void fetchReleases();
+  }, [fetchReleases]);
+
+  const partition = useMemo(
+    () => partitionReleaseCards(releases, effectiveCards),
+    [releases, effectiveCards],
+  );
+
+  const shippedCount = useMemo(
+    () => releases.filter((r) => r.status === 'shipped').length,
+    [releases],
+  );
+  const proposedCount = useMemo(
+    () => releases.filter((r) => r.status === 'proposed').length,
+    [releases],
+  );
+
+  const handleCopyText = useCallback(async (key: string, text: string) => {
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopiedKey(key);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          setCopiedKey((current) => (current === key ? null : current));
+        }, 1800);
+      }
+    } catch {
+      setActionError('Clipboard copy unavailable in this browser context.');
+    }
+  }, []);
+
+  const handleProposeBump = useCallback(
+    async (release: Release) => {
+      if (release.status === 'shipped') {
+        return;
+      }
+      setActionError(null);
+      const releaseCards = partition.byReleaseId[release.id] ?? [];
+
+      if (connectionState === 'preview') {
+        const nowIso = new Date().toISOString();
+        const proposedBump = proposeNextReleaseBump(releaseCards);
+        const changelogMd = generateReceiptChangelogPreview(
+          release.version,
+          releaseCards,
+          effectiveReceiptsByCardId,
+        );
+        const updated: Release = {
+          ...release,
+          bump: proposedBump,
+          status: 'proposed',
+          changelog_md: changelogMd,
+          updated_at: nowIso,
+        };
+        setReleases((prev) =>
+          prev.map((item) => (item.id === release.id ? updated : item)),
+        );
+        return;
+      }
+
+      if (effectiveToken.length === 0) {
+        setActionError(
+          `Operator Bearer token required to propose bump for ${release.version}.`,
+        );
+        return;
+      }
+
+      setMutatingReleaseId(release.id);
+      try {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${effectiveToken}`,
+        });
+
+        const response = await fetch(
+          buildApiUrl(apiBaseUrl, '/api/releases/propose'),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              target_release: release.version,
+              current_version: release.version,
+              theme: release.theme,
+              release_id: release.id,
+              preserve_dev: true,
+              actor: DEFAULT_OPERATOR_ACTOR,
+            }),
+          },
+        );
+
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok) {
+          let message = `Failed to propose release ${release.version} (HTTP ${String(response.status)})`;
+          if (contentType.includes('application/json')) {
+            const rawErr: unknown = await response.json().catch(() => null);
+            const parsedMessage = parseApiErrorMessage(rawErr);
+            if (parsedMessage !== null) {
+              message = parsedMessage;
+            }
+          }
+          setActionError(message);
+          return;
+        }
+
+        const rawJson: unknown = await response.json();
+        const updated = parseReleaseMutationResponse(rawJson);
+        if (updated === null) {
+          setActionError(
+            `Unexpected response payload proposing ${release.version}`,
+          );
+          return;
+        }
+
+        setReleases((prev) =>
+          prev.map((item) => (item.id === release.id ? updated : item)),
+        );
+        void fetchReleases();
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Network error proposing release ${release.version}`,
+        );
+      } finally {
+        setMutatingReleaseId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      connectionState,
+      effectiveReceiptsByCardId,
+      effectiveToken,
+      fetchReleases,
+      partition.byReleaseId,
+    ],
+  );
+
+  const openShipGate = useCallback((release: Release) => {
+    setActionError(null);
+    setConfirmingReleaseId((current) =>
+      current === release.id ? null : release.id,
+    );
+    setTagDraftByReleaseId((prev) => ({
+      ...prev,
+      [release.id]:
+        prev[release.id] ??
+        (release.version.startsWith('v')
+          ? release.version
+          : `v${release.version}`),
+    }));
+  }, []);
+
+  const handleConfirmAndShip = useCallback(
+    async (release: Release) => {
+      if (release.status === 'shipped') {
+        return;
+      }
+      setActionError(null);
+      const rawTag =
+        tagDraftByReleaseId[release.id] ??
+        (release.version.startsWith('v')
+          ? release.version
+          : `v${release.version}`);
+      const tagName = rawTag.trim();
+      if (tagName.length === 0) {
+        setActionError('Git tag name must be non-empty before shipping.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const releaseCards = partition.byReleaseId[release.id] ?? [];
+
+      if (connectionState === 'preview') {
+        const changelogMd =
+          release.changelog_md.trim().length > 0
+            ? release.changelog_md
+            : generateReceiptChangelogPreview(
+                release.version,
+                releaseCards,
+                effectiveReceiptsByCardId,
+              );
+        const shipped: Release = {
+          ...release,
+          status: 'shipped',
+          changelog_md: changelogMd,
+          confirmed_by: DEFAULT_OPERATOR_ACTOR.actor_id,
+          confirmed_at: nowIso,
+          tag_name: tagName,
+          updated_at: nowIso,
+        };
+        setReleases((prev) =>
+          prev.map((item) => (item.id === release.id ? shipped : item)),
+        );
+        setConfirmingReleaseId(null);
+        onReleaseShipped?.(shipped);
+        return;
+      }
+
+      if (effectiveToken.length === 0) {
+        setActionError(
+          `Human Operator Gate: Bearer token is required to ship ${release.version}.`,
+        );
+        return;
+      }
+
+      setMutatingReleaseId(release.id);
+      try {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${effectiveToken}`,
+        });
+
+        const response = await fetch(
+          buildApiUrl(
+            apiBaseUrl,
+            `/api/releases/${encodeURIComponent(release.id)}/ship`,
+          ),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              tag_name: tagName,
+              confirmed_at: nowIso,
+              actor: DEFAULT_OPERATOR_ACTOR,
+            }),
+          },
+        );
+
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok) {
+          let message = `Failed to ship release ${release.version} (HTTP ${String(response.status)})`;
+          if (contentType.includes('application/json')) {
+            const rawErr: unknown = await response.json().catch(() => null);
+            const parsedMessage = parseApiErrorMessage(rawErr);
+            if (parsedMessage !== null) {
+              message = parsedMessage;
+            }
+          }
+          setActionError(message);
+          return;
+        }
+
+        const rawJson: unknown = await response.json();
+        const shipped = parseReleaseMutationResponse(rawJson);
+        if (shipped === null) {
+          setActionError(
+            `Unexpected response payload shipping ${release.version}`,
+          );
+          return;
+        }
+
+        setReleases((prev) =>
+          prev.map((item) => (item.id === release.id ? shipped : item)),
+        );
+        setConfirmingReleaseId(null);
+        onReleaseShipped?.(shipped);
+        void fetchReleases();
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Network error shipping release ${release.version}`,
+        );
+      } finally {
+        setMutatingReleaseId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      connectionState,
+      effectiveReceiptsByCardId,
+      effectiveToken,
+      fetchReleases,
+      onReleaseShipped,
+      partition.byReleaseId,
+      tagDraftByReleaseId,
+    ],
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
+      <header className="border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                className="text-sm font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                style={{ fontFamily: 'var(--bh-font-display)' }}
+              >
+                Release Train
+              </h1>
+              <span
+                className="rounded border px-1.5 py-0.5 text-[10px] uppercase"
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  borderColor:
+                    connectionState === 'live'
+                      ? 'rgba(43, 179, 163, 0.4)'
+                      : 'var(--bh-border-hairline)',
+                  backgroundColor:
+                    connectionState === 'live'
+                      ? 'rgba(43, 179, 163, 0.12)'
+                      : 'var(--bh-bg-elevated)',
+                  color:
+                    connectionState === 'live'
+                      ? '#2bb3a3'
+                      : 'var(--bh-text-muted)',
+                }}
+              >
+                {connectionState === 'live' ? 'LIVE API' : 'OFFLINE PREVIEW'}
+              </span>
+              <span
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                {String(partition.orderedReleases.length)} milestones ·{' '}
+                {String(shippedCount)} shipped · {String(proposedCount)} proposed
+              </span>
+            </div>
+            <p
+              className="mt-0.5 text-[11px] text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              Smart SemVer 0.x train · receipt-grounded changelogs · fail-closed
+              human ship gate
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[10px] uppercase"
+              style={{
+                fontFamily: 'var(--bh-font-mono)',
+                borderColor:
+                  effectiveToken.length > 0
+                    ? 'rgba(43, 179, 163, 0.4)'
+                    : 'rgba(224, 166, 62, 0.4)',
+                backgroundColor:
+                  effectiveToken.length > 0
+                    ? 'rgba(43, 179, 163, 0.1)'
+                    : 'rgba(224, 166, 62, 0.1)',
+                color: effectiveToken.length > 0 ? '#2bb3a3' : '#e0a63e',
+              }}
+            >
+              <KeyRound className="h-3 w-3" />
+              {effectiveToken.length > 0
+                ? 'Operator Bearer Ready'
+                : 'Bearer Token Unset'}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => void fetchReleases()}
+              disabled={loading}
+              title="Refresh release milestones"
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              />
+              <span>Sync</span>
+            </button>
+          </div>
+        </div>
+
+        {actionError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <div className="flex items-center gap-2">
+              <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-[10px] uppercase underline hover:opacity-80"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-4">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4">
+          {partition.orderedReleases.length === 0 ? (
+            <div
+              className="flex h-36 items-center justify-center rounded-md border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-xs text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              No release milestones registered in store.
+            </div>
+          ) : (
+            partition.orderedReleases.map((release) => {
+              const releaseCards = partition.byReleaseId[release.id] ?? [];
+              const progress = computeMilestoneProgress(releaseCards);
+              const isShipped = release.status === 'shipped';
+              const isProposed = release.status === 'proposed';
+              const isConfirming = confirmingReleaseId === release.id;
+              const isMutating = mutatingReleaseId === release.id;
+              const bumpMeta = formatBumpBadge(release.bump);
+
+              const changelogPreview =
+                release.changelog_md.trim().length > 0
+                  ? release.changelog_md
+                  : generateReceiptChangelogPreview(
+                      release.version,
+                      releaseCards,
+                      effectiveReceiptsByCardId,
+                    );
+
+              const releasePleaseConfig = buildReleasePleaseConfigPreview(
+                release,
+                releaseCards,
+              );
+
+              const activeCardId =
+                selectedCardByReleaseId[release.id] ?? releaseCards[0]?.id ?? null;
+              const selectedCard =
+                releaseCards.find((c) => c.id === activeCardId) ??
+                releaseCards[0] ??
+                null;
+              const selectedReceipt = selectedCard
+                ? selectAuthoritativeReceipt(
+                    effectiveReceiptsByCardId.get(selectedCard.id),
+                  )
+                : null;
+              const changesetPreview = selectedCard
+                ? buildChangesetSnippetPreview(selectedCard, selectedReceipt)
+                : {
+                    filename: `.changeset/${release.id}.md`,
+                    content:
+                      '---\n---\n\nNo tagged cards yet for this milestone.\n',
+                  };
+
+              const snippetTab: SnippetTab =
+                snippetTabByReleaseId[release.id] ?? 'release-please';
+
+              const unverifiedCount = releaseCards.filter((card) => {
+                const rcpt = selectAuthoritativeReceipt(
+                  effectiveReceiptsByCardId.get(card.id),
+                );
+                return !rcpt || rcpt.verification_mode !== 'verified';
+              }).length;
+
+              const tagDraft =
+                tagDraftByReleaseId[release.id] ??
+                (release.version.startsWith('v')
+                  ? release.version
+                  : `v${release.version}`);
+
+              return (
+                <section
+                  key={release.id}
+                  aria-label={`Release milestone ${release.version}`}
+                  data-release-id={release.id}
+                  data-release-version={release.version}
+                  data-release-status={release.status}
+                  className="rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]"
+                >
+                  <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--bh-border-hairline)] px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <DitherTransition
+                        trigger={isShipped ? 'release_shipped' : null}
+                        activeKey={
+                          isShipped
+                            ? `${release.id}:shipped:${release.tag_name ?? release.version}`
+                            : release.id
+                        }
+                        department="release"
+                        fringe={rgbFringe}
+                        className="rounded border px-3 py-1.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Tag
+                            className="h-4 w-4"
+                            style={{
+                              color: isShipped
+                                ? '#2bb3a3'
+                                : isProposed
+                                  ? '#6fa8dc'
+                                  : 'var(--bh-text-secondary)',
+                            }}
+                          />
+                          <span
+                            className="text-lg font-semibold tracking-tight tabular-nums text-[var(--bh-text-primary)]"
+                            style={{ fontFamily: 'var(--bh-font-display)' }}
+                          >
+                            {release.version}
+                          </span>
+                        </div>
+                      </DitherTransition>
+
+                      <div>
+                        <div
+                          className="flex flex-wrap items-center gap-2 text-[10px]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <span
+                            className="rounded border px-1.5 py-0.5 font-medium uppercase"
+                            style={{
+                              borderColor: isShipped
+                                ? 'rgba(43, 179, 163, 0.45)'
+                                : isProposed
+                                  ? 'rgba(111, 168, 220, 0.45)'
+                                  : 'var(--bh-border-hairline)',
+                              backgroundColor: isShipped
+                                ? 'rgba(43, 179, 163, 0.14)'
+                                : isProposed
+                                  ? 'rgba(111, 168, 220, 0.14)'
+                                  : 'var(--bh-bg-elevated)',
+                              color: isShipped
+                                ? '#2bb3a3'
+                                : isProposed
+                                  ? '#6fa8dc'
+                                  : 'var(--bh-text-muted)',
+                            }}
+                          >
+                            {release.status}
+                          </span>
+
+                          <span
+                            className="rounded border px-1.5 py-0.5 uppercase"
+                            style={{
+                              borderColor: bumpMeta.border,
+                              backgroundColor: bumpMeta.bg,
+                              color: bumpMeta.accent,
+                            }}
+                          >
+                            bump:{bumpMeta.label}
+                          </span>
+
+                          {release.tag_name && (
+                            <span className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-1.5 py-0.5 text-[#2bb3a3]">
+                              <PackageCheck className="h-3 w-3" />
+                              {release.tag_name}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--bh-text-secondary)]">
+                          {release.theme || 'Milestone release train target'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="min-w-[240px] flex-1 max-w-sm">
+                      <div
+                        className="flex items-center justify-between gap-2 text-[10px]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <span className="uppercase tracking-wider text-[var(--bh-text-muted)]">
+                          Milestone Completion
+                        </span>
+                        <span className="font-medium tabular-nums text-[var(--bh-text-primary)]">
+                          {String(progress.done)}/{String(progress.total)} done (
+                          {String(progress.percent)}%)
+                        </span>
+                      </div>
+                      <div
+                        className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
+                        role="progressbar"
+                        aria-label={`${release.version} completion progress`}
+                        aria-valuemin={0}
+                        aria-valuemax={progress.total}
+                        aria-valuenow={progress.done}
+                      >
+                        <div
+                          className="h-full transition-all duration-300"
+                          style={{
+                            width: `${String(progress.percent)}%`,
+                            backgroundColor: progress.isComplete
+                              ? '#2bb3a3'
+                              : '#6fa8dc',
+                          }}
+                        />
+                      </div>
+                      <div
+                        className="mt-1 flex flex-wrap gap-2 text-[9px] text-[var(--bh-text-muted)] tabular-nums"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <span>done:{String(progress.done)}</span>
+                        <span>review:{String(progress.review)}</span>
+                        <span>active:{String(progress.inProgress)}</span>
+                        <span>ready:{String(progress.ready)}</span>
+                        {progress.blocked > 0 && (
+                          <span className="text-[#e07a63]">
+                            blocked:{String(progress.blocked)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </header>
+
+                  <div className="grid gap-4 p-4 lg:grid-cols-2">
+                    <div className="flex flex-col gap-2.5">
+                      <div
+                        className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <span>
+                          Tagged Cards ({String(releaseCards.length)})
+                        </span>
+                        <span>
+                          {unverifiedCount === 0
+                            ? 'All receipts verified'
+                            : `${String(unverifiedCount)} unverified`}
+                        </span>
+                      </div>
+
+                      {releaseCards.length === 0 ? (
+                        <div
+                          className="rounded border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-4 text-center text-[11px] text-[var(--bh-text-muted)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          No cards tagged to {release.version}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {releaseCards.map((card) => {
+                            const cardBump = formatBumpBadge(card.semver_bump);
+                            const receipt = selectAuthoritativeReceipt(
+                              effectiveReceiptsByCardId.get(card.id),
+                            );
+                            const isVerified =
+                              receipt?.verification_mode === 'verified';
+                            const isAgentAsserted =
+                              receipt?.verification_mode === 'agent_asserted';
+
+                            return (
+                              <DitherTransition
+                                key={card.id}
+                                trigger={isShipped ? 'release_shipped' : null}
+                                activeKey={
+                                  isShipped
+                                    ? `${release.id}:${card.id}:shipped:${release.tag_name ?? release.version}`
+                                    : `${release.id}:${card.id}`
+                                }
+                                department={card.department ?? 'release'}
+                                fringe={rgbFringe}
+                                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div
+                                      className="flex flex-wrap items-center gap-1.5 text-[10px]"
+                                      style={{
+                                        fontFamily: 'var(--bh-font-mono)',
+                                      }}
+                                    >
+                                      <span className="font-semibold text-[var(--bh-text-primary)]">
+                                        {card.id}
+                                      </span>
+                                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[9px] uppercase text-[var(--bh-text-secondary)]">
+                                        {COLUMN_LABELS[card.column]}
+                                      </span>
+                                      <span
+                                        className="rounded border px-1.5 py-0.5 text-[9px] uppercase"
+                                        style={{
+                                          borderColor: cardBump.border,
+                                          backgroundColor: cardBump.bg,
+                                          color: cardBump.accent,
+                                        }}
+                                      >
+                                        {cardBump.label}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 text-xs font-medium text-[var(--bh-text-primary)]">
+                                      {card.title}
+                                    </p>
+                                  </div>
+
+                                  <span
+                                    className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] uppercase"
+                                    style={{
+                                      fontFamily: 'var(--bh-font-mono)',
+                                      borderColor: isVerified
+                                        ? 'rgba(43, 179, 163, 0.4)'
+                                        : isAgentAsserted
+                                          ? 'rgba(224, 166, 62, 0.45)'
+                                          : 'rgba(224, 122, 99, 0.4)',
+                                      backgroundColor: isVerified
+                                        ? 'rgba(43, 179, 163, 0.12)'
+                                        : isAgentAsserted
+                                          ? 'rgba(224, 166, 62, 0.12)'
+                                          : 'rgba(224, 122, 99, 0.12)',
+                                      color: isVerified
+                                        ? '#2bb3a3'
+                                        : isAgentAsserted
+                                          ? '#e0a63e'
+                                          : '#e07a63',
+                                    }}
+                                  >
+                                    {isVerified ? (
+                                      <ShieldCheck className="h-3 w-3" />
+                                    ) : isAgentAsserted ? (
+                                      <AlertTriangle className="h-3 w-3" />
+                                    ) : (
+                                      <ShieldAlert className="h-3 w-3" />
+                                    )}
+                                    {isVerified
+                                      ? 'VERIFIED'
+                                      : isAgentAsserted
+                                        ? 'AGENT_ASSERTED'
+                                        : 'UNVERIFIED'}
+                                  </span>
+                                </div>
+
+                                {receipt && (
+                                  <div
+                                    className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] text-[var(--bh-text-muted)] tabular-nums"
+                                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                                  >
+                                    <span className="inline-flex items-center gap-1">
+                                      <GitCommit className="h-3 w-3" />
+                                      {formatShortShas(receipt.commit_shas)}
+                                    </span>
+                                    <span>
+                                      exit {String(receipt.test_exit_code)}
+                                    </span>
+                                    <span className="truncate">
+                                      {receipt.diffstat || 'no diffstat'}
+                                    </span>
+                                  </div>
+                                )}
+                              </DitherTransition>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-3">
+                      <div>
+                        <div
+                          className="mb-1.5 flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <span>Receipt-Grounded Changelog Preview</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(
+                                `${release.id}:changelog`,
+                                changelogPreview,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                          >
+                            {copiedKey === `${release.id}:changelog` ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#2bb3a3]" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <ClipboardCopy className="h-3 w-3" />
+                                Copy MD
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <pre
+                          className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {changelogPreview}
+                        </pre>
+                      </div>
+
+                      <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
+                        <div
+                          className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <div
+                            className="flex items-center gap-1"
+                            role="tablist"
+                            aria-label={`${release.version} release config snippets`}
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={snippetTab === 'release-please'}
+                              onClick={() =>
+                                setSnippetTabByReleaseId((prev) => ({
+                                  ...prev,
+                                  [release.id]: 'release-please',
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                                snippetTab === 'release-please'
+                                  ? 'border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.14)] text-[#6fa8dc]'
+                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                              }`}
+                            >
+                              <FileCode2 className="h-3 w-3" />
+                              release-please-config.json
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={snippetTab === 'changeset'}
+                              onClick={() =>
+                                setSnippetTabByReleaseId((prev) => ({
+                                  ...prev,
+                                  [release.id]: 'changeset',
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                                snippetTab === 'changeset'
+                                  ? 'border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.14)] text-[#6fa8dc]'
+                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                              }`}
+                            >
+                              <FileCode2 className="h-3 w-3" />
+                              {changesetPreview.filename}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {snippetTab === 'changeset' &&
+                              releaseCards.length > 1 && (
+                                <select
+                                  aria-label={`Select card for ${release.version} changeset snippet`}
+                                  value={selectedCard?.id ?? ''}
+                                  onChange={(e) =>
+                                    setSelectedCardByReleaseId((prev) => ({
+                                      ...prev,
+                                      [release.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-primary)]"
+                                >
+                                  {releaseCards.map((card) => (
+                                    <option key={card.id} value={card.id}>
+                                      {card.id}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyText(
+                                  `${release.id}:${snippetTab}`,
+                                  snippetTab === 'release-please'
+                                    ? releasePleaseConfig
+                                    : changesetPreview.content,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                            >
+                              {copiedKey === `${release.id}:${snippetTab}` ? (
+                                <>
+                                  <Check className="h-3 w-3 text-[#2bb3a3]" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <ClipboardCopy className="h-3 w-3" />
+                                  Copy Snippet
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <pre
+                          className="max-h-40 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2 text-[10px] leading-relaxed text-[var(--bh-text-secondary)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {snippetTab === 'release-please'
+                            ? releasePleaseConfig
+                            : changesetPreview.content}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+
+                  <footer
+                    className="border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5 text-[11px]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {isShipped ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[#2bb3a3]">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Shipped as {release.tag_name ?? `v${release.version}`} ·
+                          confirmed by {release.confirmed_by ?? 'local-operator'}{' '}
+                          at {formatShortTimestamp(release.confirmed_at)}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]">
+                          <Lock className="h-3 w-3" />
+                          Release Locked
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--bh-text-muted)]">
+                            <Lock className="h-3 w-3 text-[#e0a63e]" />
+                            Human Operator Gate: agents may propose bumps; only
+                            an operator may confirm &amp; ship.
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isMutating}
+                              onClick={() => void handleProposeBump(release)}
+                              className="inline-flex items-center gap-1.5 rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.14)] px-3 py-1.5 text-[11px] font-medium text-[#6fa8dc] transition-colors hover:bg-[rgba(111,168,220,0.22)] disabled:opacity-50"
+                            >
+                              <GitPullRequestArrow className="h-3.5 w-3.5" />
+                              {isMutating ? 'Working…' : 'Propose Bump'}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isMutating}
+                              onClick={() => openShipGate(release)}
+                              aria-expanded={isConfirming}
+                              className="inline-flex items-center gap-1.5 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-3 py-1.5 text-[11px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
+                            >
+                              <Rocket className="h-3.5 w-3.5" />
+                              Confirm &amp; Ship Release
+                            </button>
+                          </div>
+                        </div>
+
+                        {isConfirming && (
+                          <div
+                            role="region"
+                            aria-label={`Human confirmation gate for ${release.version}`}
+                            className="rounded border border-[rgba(224,166,62,0.45)] bg-[var(--bh-bg-canvas)] p-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-[#e0a63e]">
+                                <ShieldAlert className="h-3.5 w-3.5" />
+                                Operator Ship Confirmation — {release.version}
+                              </span>
+                              <span className="text-[10px] text-[var(--bh-text-muted)]">
+                                {progress.done}/{progress.total} cards done ·{' '}
+                                {unverifiedCount} unverified
+                              </span>
+                            </div>
+
+                            <div className="mt-2.5 flex flex-wrap items-end gap-3">
+                              <label className="flex flex-col gap-1 text-[10px] text-[var(--bh-text-secondary)]">
+                                <span>Git Tag Name</span>
+                                <input
+                                  type="text"
+                                  value={tagDraft}
+                                  onChange={(e) =>
+                                    setTagDraftByReleaseId((prev) => ({
+                                      ...prev,
+                                      [release.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-primary)]"
+                                />
+                              </label>
+
+                              {(bearerToken?.trim() ?? '').length === 0 && (
+                                <label className="flex min-w-[220px] flex-1 flex-col gap-1 text-[10px] text-[var(--bh-text-secondary)]">
+                                  <span>
+                                    Operator Bearer Token (required in live API
+                                    mode)
+                                  </span>
+                                  <input
+                                    type="password"
+                                    placeholder="Paste server Bearer token…"
+                                    value={operatorTokenOverride}
+                                    onChange={(e) =>
+                                      setOperatorTokenOverride(e.target.value)
+                                    }
+                                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-primary)]"
+                                  />
+                                </label>
+                              )}
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isMutating}
+                                  onClick={() =>
+                                    void handleConfirmAndShip(release)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded border border-[rgba(43,179,163,0.55)] bg-[rgba(43,179,163,0.2)] px-3 py-1.5 text-[11px] font-semibold text-[#2bb3a3] hover:bg-[rgba(43,179,163,0.3)] disabled:opacity-50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  Authorize &amp; Ship
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isMutating}
+                                  onClick={() => setConfirmingReleaseId(null)}
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </footer>
+                </section>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
