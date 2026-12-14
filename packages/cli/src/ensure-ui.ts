@@ -29,7 +29,7 @@ export type SpawnUiFn = (
 ) => SpawnedChildLike;
 
 export interface EnsureUiOptions {
-  dbPath: string;
+  dbPath?: string | undefined;
   port?: number | undefined;
   host?: string | undefined;
   staticDir?: string | undefined;
@@ -173,12 +173,20 @@ async function acquireLock(
   return { acquired: false, detail: 'lock_held' };
 }
 
+function resolveHomeDir(env: NodeJS.ProcessEnv): string {
+  const envHome = env.HOME?.trim();
+  if (envHome && envHome.length > 0) {
+    return path.resolve(envHome);
+  }
+  return path.resolve(os.homedir());
+}
+
 /**
  * Resolves the target Bureauhaus SQLite database path for a workspace:
  * 1. Explicit `--db` path (resolved relative to `cwd`)
- * 2. Nearest `.bureauhaus/bureauhaus.db` walking upward from `cwd`
+ * 2. Nearest `.bureauhaus/bureauhaus.db` walking upward from `cwd` (excluding `$HOME/.bureauhaus`)
  * 3. Active project's `db_path` from the global projects registry
- * 4. Default `.bureauhaus/bureauhaus.db` inside `cwd`
+ * 4. Default `.bureauhaus/bureauhaus.db` inside `cwd` (failing closed for `$HOME` or `/`)
  */
 export async function resolveWorkspaceDbPath(
   cwd: string,
@@ -189,16 +197,21 @@ export async function resolveWorkspaceDbPath(
     return path.resolve(cwd, explicitDb);
   }
 
-  let dir = path.resolve(cwd);
+  const resolvedCwd = path.resolve(cwd);
+  const homeDir = resolveHomeDir(env);
+
+  let dir = resolvedCwd;
   while (true) {
-    const candidate = path.join(dir, '.bureauhaus', 'bureauhaus.db');
-    try {
-      const stat = await fs.stat(candidate);
-      if (stat.isFile()) {
-        return candidate;
+    if (dir !== homeDir) {
+      const candidate = path.join(dir, '.bureauhaus', 'bureauhaus.db');
+      try {
+        const stat = await fs.stat(candidate);
+        if (stat.isFile()) {
+          return candidate;
+        }
+      } catch {
+        // Ignore missing candidate and continue walking upward
       }
-    } catch {
-      // Ignore missing candidate and continue walking upward
     }
     const parent = path.dirname(dir);
     if (parent === dir) {
@@ -223,7 +236,13 @@ export async function resolveWorkspaceDbPath(
     }
   }
 
-  return path.resolve(cwd, '.bureauhaus', 'bureauhaus.db');
+  if (resolvedCwd === homeDir || path.dirname(resolvedCwd) === resolvedCwd) {
+    throw new Error(
+      `Refusing to create orphan Bureauhaus database in "${resolvedCwd}". Pass --db, --project, or run inside an initialized project.`,
+    );
+  }
+
+  return path.resolve(resolvedCwd, '.bureauhaus', 'bureauhaus.db');
 }
 
 /**
@@ -264,6 +283,15 @@ export async function ensureUiServerRunning(
       };
     }
 
+    const dbPath = options.dbPath?.trim();
+    if (!dbPath) {
+      return {
+        status: 'skipped',
+        url,
+        detail: 'no_project_db',
+      };
+    }
+
     const stateDir = options.stateDir ?? path.join(os.homedir(), '.bureauhaus');
     const lockPath = path.join(stateDir, 'server.lock');
     const pidPath = path.join(stateDir, 'server.pid');
@@ -292,7 +320,7 @@ export async function ensureUiServerRunning(
         '--host',
         host,
         '--db',
-        options.dbPath,
+        dbPath,
         ...(options.staticDir ? ['--static-dir', options.staticDir] : []),
       ];
       const spawnFn = options.spawnFn ?? spawn;

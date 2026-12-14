@@ -11,7 +11,10 @@ import {
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
+  inferProjectName,
+  loadProjectsRegistry,
   registerProject,
+  resolveProjectsRegistryPath,
   type ActorContext,
   type ProjectEntry,
 } from '@bureauhaus/core';
@@ -23,8 +26,11 @@ import {
 } from '@bureauhaus/export';
 import {
   BUREAUHAUS_MCP_VERSION,
+  createRegistryProjectRouter,
   createStatelessHttpMcpHandler,
   startStdioMcpServer,
+  type BureauhausMcpProjectRouter,
+  type McpProjectIdentity,
 } from '@bureauhaus/mcp';
 import {
   BUREAUHAUS_POLICY_VERSION,
@@ -35,8 +41,9 @@ import { BUREAUHAUS_RELEASE_VERSION } from '@bureauhaus/release';
 import {
   BUREAUHAUS_SERVER_VERSION,
   createBureauhausServer,
-  generateBearerToken,
   loadOrCreateAuthToken,
+  resolveGlobalAuthTokenDir,
+  rotateAuthToken,
   type BureauhausServer,
 } from '@bureauhaus/server';
 import {
@@ -99,6 +106,7 @@ const HELP_TEXT = [
   '  status    Print terse board column counts and active leases',
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bureauhaus projects',
+  '  token     Print or rotate the local Bureauhaus bearer auth token',
   '  service   Manage the Bureauhaus OS background service (install, uninstall, status)',
   '  update    Check for or install Bureauhaus CLI/UI updates',
   '',
@@ -170,7 +178,7 @@ async function runInit(
     strict: true,
     options: {
       dir: { type: 'string', default: '.' },
-      name: { type: 'string', default: 'Bureauhaus' },
+      name: { type: 'string' },
       db: { type: 'string' },
     },
   });
@@ -180,6 +188,7 @@ async function runInit(
   }
 
   const baseDir = path.resolve(cwd, values.dir);
+  const projectName = values.name?.trim() || inferProjectName(baseDir);
   const dbPath = values.db
     ? path.resolve(cwd, values.db)
     : path.resolve(baseDir, DEFAULT_DB_REL);
@@ -191,7 +200,7 @@ async function runInit(
     const meta = await store.upsertBoardMeta(
       {
         id: 'default',
-        name: values.name,
+        name: projectName,
       },
       LOCAL_OPERATOR_ACTOR,
     );
@@ -204,7 +213,7 @@ async function runInit(
         activate: true,
       });
     }
-    const localToken = generateBearerToken();
+    const localToken = await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
 
     stdout(`Initialized Bureauhaus board "${meta.name}" (id: ${meta.id})`);
     stdout(`  db: ${dbPath}`);
@@ -288,7 +297,7 @@ async function runServe(
       ? values.token
       : envToken && envToken.length > 0
         ? envToken
-        : await loadOrCreateAuthToken(path.dirname(dbPath));
+        : await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
   const store = openStore(dbPath);
 
   const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
@@ -303,7 +312,7 @@ async function runServe(
       name: boardMeta?.name,
       dbPath,
       artifactsDir,
-      activate: true,
+      activate: undefined,
     });
     registeredProject = registered.project;
   }
@@ -412,6 +421,7 @@ async function runMcp(
     options: {
       db: { type: 'string' },
       repo: { type: 'string' },
+      project: { type: 'string' },
       'no-ui': { type: 'boolean', default: false },
       port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
     },
@@ -425,29 +435,156 @@ async function runMcp(
   const hasExplicitDb = args.some(
     (arg) => arg === '--db' || arg.startsWith('--db='),
   );
-  const explicitDb = hasExplicitDb ? values.db : undefined;
-  const dbPath = await resolveMcpDbPath(cwd, explicitDb, values.repo);
-  const dbParent = path.dirname(dbPath);
-  const repoPath = values.repo
-    ? path.resolve(cwd, values.repo)
-    : path.basename(dbParent) === '.bureauhaus'
-      ? path.dirname(dbParent)
-      : cwd;
+  const hasExplicitRepo = args.some(
+    (arg) => arg === '--repo' || arg.startsWith('--repo='),
+  );
+  const hasExplicitProject = args.some(
+    (arg) => arg === '--project' || arg.startsWith('--project='),
+  );
 
-  if (!values['no-ui']) {
-    void ensureUiServerRunning({
-      dbPath,
-      port,
-      staticDir: resolveAutoStaticDir(cwd),
-      stateDir: path.join(os.homedir(), '.bureauhaus'),
-    });
+  if (hasExplicitDb && (!values.db || values.db.trim().length === 0)) {
+    throw new Error('Option --db requires a non-empty path');
+  }
+  if (hasExplicitRepo && (!values.repo || values.repo.trim().length === 0)) {
+    throw new Error('Option --repo requires a non-empty path');
+  }
+  if (hasExplicitProject && (!values.project || values.project.trim().length === 0)) {
+    throw new Error('Option --project requires a non-empty project id');
+  }
+  if (hasExplicitDb && hasExplicitProject) {
+    throw new Error('Cannot specify both --db and --project');
   }
 
-  const store = openStore(dbPath);
-  const handle = await startStdioMcpServer(store, {
-    repoPath,
-    autoSyncInstructions: process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test',
-  });
+  const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
+  if (!registryEnabled && hasExplicitProject) {
+    throw new Error('Option --project requires project registry to be enabled');
+  }
+
+  const autoSyncInstructions =
+    process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test';
+
+  let store: SqliteStore | undefined;
+  let projectRouter: BureauhausMcpProjectRouter | undefined;
+  let handle: Awaited<ReturnType<typeof startStdioMcpServer>>;
+
+  if (hasExplicitDb || !registryEnabled) {
+    const explicitDb = hasExplicitDb ? values.db : undefined;
+    const dbPath = await resolveMcpDbPath(cwd, explicitDb, values.repo);
+    const dbParent = path.dirname(dbPath);
+    const repoPath = values.repo
+      ? path.resolve(cwd, values.repo)
+      : path.basename(dbParent) === '.bureauhaus'
+        ? path.dirname(dbParent)
+        : cwd;
+
+    if (!values['no-ui']) {
+      void ensureUiServerRunning({
+        dbPath,
+        port,
+        staticDir: resolveAutoStaticDir(cwd),
+        stateDir: path.join(os.homedir(), '.bureauhaus'),
+      });
+    }
+
+    const projectsRegistryPath = registryEnabled
+      ? resolveProjectsRegistryPath()
+      : undefined;
+    let defaultProject: McpProjectIdentity | undefined;
+    if (projectsRegistryPath !== undefined) {
+      try {
+        const registry = await loadProjectsRegistry(projectsRegistryPath);
+        const matched = registry.projects.find(
+          (entry) => path.resolve(entry.db_path) === dbPath,
+        );
+        if (matched) {
+          defaultProject = {
+            id: matched.id,
+            name: matched.name,
+            repo_path: matched.repo_path,
+            db_path: matched.db_path,
+          };
+        }
+      } catch {
+        // Ignore unreadable registry when --db is explicitly specified
+      }
+    }
+
+    store = openStore(dbPath);
+    handle = await startStdioMcpServer(store, {
+      repoPath,
+      lockProject: true,
+      defaultProject,
+      projectsRegistryPath,
+      workspaceRouting: false,
+      autoSyncInstructions,
+    });
+  } else {
+    const projectsRegistryPath = resolveProjectsRegistryPath();
+    const registry = await loadProjectsRegistry(projectsRegistryPath);
+    const explicitRepoPath = values.repo ? path.resolve(cwd, values.repo) : undefined;
+    let defaultProject: McpProjectIdentity | undefined;
+    let lockProject = false;
+    let uiDbPath: string | undefined;
+
+    if (hasExplicitProject) {
+      const requestedId = values.project!.trim();
+      const matched = registry.projects.find((entry) => entry.id === requestedId);
+      if (!matched) {
+        const available = registry.projects.map((entry) => entry.id).join(', ');
+        throw new Error(
+          registry.projects.length > 0
+            ? `Project "${requestedId}" is not registered (available: ${available})`
+            : `Project "${requestedId}" is not registered (no projects registered)`,
+        );
+      }
+      defaultProject = {
+        id: matched.id,
+        name: matched.name,
+        repo_path: matched.repo_path,
+        db_path: matched.db_path,
+      };
+      lockProject = true;
+      uiDbPath = matched.db_path;
+    }
+
+    projectRouter = createRegistryProjectRouter(undefined, {
+      projectsRegistryPath,
+      workspaceRouting: true,
+      lockProject,
+      defaultProject,
+      repoPath: explicitRepoPath ?? defaultProject?.repo_path,
+    });
+
+    if (!hasExplicitProject && explicitRepoPath !== undefined) {
+      const bound = await projectRouter.bindWorkspaceRoots?.([explicitRepoPath]);
+      if (bound) {
+        uiDbPath = bound.db_path;
+      }
+    } else if (!hasExplicitProject && registry.active_project_id !== null) {
+      uiDbPath = registry.projects.find(
+        (entry) => entry.id === registry.active_project_id,
+      )?.db_path;
+    }
+
+    if (!values['no-ui']) {
+      void ensureUiServerRunning({
+        dbPath: uiDbPath,
+        port,
+        staticDir: resolveAutoStaticDir(cwd),
+        stateDir: path.join(os.homedir(), '.bureauhaus'),
+      });
+    }
+
+    handle = await startStdioMcpServer(undefined, {
+      projectRouter,
+      projectsRegistryPath,
+      workspaceRouting: true,
+      lockProject: lockProject || explicitRepoPath !== undefined,
+      defaultProject,
+      repoPath: explicitRepoPath ?? defaultProject?.repo_path,
+      autoSyncInstructions,
+    });
+  }
 
   try {
     await waitForShutdownSignal(signal, (trigger) => {
@@ -466,7 +603,11 @@ async function runMcp(
     });
     return 0;
   } finally {
-    await Promise.allSettled([handle.close(), store.close()]);
+    await Promise.allSettled([
+      handle.close(),
+      projectRouter?.close?.() ?? Promise.resolve(),
+      store?.close() ?? Promise.resolve(),
+    ]);
   }
 }
 
@@ -795,6 +936,60 @@ async function runUpdateCommand(
   return result.exitCode;
 }
 
+async function runToken(
+  args: string[],
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      rotate: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for token: ${positionals.join(' ')}`);
+  }
+
+  const tokenDir = resolveGlobalAuthTokenDir();
+  const tokenPath = path.join(tokenDir, 'auth-token');
+  const envToken = process.env.BUREAUHAUS_TOKEN?.trim();
+
+  let token: string;
+  let source: 'env' | 'file';
+  if (values.rotate) {
+    token = await rotateAuthToken(tokenDir);
+    source = 'file';
+  } else if (envToken && envToken.length > 0) {
+    token = envToken;
+    source = 'env';
+  } else {
+    token = await loadOrCreateAuthToken(tokenDir);
+    source = 'file';
+  }
+
+  if (values.json) {
+    stdout(
+      JSON.stringify(
+        {
+          token,
+          source,
+          rotated: values.rotate,
+          token_path: tokenPath,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    stdout(token);
+  }
+  return 0;
+}
+
 /**
  * Executes the Bureauhaus CLI without touching process-global exit hooks.
  */
@@ -833,6 +1028,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runConfig(rest, cwd, stdout);
       case 'projects':
         return await runProjectsCommand(rest, cwd, stdout);
+      case 'token':
+        return await runToken(rest, stdout);
       case 'service':
         return await runServiceCommand(rest, {
           cwd,
