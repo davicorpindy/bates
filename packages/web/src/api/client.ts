@@ -1440,12 +1440,22 @@ async function fetchJson<T>(
   return (await response.json()) as T;
 }
 
+export async function fetchAgentsFromServer(
+  config: ApiClientConfig,
+): Promise<AgentIdentity[]> {
+  const response = await fetchJson<{ agents: AgentIdentity[] }>(
+    buildUrl(config.baseUrl, '/api/agents'),
+  );
+  return Array.isArray(response.agents) ? response.agents : [];
+}
+
 export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBoardState> {
-  const [snapshot, rawCards] = await Promise.all([
+  const [snapshot, rawCards, fetchedAgents] = await Promise.all([
     fetchJson<BoardSnapshotOutput>(
       buildUrl(config.baseUrl, '/api/board?include_done=true&limit=200'),
     ),
     fetchJson<Card[]>(buildUrl(config.baseUrl, '/api/cards?limit=500')),
+    fetchAgentsFromServer(config).catch(() => [] as AgentIdentity[]),
   ]);
 
   const summaryById = new Map<string, BoardSnapshotCardSummary>(
@@ -1503,18 +1513,34 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     created_at: new Date().toISOString(),
   }));
 
-  const agents: AgentIdentity[] = snapshot.active_agents.map((a) => ({
-    id: a.id,
-    display_name: a.display_name,
-    department_id: a.department_id,
-    seat_id: null,
-    avatar_seed: a.id,
-    avatar_config_json: '{}',
-    status: a.status,
-    current_card_id: a.current_card_id,
-    latest_artifact_id: null,
-    last_seen_at: new Date().toISOString(),
-  }));
+  const agentById = new Map<string, AgentIdentity>();
+  for (const agent of fetchedAgents) {
+    agentById.set(agent.id, agent);
+  }
+  for (const active of snapshot.active_agents) {
+    const existing = agentById.get(active.id);
+    if (existing) {
+      agentById.set(active.id, {
+        ...existing,
+        status: active.status,
+        current_card_id: active.current_card_id ?? existing.current_card_id,
+      });
+    } else {
+      agentById.set(active.id, {
+        id: active.id,
+        display_name: active.display_name,
+        department_id: active.department_id,
+        seat_id: null,
+        avatar_seed: active.id,
+        avatar_config_json: '{}',
+        status: active.status,
+        current_card_id: active.current_card_id,
+        latest_artifact_id: null,
+        last_seen_at: new Date().toISOString(),
+      });
+    }
+  }
+  const agents: AgentIdentity[] = Array.from(agentById.values());
 
   return {
     snapshot,

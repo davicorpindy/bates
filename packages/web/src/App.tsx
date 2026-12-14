@@ -8,6 +8,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Sun,
   X,
@@ -33,9 +34,11 @@ import {
 } from './api/client.js';
 import { ActivityLog } from './components/ActivityLog.js';
 import { CardModal, NewCardModal } from './components/CardModal.js';
+import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
+import { PixelStudio } from './components/PixelStudio.js';
 
-type ActiveView = 'board' | 'studio';
+type ActiveView = 'board' | 'studio' | 'decisions';
 type ThemeMode = 'dark' | 'light';
 
 const STORAGE_THEME = 'bureauhaus.theme';
@@ -136,6 +139,8 @@ export function App() {
         setActiveView('board');
       } else if (event.key === '2' || event.key === 's' || event.key === 'S') {
         setActiveView('studio');
+      } else if (event.key === '3' || event.key === 'd' || event.key === 'D') {
+        setActiveView('decisions');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -495,6 +500,22 @@ export function App() {
                   S
                 </kbd>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('decisions')}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                  activeView === 'decisions'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Decisions
+                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                  D
+                </kbd>
+              </button>
             </nav>
           </div>
 
@@ -702,12 +723,24 @@ export function App() {
               onSelectCardId={handleSelectCardId}
             />
           </>
-        ) : (
-          <StudioPlaceholder
-            departments={departmentList}
-            activeAgentsCount={boardState.snapshot.active_agents.length}
-            rgbFringe={rgbFringe}
+        ) : activeView === 'studio' ? (
+          <PixelStudio
+            snapshot={boardState.snapshot}
+            agents={boardState.agents}
+            cards={boardState.cards}
+            artifactsByCard={boardState.artifactsByCard}
+            events={boardState.events}
+            apiBaseUrl={apiBaseUrl}
+            isPreviewMode={connectionMode === 'preview'}
+            nowMs={nowMs}
+            onSelectCardId={handleSelectCardId}
             onReturnToBoard={() => setActiveView('board')}
+          />
+        ) : (
+          <DecisionsBoard
+            apiBaseUrl={apiBaseUrl}
+            bearerToken={authToken}
+            rgbFringe={rgbFringe}
           />
         )}
       </main>
@@ -800,95 +833,6 @@ function BureauhausLogo() {
       <rect x="5" y="13" width="6" height="6" fill="#e07a63" />
       <rect x="13" y="13" width="6" height="6" fill="#a394e8" />
     </svg>
-  );
-}
-
-function StudioPlaceholder({
-  departments,
-  activeAgentsCount,
-  rgbFringe,
-  onReturnToBoard,
-}: {
-  departments: ReadonlyArray<string>;
-  activeAgentsCount: number;
-  rgbFringe: boolean;
-  onReturnToBoard: () => void;
-}) {
-  return (
-    <section
-      aria-label="Pixel Studio Placeholder"
-      className="flex flex-1 items-center justify-center p-6"
-    >
-      <div className="w-full max-w-xl rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-6">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-[var(--bh-dept-art)]" />
-            <h1
-              className="text-base font-semibold text-[var(--bh-text-primary)]"
-              style={{ fontFamily: 'var(--bh-font-display)' }}
-            >
-              Pixel Studio · Coming Soon
-            </h1>
-          </div>
-          <span
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
-          >
-            Wave 2 · t_008 / t_016
-          </span>
-        </div>
-
-        <p className="mt-3 text-sm leading-relaxed text-[var(--bh-text-secondary)]">
-          Live hi-bit isometric bureau floor, deterministic seeded agent avatars,
-          and Bayer 4x4 <code className="text-[var(--bh-text-primary)]">&lt;DitherTransition&gt;</code>{' '}
-          dock here once Pixel Studio ships.
-        </p>
-
-        <div
-          className="mt-4 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"
-          style={{ fontFamily: 'var(--bh-font-mono)' }}
-        >
-          {departments.map((dept) => {
-            const hue = getDepartmentHue(dept);
-            return (
-              <div
-                key={dept}
-                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5"
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: hue }}
-                  />
-                  <span className="uppercase text-[var(--bh-text-primary)]">{dept}</span>
-                </div>
-                <div className="mt-1 text-[10px] text-[var(--bh-text-muted)]">
-                  Zone ready
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div
-          className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] pt-4 text-xs"
-          style={{ fontFamily: 'var(--bh-font-mono)' }}
-        >
-          <span className="text-[var(--bh-text-muted)] tabular-nums">
-            {String(activeAgentsCount)} active agents · RGB Fringe:{' '}
-            {rgbFringe ? 'ON' : 'OFF'}
-          </span>
-
-          <button
-            type="button"
-            onClick={onReturnToBoard}
-            className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3 py-1.5 text-xs text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)]"
-          >
-            Back to Ops Board (1)
-          </button>
-        </div>
-      </div>
-    </section>
   );
 }
 

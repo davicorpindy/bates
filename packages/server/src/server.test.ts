@@ -768,10 +768,47 @@ class MemoryServerStore implements Store {
   }
 
   async createRelease(
-    _input: CreateReleaseInput,
-    _actor: ActorContext,
+    input: CreateReleaseInput,
+    actor: ActorContext,
   ): Promise<{ release: Release; event: EventRecord }> {
-    throw errors.validation('Not implemented in MemoryServerStore');
+    const dup = Array.from(this.releases.values()).find(
+      (r) => r.version === input.version,
+    );
+    if (dup) {
+      throw errors.versionConflict(
+        `Release version '${input.version}' already exists`,
+        { version: input.version, existing_release_id: dup.id },
+      );
+    }
+
+    const now = this.nowIso();
+    const release: Release = {
+      id: input.id ?? this.genId('rel'),
+      version: input.version,
+      bump: input.bump,
+      theme: input.theme ?? '',
+      status: input.status ?? 'planned',
+      changelog_md: input.changelog_md ?? '',
+      confirmed_by: input.confirmed_by ?? null,
+      confirmed_at: input.confirmed_at ?? null,
+      tag_name: input.tag_name ?? null,
+      created_at: now,
+      updated_at: now,
+    };
+    this.releases.set(release.id, release);
+
+    const event = await this.appendEvent({
+      event_type: EVENT_TYPES.RELEASE_CREATED,
+      entity_type: 'release',
+      entity_id: release.id,
+      actor,
+      idempotency_key: input.idempotency_key ?? null,
+      before_json: null,
+      after_json: JSON.stringify(release),
+      payload_json: JSON.stringify({ version: release.version, bump: release.bump }),
+      created_at: now,
+    });
+    return { release, event };
   }
 
   async getRelease(id: string): Promise<Release | null> {
@@ -784,10 +821,56 @@ class MemoryServerStore implements Store {
   }
 
   async updateRelease(
-    _input: UpdateReleaseInput,
-    _actor: ActorContext,
+    input: UpdateReleaseInput,
+    actor: ActorContext,
   ): Promise<{ release: Release; event: EventRecord }> {
-    throw errors.validation('Not implemented in MemoryServerStore');
+    const existing = this.releases.get(input.id);
+    if (!existing) {
+      throw errors.notFound(`Release not found: ${input.id}`, {
+        release_id: input.id,
+      });
+    }
+
+    const now = this.nowIso();
+    const nextStatus = input.status ?? existing.status;
+    const updated: Release = {
+      ...existing,
+      version: input.version ?? existing.version,
+      bump: input.bump ?? existing.bump,
+      theme: input.theme ?? existing.theme,
+      status: nextStatus,
+      changelog_md: input.changelog_md ?? existing.changelog_md,
+      confirmed_by:
+        input.confirmed_by !== undefined ? input.confirmed_by : existing.confirmed_by,
+      confirmed_at:
+        input.confirmed_at !== undefined ? input.confirmed_at : existing.confirmed_at,
+      tag_name: input.tag_name !== undefined ? input.tag_name : existing.tag_name,
+      updated_at: now,
+    };
+    this.releases.set(updated.id, updated);
+
+    let eventType: string = EVENT_TYPES.RELEASE_CREATED;
+    if (nextStatus === 'proposed') {
+      eventType = EVENT_TYPES.RELEASE_PROPOSED;
+    } else if (nextStatus === 'shipped') {
+      eventType = EVENT_TYPES.RELEASE_SHIPPED;
+    }
+
+    const event = await this.appendEvent({
+      event_type: eventType,
+      entity_type: 'release',
+      entity_id: updated.id,
+      actor,
+      idempotency_key: input.idempotency_key ?? null,
+      before_json: JSON.stringify(existing),
+      after_json: JSON.stringify(updated),
+      payload_json: JSON.stringify({
+        version: updated.version,
+        status: updated.status,
+      }),
+      created_at: now,
+    });
+    return { release: updated, event };
   }
 
   async upsertDepartment(
@@ -1852,6 +1935,172 @@ describe('@bureauhaus/server', () => {
       const agentsBody = (await agentsRes.json()) as { agents: AgentIdentity[] };
       expect(agentsBody.agents).toHaveLength(1);
       expect(agentsBody.agents[0]?.id).toBe('agent_pixel_1');
+    });
+  });
+
+  describe('Release Train REST routes (POST /api/releases/propose, POST /api/releases/:id/ship)', () => {
+    it('enforces Bearer auth, computes Smart SemVer proposals with SSE, enforces human ship gate (403 POLICY_DENIED for agent), and ships releases', async () => {
+      const { port, token, store } = await createTestServer({ keepaliveIntervalMs: 50 });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const userActor: ActorContext = { actor_type: 'user', actor_id: 'release-pm' };
+
+      // Seed cards targeted for v0.2.0 with a verified receipt
+      const cardResult = await store.createCard(
+        {
+          id: 't_rel_1',
+          title: 'Wire release REST routes',
+          column: 'done',
+          department: 'core',
+          target_release: 'v0.2.0',
+          semver_bump: 'minor',
+        },
+        userActor,
+      );
+      const now = new Date().toISOString();
+      store.seedReceipt({
+        id: 'rcpt_rel_1',
+        card_id: cardResult.card.id,
+        agent_id: 'claude-sonnet-4',
+        lease_token: 1,
+        branch: 'feat/release-routes',
+        commit_shas: ['deadbeef1234567890'],
+        diffstat: '2 files changed, 84 insertions(+)',
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        test_output_tail: 'passed',
+        artifact_ids: [],
+        verification_mode: 'verified',
+        verification_details: { working_tree_clean: true },
+        verified_at: now,
+        created_at: now,
+      });
+
+      // 401 UNAUTHORIZED without Bearer token on propose
+      const unauthPropose = await fetch(`${baseUrl}/api/releases/propose`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_release: 'v0.2.0',
+          current_version: '0.1.0',
+        }),
+      });
+      expect(unauthPropose.status).toBe(401);
+      expect(
+        ((await unauthPropose.json()) as { error: { code: string } }).error.code,
+      ).toBe('UNAUTHORIZED');
+
+      // 401 UNAUTHORIZED without Bearer token on ship
+      const unauthShip = await fetch(`${baseUrl}/api/releases/rel_1/ship`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(unauthShip.status).toBe(401);
+      expect(
+        ((await unauthShip.json()) as { error: { code: string } }).error.code,
+      ).toBe('UNAUTHORIZED');
+
+      // Subscribe to SSE /api/events after card creation seq
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/events?since_seq=1`, {
+        signal: sseAbort.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      const sseReader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      // POST /api/releases/propose with Bearer token
+      const proposeRes = await fetch(`${baseUrl}/api/releases/propose`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          target_release: 'v0.2.0',
+          current_version: '0.1.0',
+          theme: 'Wave 3 Integration',
+          actor: userActor,
+        }),
+      });
+      expect(proposeRes.status).toBe(200);
+      const proposed = (await proposeRes.json()) as {
+        release: Release;
+        event: EventRecord;
+        proposedBump: string;
+        nextVersion: string;
+        changelogMd: string;
+        rationale: { totalCards: number; featureCount: number; unverifiedCount: number };
+      };
+      expect(proposed.proposedBump).toBe('minor');
+      expect(proposed.nextVersion).toBe('0.2.0');
+      expect(proposed.release.status).toBe('proposed');
+      expect(proposed.release.theme).toBe('Wave 3 Integration');
+      expect(proposed.rationale.totalCards).toBe(1);
+      expect(proposed.rationale.featureCount).toBe(1);
+      expect(proposed.rationale.unverifiedCount).toBe(0);
+      expect(proposed.changelogMd).toContain('t_rel_1');
+      expect(proposed.event.event_type).toBe('release.created');
+
+      // 403 POLICY_DENIED if an agent attempts to ship
+      const agentShipRes = await fetch(
+        `${baseUrl}/api/releases/${encodeURIComponent(proposed.release.id)}/ship`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            actor: { actor_type: 'agent', actor_id: 'codex-mini' },
+          }),
+        },
+      );
+      expect(agentShipRes.status).toBe(403);
+      expect(
+        ((await agentShipRes.json()) as { error: { code: string } }).error.code,
+      ).toBe('POLICY_DENIED');
+
+      // Operator ships the proposed release
+      const shipRes = await fetch(
+        `${baseUrl}/api/releases/${encodeURIComponent(proposed.release.id)}/ship`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            tag_name: 'v0.2.0',
+            actor: userActor,
+          }),
+        },
+      );
+      expect(shipRes.status).toBe(200);
+      const shipped = (await shipRes.json()) as {
+        release: Release;
+        event: EventRecord;
+      };
+      expect(shipped.release.status).toBe('shipped');
+      expect(shipped.release.tag_name).toBe('v0.2.0');
+      expect(shipped.release.confirmed_by).toBe('release-pm');
+      expect(shipped.event.event_type).toBe('release.shipped');
+
+      // Verify SSE broadcast frames for release.created and release.shipped
+      let sseBuffer = '';
+      let frames: SseFrame[] = [];
+      while (frames.length < 2) {
+        const { value, done } = await sseReader.read();
+        if (done) {
+          break;
+        }
+        sseBuffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(sseBuffer);
+      }
+      expect(frames.map((f) => f.event)).toEqual(['release.created', 'release.shipped']);
+
+      sseAbort.abort();
+      await sseReader.cancel().catch(() => undefined);
     });
   });
 });

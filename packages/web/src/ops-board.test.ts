@@ -2,7 +2,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
+import { App } from './App.js';
+import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
+import { PixelStudio } from './components/PixelStudio.js';
 import {
   applySseEventToSnapshot,
   buildOccMovePayload,
@@ -338,5 +341,41 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(doneCardsCount).toBeGreaterThan(0);
     expect(cardDoneMatches).toHaveLength(doneCardsCount);
     expect(noneMatches).toHaveLength(totalVisibleCount - doneCardsCount);
+  });
+
+  it('renders App primary navigation with Ops Board, Studio, and Decisions tabs, and mounts PixelStudio & DecisionsBoard cleanly', () => {
+    const appMarkup = renderToStaticMarkup(createElement(App));
+    expect(appMarkup).toContain('Ops Board');
+    expect(appMarkup).toContain('Studio');
+    expect(appMarkup).toContain('Decisions');
+    expect(appMarkup).not.toContain('Pixel Studio · Coming Soon');
+
+    const demo = createDemoBoardData(1_700_000_000_000);
+    const studioMarkup = renderToStaticMarkup(
+      createElement(PixelStudio, {
+        snapshot: demo.snapshot,
+        agents: demo.agents,
+        cards: demo.cards,
+        artifactsByCard: demo.artifactsByCard,
+        events: demo.events,
+        isPreviewMode: true,
+        nowMs: 1_700_000_000_000,
+        onSelectCardId: () => undefined,
+        onReturnToBoard: () => undefined,
+      }),
+    );
+    expect(studioMarkup).toContain('Bureauhaus Pixel Studio');
+    expect(studioMarkup).toContain('Bureauhaus Pixel Studio Canvas');
+    expect(studioMarkup).toContain('Seat &amp; Artifact Inspector');
+
+    const decisionsMarkup = renderToStaticMarkup(
+      createElement(DecisionsBoard, {
+        apiBaseUrl: '',
+        bearerToken: '',
+        rgbFringe: false,
+      }),
+    );
+    expect(decisionsMarkup).toContain('Decisions Governance');
+    expect(decisionsMarkup).toContain('Codex Budget');
   });
 });

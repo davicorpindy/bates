@@ -31,6 +31,10 @@ import {
   DecisionLifecycleService,
   compilePolicyFiles,
 } from '@bureauhaus/policy';
+import {
+  confirmAndShipRelease,
+  proposeSemverRelease,
+} from '@bureauhaus/release';
 import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
 import {
   DEFAULT_BIND_HOST,
@@ -154,6 +158,25 @@ const ListCardsQuerySchema = z.object({
 
 const DecisionActionBodySchema = z.object({
   expected_version: z.number().int().min(1),
+  actor: ActorContextSchema.optional(),
+});
+
+const ProposeReleaseBodySchema = z.object({
+  target_release: z.string().min(1),
+  current_version: z.string().min(1),
+  theme: z.string().optional(),
+  release_id: z.string().min(1).optional(),
+  pre_one_zero: z.boolean().optional(),
+  allow_major_one_zero: z.boolean().optional(),
+  preserve_dev: z.boolean().optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ShipReleaseBodySchema = z.object({
+  tag_name: z.string().min(1).optional(),
+  confirmed_at: z.string().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
 });
 
@@ -722,6 +745,72 @@ export function createBureauhausServer(
     if (method === 'GET' && pathname === '/api/releases') {
       const releases = await options.store.listReleases();
       sendJson(res, 200, { releases });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/releases/propose') {
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = ProposeReleaseBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid release proposal payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const {
+        target_release,
+        current_version,
+        theme,
+        release_id,
+        pre_one_zero,
+        allow_major_one_zero,
+        preserve_dev,
+        idempotency_key,
+        actor,
+      } = parsed.data;
+      const result = await proposeSemverRelease(
+        options.store,
+        {
+          targetRelease: target_release,
+          currentVersion: current_version,
+          theme,
+          releaseId: release_id,
+          preOneZero: pre_one_zero,
+          allowMajorOneZero: allow_major_one_zero,
+          preserveDev: preserve_dev,
+          idempotencyKey: idempotency_key,
+        },
+        actor ?? defaultActor,
+      );
+      sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const releaseShipMatch = /^\/api\/releases\/([^/]+)\/ship$/.exec(pathname);
+    if (method === 'POST' && releaseShipMatch && releaseShipMatch[1]) {
+      const releaseId = decodePathParam(releaseShipMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = ShipReleaseBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid release ship payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const { tag_name, confirmed_at, idempotency_key, actor } = parsed.data;
+      const result = await confirmAndShipRelease(
+        options.store,
+        releaseId,
+        actor ?? defaultActor,
+        {
+          tagName: tag_name,
+          confirmedAt: confirmed_at,
+          idempotencyKey: idempotency_key,
+        },
+      );
+      sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
       return;
     }
 
