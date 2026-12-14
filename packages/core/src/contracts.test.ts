@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ActorContextSchema,
   AgentIdentitySchema,
+  AgentRoleSchema,
   ArtifactSchema,
   AvatarConfigSchema,
   BoardMetaSchema,
@@ -123,6 +124,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
     try {
       expect(MIGRATIONS.map((m) => m.id)).toContain('001_init');
       expect(MIGRATIONS.map((m) => m.id)).toContain('002_two_way_inbox');
+      expect(MIGRATIONS.map((m) => m.id)).toContain('003_agent_role_harness');
 
       applyMigrations(db);
       applyMigrations(db);
@@ -131,7 +133,11 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
       const applied = db
         .prepare('SELECT id FROM schema_migrations ORDER BY id ASC')
         .all() as Array<{ id: string }>;
-      expect(applied.map((r) => r.id)).toEqual(['001_init', '002_two_way_inbox']);
+      expect(applied.map((r) => r.id)).toEqual([
+        '001_init',
+        '002_two_way_inbox',
+        '003_agent_role_harness',
+      ]);
 
       const fkRow = db.prepare('PRAGMA foreign_keys').get() as {
         foreign_keys: number;
@@ -546,6 +552,10 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
       }).success,
     ).toBe(true);
 
+    expect(AgentRoleSchema.safeParse('pm').success).toBe(true);
+    expect(AgentRoleSchema.safeParse('subagent').success).toBe(true);
+    expect(AgentRoleSchema.safeParse('worker').success).toBe(false);
+
     expect(
       AgentIdentitySchema.safeParse({
         id: 'agent_1',
@@ -559,6 +569,8 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
         current_card_id: 't_002',
         latest_artifact_id: 'art_1',
         last_seen_at: ISO_NOW,
+        role: 'subagent',
+        harness: 'antigravity',
       }).success,
     ).toBe(true);
 

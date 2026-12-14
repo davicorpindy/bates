@@ -4,6 +4,7 @@ import type {
   ActorTypeSchema,
   AgentIdentitySchema,
   AgentInboxSchema,
+  AgentRoleSchema,
   AgentStatusSchema,
   ArtifactSchema,
   AvatarConfigSchema,
@@ -78,6 +79,7 @@ export type DecisionStatus = z.infer<typeof DecisionStatusSchema>;
 export type ReleaseBump = z.infer<typeof ReleaseBumpSchema>;
 export type ReleaseStatus = z.infer<typeof ReleaseStatusSchema>;
 export type AgentStatus = z.infer<typeof AgentStatusSchema>;
+export type AgentRole = z.infer<typeof AgentRoleSchema>;
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 export type CommentKind = z.infer<typeof CommentKindSchema>;
 

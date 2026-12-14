@@ -833,7 +833,11 @@ describe('SqliteStore', () => {
       const applied = store.db
         .prepare('SELECT id FROM schema_migrations ORDER BY id ASC')
         .all() as Array<{ id: string }>;
-      expect(applied.map((r) => r.id)).toEqual(['001_init', '002_two_way_inbox']);
+      expect(applied.map((r) => r.id)).toEqual([
+        '001_init',
+        '002_two_way_inbox',
+        '003_agent_role_harness',
+      ]);
 
       const card = await store.getCard('c_legacy');
       expect(card?.title).toBe('Legacy card');
@@ -1047,6 +1051,154 @@ describe('SqliteStore', () => {
         agentActor('core-engineer', 'sess_2'),
       );
       expect(done.column).toBe('done');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('tracks dynamic role inference, harness preservation, status transitions, and snapshot active_agents', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      // PM inferred from agent_id on createCard -> working, role='pm', harness persisted
+      await store.createCard(
+        {
+          id: 'c_dyn_1',
+          title: 'Dynamic agent test card 1',
+          column: 'ready',
+          department: 'core',
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'pm-lead',
+          session_id: 'sess_pm',
+          harness: 'claude',
+        },
+      );
+
+      const pmAgent = await store.getAgent('pm-lead');
+      expect(pmAgent).toMatchObject({
+        id: 'pm-lead',
+        status: 'working',
+        role: 'pm',
+        harness: 'claude',
+        current_card_id: null,
+      });
+
+      // Subsequent call omitting role and harness preserves non-null role & harness
+      await store.createCard(
+        {
+          id: 'c_dyn_2',
+          title: 'Dynamic agent test card 2',
+          column: 'ready',
+          department: 'core',
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'pm-lead',
+          session_id: 'sess_pm_2',
+        },
+      );
+      const pmAfter = await store.getAgent('pm-lead');
+      expect(pmAfter?.role).toBe('pm');
+      expect(pmAfter?.harness).toBe('claude');
+      expect(pmAfter?.status).toBe('working');
+
+      // Subagent inferred when omitted, harness preserved across heartbeat/release/complete
+      const claim1 = await store.claimCard(
+        { card_id: 'c_dyn_1', agent_id: 'core-engineer', session_id: 'sess_sub_1' },
+        {
+          actor_type: 'agent',
+          actor_id: 'core-engineer',
+          session_id: 'sess_sub_1',
+          harness: 'codex',
+        },
+      );
+      expect(await store.getAgent('core-engineer')).toMatchObject({
+        status: 'working',
+        role: 'subagent',
+        harness: 'codex',
+        current_card_id: 'c_dyn_1',
+      });
+
+      // Snapshot returns both PM and subagent with role and harness
+      const snapWhileWorking = await store.getBoardSnapshot({ department: 'core' });
+      expect(snapWhileWorking.active_agents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'pm-lead',
+            role: 'pm',
+            harness: 'claude',
+            status: 'working',
+          }),
+          expect.objectContaining({
+            id: 'core-engineer',
+            role: 'subagent',
+            harness: 'codex',
+            status: 'working',
+            current_card_id: 'c_dyn_1',
+          }),
+        ]),
+      );
+
+      // Releasing to 'blocked' sets agent status = 'blocked' and preserves harness
+      await store.releaseCard(
+        {
+          card_id: 'c_dyn_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_sub_1',
+          lease_token: claim1.lease_token,
+          target_column: 'blocked',
+          reason: 'Blocked on upstream schema',
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'core-engineer',
+          session_id: 'sess_sub_1',
+        },
+      );
+      expect(await store.getAgent('core-engineer')).toMatchObject({
+        status: 'blocked',
+        role: 'subagent',
+        harness: 'codex',
+        current_card_id: null,
+      });
+
+      // Claiming c_dyn_2 and completing sets status = 'idle' and allows explicit role override
+      const claim2 = await store.claimCard(
+        { card_id: 'c_dyn_2', agent_id: 'coordinator-v2', session_id: 'sess_c2' },
+        {
+          actor_type: 'agent',
+          actor_id: 'coordinator-v2',
+          session_id: 'sess_c2',
+          harness: 'gemini',
+        },
+      );
+      expect(await store.getAgent('coordinator-v2')).toMatchObject({
+        role: 'pm',
+        harness: 'gemini',
+        status: 'working',
+      });
+
+      await store.completeCard(
+        {
+          card_id: 'c_dyn_2',
+          agent_id: 'coordinator-v2',
+          session_id: 'sess_c2',
+          lease_token: claim2.lease_token,
+          receipt: validReceipt(),
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'coordinator-v2',
+          session_id: 'sess_c2',
+        },
+      );
+      expect(await store.getAgent('coordinator-v2')).toMatchObject({
+        role: 'pm',
+        harness: 'gemini',
+        status: 'idle',
+        current_card_id: null,
+      });
     } finally {
       await store.close();
     }
