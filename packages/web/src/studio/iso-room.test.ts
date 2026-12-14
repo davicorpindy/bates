@@ -16,6 +16,8 @@ import {
   renderIsoWallPixelText,
 } from './iso-math.js';
 import {
+  DEFAULT_ISO_CANVAS_HEIGHT,
+  DEFAULT_ISO_CANVAS_WIDTH,
   ISO_STUDIO_HEIGHT_TILES,
   ISO_STUDIO_WIDTH_TILES,
   createDefaultIsoStudioLayout,
@@ -70,9 +72,11 @@ function createAuditedIsoCanvas(maxWidth: number, maxHeight: number) {
   let currentFillStyle = '';
   let currentStrokeStyle = '';
   let currentLineWidth = 1;
+  let currentCompositeOp = 'source-over';
+  const compositeOpsUsed: string[] = [];
   let currentPath: { x: number; y: number }[] = [];
   let pendingEllipse: { cx: number; cy: number; rx: number; ry: number } | null = null;
-  const clipStack: Array<void> = [];
+  const clipStack: Array<{ compositeOp: string }> = [];
 
   const ctx: IsoCanvasContext = {
     get fillStyle() {
@@ -93,11 +97,21 @@ function createAuditedIsoCanvas(maxWidth: number, maxHeight: number) {
     set lineWidth(value: number) {
       currentLineWidth = value;
     },
+    get globalCompositeOperation() {
+      return currentCompositeOp;
+    },
+    set globalCompositeOperation(value: string) {
+      currentCompositeOp = value;
+      compositeOpsUsed.push(value);
+    },
     save() {
-      clipStack.push(undefined);
+      clipStack.push({ compositeOp: currentCompositeOp });
     },
     restore() {
-      clipStack.pop();
+      const prev = clipStack.pop();
+      if (prev) {
+        currentCompositeOp = prev.compositeOp;
+      }
     },
     clearRect() {
       // No-op for audit recording
@@ -230,6 +244,10 @@ function createAuditedIsoCanvas(maxWidth: number, maxHeight: number) {
     polygonFills,
     ellipseFills,
     strokeCalls,
+    compositeOpsUsed,
+    get currentCompositeOp() {
+      return currentCompositeOp;
+    },
     assertAllInBounds,
     snapshot,
   };
@@ -278,12 +296,14 @@ describe('2:1 isometric projection engine (iso-math)', () => {
     }
   });
 
-  it('draws floor light pools as 2:1 isometric ellipses with zero fillRect calls', () => {
+  it('draws floor light pools as 2:1 isometric additive ellipses + Bayer glints with zero fillRect calls', () => {
     const mock = createAuditedIsoCanvas(960, 560);
     drawIsoFloorLightPool(mock.ctx, 8, 6, 1.5, 1.5, 448, 163, '#ffd382', 0.4);
     mock.assertAllInBounds();
     expect(mock.fillRectCalls).toHaveLength(0);
     expect(mock.ellipseFills.length).toBeGreaterThanOrEqual(2);
+    expect(mock.compositeOpsUsed).toContain('lighter');
+    expect(mock.currentCompositeOp).toBe('source-over');
     for (const ell of mock.ellipseFills) {
       expect(ell.rx / ell.ry).toBeCloseTo(2, 0);
     }
@@ -395,10 +415,29 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
       }
     }
 
-    // Check centered 1x metrics fit comfortably around 960x592
+    // Check centered tight 1x metrics (528x366) fill the logical canvas without void padding
+    expect(DEFAULT_ISO_CANVAS_WIDTH).toBe(528);
+    expect(DEFAULT_ISO_CANVAS_HEIGHT).toBe(366);
     const metrics = getDefaultIsoRoomMetrics(layout);
-    expect(metrics.canvasWidth).toBe(960);
-    expect(metrics.canvasHeight).toBe(592);
+    expect(metrics.canvasWidth).toBe(DEFAULT_ISO_CANVAS_WIDTH);
+    expect(metrics.canvasHeight).toBe(DEFAULT_ISO_CANVAS_HEIGHT);
+
+    const slabLeft = gridToIso(
+      layout.interiorMinGx - ISO_WALL_THICKNESS_PX / ISO_HALF_W,
+      layout.interiorMaxGy,
+      0,
+      metrics.originX,
+      metrics.originY,
+    );
+    const slabRight = gridToIso(
+      layout.interiorMaxGx,
+      layout.interiorMinGy - ISO_WALL_THICKNESS_PX / ISO_HALF_W,
+      0,
+      metrics.originX,
+      metrics.originY,
+    );
+    const renderedWidthRatio = (slabRight.sx - slabLeft.sx) / metrics.canvasWidth;
+    expect(renderedWidthRatio).toBeGreaterThan(0.85);
   });
 
   it('maintains top apex headroom and bottom slab+shadow bounds across scale 1, 2, and 3', () => {
@@ -523,6 +562,8 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
       expect(lightMock.fillRectCalls).toHaveLength(0);
       expect(lightMock.ellipseFills.length).toBeGreaterThan(0);
       expect(lightMock.polygonFills.length).toBeGreaterThan(0);
+      expect(lightMock.compositeOpsUsed).toContain('lighter');
+      expect(lightMock.currentCompositeOp).toBe('source-over');
 
       const combinedMock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
       renderIsoDioramaShell(combinedMock.ctx, layout, timeState, 16);
