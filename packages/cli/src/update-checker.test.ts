@@ -311,7 +311,7 @@ describe('@bureauhaus/cli update-checker', () => {
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.9.2-dev' }),
+      JSON.stringify({ name: 'bureauhaus', version: '0.9.3-dev' }),
       'utf8',
     );
 
@@ -321,7 +321,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const lockStderr: string[] = [];
     const lockRes = await runSelfUpdate({
       cwd: gitCloneDir,
-      currentVersion: '0.9.2-dev',
+      currentVersion: '0.9.3-dev',
       env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         const line = `${cmd} ${args.join(' ')}`;
@@ -353,7 +353,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const mixedStderr: string[] = [];
     const mixedRes = await runSelfUpdate({
       cwd: gitCloneDir,
-      currentVersion: '0.9.2-dev',
+      currentVersion: '0.9.3-dev',
       env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         mixedCalls.push(`${cmd} ${args.join(' ')}`);
@@ -382,7 +382,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const manyStderr: string[] = [];
     const manyRes = await runSelfUpdate({
       cwd: gitCloneDir,
-      currentVersion: '0.9.2-dev',
+      currentVersion: '0.9.3-dev',
       env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
       runCmd: async () => ({ exitCode: 0, stdout: `${manyLines}\n`, stderr: '' }),
       stdout: () => undefined,
@@ -569,7 +569,7 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('resolves installed version, global cache path, and configurable TTL', async () => {
-    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.9.2-dev');
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.9.3-dev');
 
     const pkgDir = await makeTempDir('bureauhaus-ver-');
     await fs.writeFile(

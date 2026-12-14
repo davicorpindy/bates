@@ -507,7 +507,7 @@ describe('@bureauhaus/cli', () => {
     expect(verRes.code).toBe(0);
     expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
-    expect(verRes.stdout[0]).toBe('0.9.2-dev');
+    expect(verRes.stdout[0]).toBe('0.9.3-dev');
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -831,7 +831,7 @@ describe('@bureauhaus/cli', () => {
       const addr = await server.start();
       const healthRes = await fetch(`${addr.url}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.9.2-dev' });
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.9.3-dev' });
 
       const sseRes = await fetch(`${addr.url}/api/events`, {
         headers: { Authorization: 'Bearer sse-update-token' },
@@ -850,7 +850,7 @@ describe('@bureauhaus/cli', () => {
       }
 
       server.broadcastCustomEvent('update.available', {
-        current_version: '0.9.2-dev',
+        current_version: '0.9.3-dev',
         latest_version: '0.10.0',
         update_available: true,
         release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
