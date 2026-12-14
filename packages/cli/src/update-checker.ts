@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -47,6 +47,24 @@ export interface RunCommandResult {
   stdout: string;
   stderr: string;
 }
+
+export interface CommandRunnerDeps {
+  platform?: NodeJS.Platform | undefined;
+  execFileFn?: ExecFileFn | undefined;
+}
+
+export type ExecFileCallback = (
+  error: ExecFileException | null,
+  stdout: string,
+  stderr: string,
+) => void;
+
+export type ExecFileFn = (
+  file: string,
+  args: ReadonlyArray<string>,
+  options: { cwd: string; shell?: boolean | undefined },
+  callback: ExecFileCallback,
+) => unknown;
 
 export type CommandRunner = (
   command: string,
@@ -559,28 +577,89 @@ export function detectInstallMode(cwd?: string): InstallMode {
   return isBureauhausGitDir(process.cwd()) ? 'git-clone' : 'npm';
 }
 
-export const defaultCommandRunner: CommandRunner = (
+const UNSAFE_WINDOWS_SHELL_ARG_PATTERN = /[&|<>^%!"';`\r\n]/;
+const MANUAL_GIT_CLONE_UPDATE_HINT =
+  'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli`.';
+
+/**
+ * Returns true when Node requires `shell: true` to spawn a `.cmd`/`.bat` shim on Windows
+ * (CVE-2024-27980 / EINVAL guard), while keeping real binaries like `git` on the direct path.
+ */
+export function needsWindowsShell(
   command: string,
-  args: string[],
-  cwd: string,
-): Promise<RunCommandResult> =>
-  new Promise((resolve) => {
-    execFile(command, args, { cwd }, (error, stdout, stderr) => {
-      if (!error) {
-        resolve({ exitCode: 0, stdout, stderr });
-        return;
-      }
-      const code =
-        typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === 'number'
-          ? ((error as { code: number }).code || 1)
-          : 1;
-      resolve({
-        exitCode: code,
-        stdout,
-        stderr: stderr || error.message,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') {
+    return false;
+  }
+  const normalized = command.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  const base = path.win32.basename(normalized);
+  return (
+    base === 'npm' ||
+    base === 'npm.cmd' ||
+    base === 'npx' ||
+    base === 'npx.cmd' ||
+    base.endsWith('.cmd') ||
+    base.endsWith('.bat')
+  );
+}
+
+/**
+ * Returns true if an argument contains Windows shell metacharacters that could alter command parsing.
+ */
+export function hasUnsafeShellMetacharacters(arg: string): boolean {
+  return UNSAFE_WINDOWS_SHELL_ARG_PATTERN.test(arg);
+}
+
+function isSpawnFailureDetail(detail: string): boolean {
+  return /\b(?:EINVAL|ENOENT)\b/i.test(detail);
+}
+
+export function createDefaultCommandRunner(
+  deps: CommandRunnerDeps = {},
+): CommandRunner {
+  const platform = deps.platform ?? process.platform;
+  const execFileFn: ExecFileFn = deps.execFileFn ?? execFile;
+
+  return (command: string, args: string[], cwd: string): Promise<RunCommandResult> => {
+    const useShell = needsWindowsShell(command, platform);
+    if (useShell && args.some((arg) => hasUnsafeShellMetacharacters(arg))) {
+      return Promise.resolve({
+        exitCode: 1,
+        stdout: '',
+        stderr: `Refused to invoke "${command}" via Windows shell: argument contains disallowed shell metacharacters.`,
+      });
+    }
+
+    return new Promise((resolve) => {
+      const execOptions = useShell ? { cwd, shell: true } : { cwd };
+      execFileFn(command, args, execOptions, (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ exitCode: 0, stdout, stderr });
+          return;
+        }
+        const rawCode = error.code;
+        const code = typeof rawCode === 'number' ? rawCode || 1 : 1;
+        const errCode =
+          typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : null;
+        const fallbackMessage =
+          errCode && !error.message.includes(errCode)
+            ? `${error.message} (${errCode})`
+            : error.message;
+        resolve({
+          exitCode: code,
+          stdout,
+          stderr: stderr || fallbackMessage,
+        });
       });
     });
-  });
+  };
+}
+
+export const defaultCommandRunner: CommandRunner = createDefaultCommandRunner();
 
 async function restartInstalledService(
   runCmd: CommandRunner,
@@ -773,9 +852,11 @@ export async function runSelfUpdate(
 
     const statusRes = await runCmd('git', ['status', '--porcelain'], repoCwd);
     if (statusRes.exitCode !== 0) {
-      stderr(
-        `Failed to inspect git working tree: ${statusRes.stderr.trim() || 'git status failed'}`,
-      );
+      const detail = statusRes.stderr.trim() || 'git status failed';
+      stderr(`Failed to inspect git working tree: ${detail}`);
+      if (isSpawnFailureDetail(detail)) {
+        stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+      }
       return { exitCode: statusRes.exitCode || 1, mode, check, updated: false };
     }
     const changedPaths = parsePorcelainStatusPaths(statusRes.stdout);
@@ -801,6 +882,9 @@ export async function runSelfUpdate(
         const detail =
           restoreRes.stderr.trim() || restoreRes.stdout.trim() || 'git checkout failed';
         stderr(`Failed to restore ${LOCKFILE_PATH}: ${detail}`);
+        if (isSpawnFailureDetail(detail)) {
+          stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+        }
         return { exitCode: restoreRes.exitCode || 1, mode, check, updated: false };
       }
     }
@@ -818,6 +902,9 @@ export async function runSelfUpdate(
       if (res.exitCode !== 0) {
         const detail = res.stderr.trim() || res.stdout.trim() || 'command failed';
         stderr(`Update step failed (${cmd} ${args.join(' ')}): ${detail}`);
+        if (isSpawnFailureDetail(detail)) {
+          stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+        }
         return { exitCode: res.exitCode || 1, mode, check, updated: false };
       }
     }
@@ -834,6 +921,11 @@ export async function runSelfUpdate(
         const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.`;
         warnings.push(warning);
         stderr(warning);
+        const linkDetail = linkRes.stderr.trim() || linkRes.stdout.trim();
+        if (isSpawnFailureDetail(linkDetail)) {
+          warnings.push(MANUAL_GIT_CLONE_UPDATE_HINT);
+          stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+        }
       } else {
         linked = true;
       }
@@ -876,6 +968,9 @@ export async function runSelfUpdate(
   if (npmRes.exitCode !== 0) {
     const detail = npmRes.stderr.trim() || npmRes.stdout.trim() || 'npm install failed';
     stderr(`Update failed: ${detail}`);
+    if (isSpawnFailureDetail(detail)) {
+      stderr(`Manual fallback: run \`npm install -g ${NPM_PACKAGE_NAME}@latest\`.`);
+    }
     return { exitCode: npmRes.exitCode || 1, mode, check, updated: false };
   }
 
