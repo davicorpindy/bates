@@ -10,14 +10,22 @@ import {
   inferProjectName,
   loadProjectsRegistry,
   registerProject,
+  renameProject as renameProjectInRegistry,
   setActiveProject,
   unregisterProject,
   type ActorContext,
+  type ColumnCounts,
   type ProjectEntry,
   type ProjectsRegistry,
   type Store,
 } from '@bureauhaus/core';
-import { DefaultPolicyEvaluator, DecisionLifecycleService } from '@bureauhaus/policy';
+import {
+  DefaultPolicyEvaluator,
+  DecisionLifecycleService,
+  detectAgentInstructionTargets,
+  resolveProjectRootFromInput,
+  syncHarnessInstructionFiles,
+} from '@bureauhaus/policy';
 import { ArtifactStorage } from './artifacts.js';
 import { SseHub } from './sse.js';
 
@@ -69,11 +77,50 @@ export interface AddProjectInput {
 export interface AddProjectResult {
   project: ProjectEntry;
   registry: ProjectsRegistry;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface SwitchProjectResult {
   active_project_id: string;
   project: ProjectEntry;
+}
+
+export interface RenameProjectResult {
+  registry: ProjectsRegistry;
+  project: ProjectEntry;
+}
+
+export interface ProjectDetailsResult {
+  project: ProjectEntry;
+  is_active: boolean;
+  is_open: boolean;
+  repo_exists: boolean;
+  db_exists: boolean;
+  db_size_bytes: number | null;
+  card_counts: ColumnCounts | null;
+  active_agent_count: number;
+  pending_decision_count: number;
+  detected_dot_folders: string[];
+  detected_agent_files: string[];
+}
+
+export interface SyncProjectInstructionsResult {
+  project_id: string;
+  repo_path: string;
+  updated_files: string[];
+  bytes_by_file: Record<string, number>;
+}
+
+async function isDirectorySafe(targetPath: string): Promise<boolean> {
+  if (targetPath.length === 0) {
+    return false;
+  }
+  try {
+    const stat = await fs.stat(targetPath);
+    return stat.isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 export interface ProjectStoreManagerOptions {
@@ -162,6 +209,10 @@ export class ProjectStoreManager {
   private readonly defaultContext: ProjectContext;
   private readonly defaultCreatedAt: string;
   private readonly openedContexts = new Map<string, ProjectContext>();
+  private readonly contextNameUpdaters = new WeakMap<
+    ProjectContext,
+    (nextName: string) => void
+  >();
   private readonly tailers = new Map<ProjectContext, WalTailerState>();
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
   private defaultSeeded = false;
@@ -375,6 +426,7 @@ export class ProjectStoreManager {
     });
     const decisionLifecycle = new DecisionLifecycleService(params.store);
 
+    let currentName = params.name;
     let cachedMcpHandler: McpHttpHandler | undefined = params.initialMcpHandler;
     const getMcpHandler = (): McpHttpHandler | undefined => {
       if (cachedMcpHandler === undefined && this.mcpHandlerFactory !== undefined) {
@@ -385,7 +437,9 @@ export class ProjectStoreManager {
 
     const ctx: ProjectContext = {
       id: params.id,
-      name: params.name,
+      get name() {
+        return currentName;
+      },
       repoPath: params.repoPath,
       dbPath: params.dbPath,
       artifactsDir: params.artifactsDir,
@@ -397,6 +451,9 @@ export class ProjectStoreManager {
       getMcpHandler,
     };
 
+    this.contextNameUpdaters.set(ctx, (nextName: string) => {
+      currentName = nextName;
+    });
     this.startWalTailer(ctx, tailerState);
     return ctx;
   }
@@ -660,6 +717,26 @@ export class ProjectStoreManager {
     };
   }
 
+  private async bestEffortSyncDetectedInstructions(
+    repoPath: string,
+    store: Store,
+  ): Promise<string[] | undefined> {
+    try {
+      const detected = detectAgentInstructionTargets(repoPath);
+      if (
+        detected.detectedDotFolders.length === 0 &&
+        detected.existingFiles.length === 0
+      ) {
+        return undefined;
+      }
+      const activeDecisions = await store.listDecisions({ status: 'active' });
+      const syncResult = syncHarnessInstructionFiles(repoPath, activeDecisions);
+      return syncResult.updatedFiles;
+    } catch {
+      return undefined;
+    }
+  }
+
   async addProject(input: AddProjectInput): Promise<AddProjectResult> {
     if (!this.useRegistry) {
       throw errors.validation(
@@ -669,7 +746,7 @@ export class ProjectStoreManager {
 
     await this.loadSyncedRegistry();
 
-    const resolvedRepoPath = path.resolve(input.repo_path.trim());
+    let resolvedRepoPath = path.resolve(input.repo_path.trim());
     let repoStat: fsSync.Stats;
     try {
       repoStat = await fs.stat(resolvedRepoPath);
@@ -683,7 +760,9 @@ export class ProjectStoreManager {
       throw error;
     }
 
-    if (!repoStat.isDirectory()) {
+    if (repoStat.isFile()) {
+      resolvedRepoPath = resolveProjectRootFromInput(resolvedRepoPath).rootDir;
+    } else if (!repoStat.isDirectory()) {
       throw errors.validation(
         `Repository path is not a directory: "${resolvedRepoPath}"`,
         { repo_path: resolvedRepoPath },
@@ -735,7 +814,15 @@ export class ProjectStoreManager {
         projects: registry.projects,
         source: 'api',
       });
-      return { project, registry };
+      const syncedFiles = await this.bestEffortSyncDetectedInstructions(
+        resolvedRepoPath,
+        this.defaultContext.store,
+      );
+      return {
+        project,
+        registry,
+        ...(syncedFiles ? { synced_instruction_files: syncedFiles } : {}),
+      };
     }
 
     await fs.mkdir(artifactsDir, { recursive: true });
@@ -790,7 +877,16 @@ export class ProjectStoreManager {
         source: 'api',
       });
 
-      return { project, registry };
+      const activeStore = this.openedContexts.get(project.id)?.store ?? store;
+      const syncedFiles = await this.bestEffortSyncDetectedInstructions(
+        resolvedRepoPath,
+        activeStore,
+      );
+      return {
+        project,
+        registry,
+        ...(syncedFiles ? { synced_instruction_files: syncedFiles } : {}),
+      };
     } catch (error) {
       await store.close().catch(() => undefined);
       throw error;
@@ -832,6 +928,227 @@ export class ProjectStoreManager {
     return {
       active_project_id: registry.active_project_id ?? project.id,
       project,
+    };
+  }
+
+  async renameProject(
+    projectId: string,
+    name: string,
+  ): Promise<RenameProjectResult> {
+    if (!this.useRegistry) {
+      throw errors.validation(
+        'Multi-project registry is disabled on this server instance',
+      );
+    }
+
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    const normalizedName = normalizeOptional(name);
+    if (normalizedName === undefined) {
+      throw errors.validation('Project name must be a non-empty string');
+    }
+
+    await this.loadSyncedRegistry();
+    const { registry, project } = await renameProjectInRegistry(
+      normalizedId,
+      normalizedName,
+      this.projectsRegistryPath,
+    );
+
+    const existingCtx =
+      this.openedContexts.get(project.id) ??
+      (this.matchesDefaultEntry(project) ? this.defaultContext : undefined);
+
+    if (existingCtx !== undefined) {
+      this.contextNameUpdaters.get(existingCtx)?.(project.name);
+      const meta = await existingCtx.store.getBoardMeta();
+      if (meta !== null) {
+        await existingCtx.store.upsertBoardMeta(
+          { id: 'default', name: project.name },
+          this.defaultActor,
+        );
+      }
+    } else if (project.db_path.length > 0 && fsSync.existsSync(project.db_path)) {
+      const ctx = await this.getOrOpenContext(project);
+      this.contextNameUpdaters.get(ctx)?.(project.name);
+      const meta = await ctx.store.getBoardMeta();
+      if (meta !== null) {
+        await ctx.store.upsertBoardMeta(
+          { id: 'default', name: project.name },
+          this.defaultActor,
+        );
+      }
+    }
+
+    this.recordRegistryState(registry);
+    this.broadcastRegistryEvent('projects.changed', {
+      active_project_id: registry.active_project_id,
+      project,
+      projects: registry.projects,
+      source: 'api',
+    });
+
+    return { registry, project };
+  }
+
+  async getProjectDetails(projectId: string): Promise<ProjectDetailsResult> {
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    let entry: ProjectEntry;
+    let isActive: boolean;
+    let isOpen: boolean;
+
+    if (!this.useRegistry) {
+      if (normalizedId !== this.defaultContext.id) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = this.defaultProjectEntry();
+      isActive = true;
+      isOpen = true;
+    } else {
+      const registry = await this.loadSyncedRegistry();
+      const found = registry.projects.find((item) => item.id === normalizedId);
+      if (!found) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = found;
+      isActive = registry.active_project_id === entry.id;
+      isOpen =
+        this.openedContexts.has(entry.id) || this.matchesDefaultEntry(entry);
+    }
+
+    const repoExists = await isDirectorySafe(entry.repo_path);
+
+    let dbExists = false;
+    let dbSizeBytes: number | null = null;
+    if (entry.db_path.length > 0) {
+      try {
+        const dbStat = await fs.stat(entry.db_path);
+        if (dbStat.isFile()) {
+          dbExists = true;
+          dbSizeBytes = dbStat.size;
+        }
+      } catch {
+        // DB file does not exist yet
+      }
+    }
+
+    let cardCounts: ColumnCounts | null = null;
+    let activeAgentCount = 0;
+    let pendingDecisionCount = 0;
+
+    const existingCtx =
+      this.openedContexts.get(entry.id) ??
+      (this.matchesDefaultEntry(entry) ? this.defaultContext : undefined);
+
+    if (existingCtx !== undefined) {
+      const snapshot = await existingCtx.store.getBoardSnapshot();
+      cardCounts = snapshot.counts;
+      activeAgentCount = snapshot.active_agents.length;
+      pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
+    } else if (dbExists) {
+      const transientStore = openSqliteProjectStore(entry.db_path);
+      try {
+        const snapshot = await transientStore.getBoardSnapshot();
+        cardCounts = snapshot.counts;
+        activeAgentCount = snapshot.active_agents.length;
+        pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
+      } finally {
+        await transientStore.close();
+      }
+    }
+
+    const detected = repoExists
+      ? detectAgentInstructionTargets(entry.repo_path)
+      : null;
+    const detectedDotFolders = detected ? [...detected.detectedDotFolders] : [];
+    const detectedAgentFiles = detected
+      ? Array.from(
+          new Set<string>([
+            ...detected.existingFiles,
+            ...detected.targets
+              .filter((target) => target.exists)
+              .map((target) => target.relPath),
+          ]),
+        )
+      : [];
+
+    return {
+      project: entry,
+      is_active: isActive,
+      is_open: isOpen,
+      repo_exists: repoExists,
+      db_exists: dbExists,
+      db_size_bytes: dbSizeBytes,
+      card_counts: cardCounts,
+      active_agent_count: activeAgentCount,
+      pending_decision_count: pendingDecisionCount,
+      detected_dot_folders: detectedDotFolders,
+      detected_agent_files: detectedAgentFiles,
+    };
+  }
+
+  async syncProjectInstructions(
+    projectId: string,
+  ): Promise<SyncProjectInstructionsResult> {
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    let entry: ProjectEntry;
+    let ctx: ProjectContext;
+
+    if (!this.useRegistry) {
+      if (normalizedId !== this.defaultContext.id) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = this.defaultProjectEntry();
+      if (!(await isDirectorySafe(entry.repo_path))) {
+        throw errors.validation(
+          `Repository directory does not exist: "${entry.repo_path}"`,
+          { repo_path: entry.repo_path },
+        );
+      }
+      ctx = this.defaultContext;
+    } else {
+      const registry = await this.loadSyncedRegistry();
+      const found = registry.projects.find((item) => item.id === normalizedId);
+      if (!found) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = found;
+      if (!(await isDirectorySafe(entry.repo_path))) {
+        throw errors.validation(
+          `Repository directory does not exist: "${entry.repo_path}"`,
+          { repo_path: entry.repo_path },
+        );
+      }
+      ctx = await this.getOrOpenContext(entry);
+    }
+
+    const activeDecisions = await ctx.store.listDecisions({ status: 'active' });
+    const result = syncHarnessInstructionFiles(entry.repo_path, activeDecisions);
+
+    return {
+      project_id: entry.id,
+      repo_path: entry.repo_path,
+      updated_files: result.updatedFiles,
+      bytes_by_file: result.bytesByFile,
     };
   }
 

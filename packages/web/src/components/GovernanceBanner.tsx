@@ -240,16 +240,30 @@ export function GovernanceBanner({
                       {item.title}
                     </span>
                     {isConflict && (
-                      <Lock
-                        aria-hidden="true"
-                        className="h-3 w-3 shrink-0 text-[#e05252]"
-                      />
+                      <>
+                        <Lock
+                          aria-hidden="true"
+                          className="h-3 w-3 shrink-0 text-[#e05252]"
+                        />
+                        <button
+                          type="button"
+                          onClick={onOpenDecisions}
+                          data-governance-resolve-conflict={item.id}
+                          aria-label={`Resolve conflict for ${item.title}`}
+                          className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-[rgba(224,82,82,0.5)] bg-[rgba(224,82,82,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[#e05252] transition-colors hover:bg-[rgba(224,82,82,0.24)]"
+                          title={`Resolve conflict for ${item.title}`}
+                        >
+                          Resolve Conflict
+                        </button>
+                      </>
                     )}
                     {canQuickApprove && (
                       <button
                         type="button"
                         disabled={isApproving}
                         onClick={() => onQuickApprove(item.id, itemVersion)}
+                        data-governance-quick-approve={item.id}
+                        aria-label={`Approve ${item.title}`}
                         className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
                         title={`Approve ${item.title}`}
                       >

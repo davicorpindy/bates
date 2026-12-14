@@ -572,7 +572,7 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('resolves installed version, global cache path, and configurable TTL', async () => {
-    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.9.6-dev');
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.10.0-dev');
 
     const pkgDir = await makeTempDir('bureauhaus-ver-');
     await fs.writeFile(

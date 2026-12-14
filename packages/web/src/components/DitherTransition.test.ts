@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_DITHER_CELL_SIZE,
   DEFAULT_DITHER_DURATION_MS,
   DEFAULT_MAX_CONCURRENT_WAVES,
   DEFAULT_STAGGER_MS,
@@ -10,9 +11,14 @@ import {
   DITHER_PATTERNS,
   DITHER_TRIGGERS,
   DitherQueueScheduler,
+  FRINGE_MID_CYAN,
+  FRINGE_MID_RED,
+  FRINGE_PEAK_CYAN,
+  FRINGE_PEAK_RED,
   MAX_DITHER_DPR,
   clampDitherDpr,
   computeWaveFrontSample,
+  detectTransitionCelebrationKeys,
   getThreshold,
   isDitherTrigger,
   renderDitherFrame,
@@ -286,7 +292,68 @@ describe('computeWaveFrontSample and renderDitherFrame', () => {
     expect(lateBottomRight.density).toBeGreaterThan(lateTopLeft.density);
   });
 
-  it('renders chromatic fringe on band 2 cells only when fringe is enabled and clears endpoints', () => {
+  it('sweeps phosphor crest plus trailing decay wake with phase-modulated shimmer and integer blocks', () => {
+    const widthCells = 28;
+    const heightCells = 20;
+
+    // Sample trailing wake behind the crest across two close frames to verify shimmer modulation
+    const wakeSamplesP1: number[] = [];
+    const wakeSamplesP2: number[] = [];
+    for (let cellY = 2; cellY < 10; cellY += 1) {
+      const ny = (cellY + 0.5) / heightCells;
+      for (let cellX = 2; cellX < 10; cellX += 1) {
+        const nx = (cellX + 0.5) / widthCells;
+        const s1 = computeWaveFrontSample(
+          nx,
+          ny,
+          0.52,
+          cellX,
+          cellY,
+          widthCells,
+          heightCells,
+          'bayer4',
+        );
+        const s2 = computeWaveFrontSample(
+          nx,
+          ny,
+          0.58,
+          cellX,
+          cellY,
+          widthCells,
+          heightCells,
+          'bayer4',
+        );
+        wakeSamplesP1.push(s1.density);
+        wakeSamplesP2.push(s2.density);
+      }
+    }
+
+    expect(wakeSamplesP1.some((d) => d > 0)).toBe(true);
+    expect(wakeSamplesP1).not.toEqual(wakeSamplesP2);
+
+    // Ensure all rendered rectangles use integer-snapped coordinates and include crest glints
+    const frameMock = createMockCanvasContext();
+    renderDitherFrame(frameMock.ctx, 210, 140, 0.45, {
+      department: 'core',
+      pattern: 'bayer4',
+      fringe: false,
+    });
+    expect(frameMock.fills.length).toBeGreaterThan(20);
+    for (const fill of frameMock.fills) {
+      expect(Number.isInteger(fill.x)).toBe(true);
+      expect(Number.isInteger(fill.y)).toBe(true);
+      expect(Number.isInteger(fill.w)).toBe(true);
+      expect(Number.isInteger(fill.h)).toBe(true);
+    }
+    const crossGlintArms = frameMock.fills.filter(
+      (f) =>
+        f.fillStyle === DEPARTMENT_DITHER_PALETTES.core[2] &&
+        ((f.h === 1 && f.w >= 3) || (f.w === 1 && f.h >= 3)),
+    );
+    expect(crossGlintArms.length).toBeGreaterThan(0);
+  });
+
+  it('renders punchy coral-red and electric-cyan RGB fringes on band 2 and band 1 cells only when fringe is enabled', () => {
     const startMock = createMockCanvasContext();
     renderDitherFrame(startMock.ctx, 210, 140, 0, { department: 'core' });
     expect(startMock.clears).toEqual([{ x: 0, y: 0, w: 210, h: 140 }]);
@@ -303,14 +370,27 @@ describe('computeWaveFrontSample and renderDitherFrame', () => {
       pattern: 'bayer4',
       fringe: true,
     });
-    const redFringes = fringeOnMock.fills.filter((f) =>
-      f.fillStyle.startsWith('rgba(255, 70, 70'),
+    const peakRedFringes = fringeOnMock.fills.filter(
+      (f) => f.fillStyle === FRINGE_PEAK_RED,
     );
-    const cyanFringes = fringeOnMock.fills.filter((f) =>
-      f.fillStyle.startsWith('rgba(70, 200, 255'),
+    const peakCyanFringes = fringeOnMock.fills.filter(
+      (f) => f.fillStyle === FRINGE_PEAK_CYAN,
     );
-    expect(redFringes.length).toBeGreaterThan(0);
-    expect(cyanFringes.length).toBe(redFringes.length);
+    const midRedFringes = fringeOnMock.fills.filter(
+      (f) => f.fillStyle === FRINGE_MID_RED,
+    );
+    const midCyanFringes = fringeOnMock.fills.filter(
+      (f) => f.fillStyle === FRINGE_MID_CYAN,
+    );
+    expect(peakRedFringes.length).toBeGreaterThan(0);
+    expect(peakCyanFringes.length).toBe(peakRedFringes.length);
+    expect(midRedFringes.length).toBeGreaterThan(0);
+    expect(midCyanFringes.length).toBe(midRedFringes.length);
+
+    // Peak red fringe sits left of matching cyan fringe and uses integer coordinates
+    expect(peakRedFringes[0]!.x).toBeLessThan(peakCyanFringes[0]!.x);
+    expect(Number.isInteger(peakRedFringes[0]!.x)).toBe(true);
+    expect(Number.isInteger(peakCyanFringes[0]!.x)).toBe(true);
 
     const fringeOffMock = createMockCanvasContext();
     renderDitherFrame(fringeOffMock.ctx, 210, 140, 0.45, {
@@ -327,6 +407,26 @@ describe('computeWaveFrontSample and renderDitherFrame', () => {
         DEPARTMENT_DITHER_PALETTES.qa.includes(f.fillStyle),
       ),
     ).toBe(true);
+
+    // Peak crest cells shift +/-1px horizontally on alternating scanline rows when fringe is enabled
+    const peakBlocksOn = fringeOnMock.fills.filter(
+      (f) => f.fillStyle === DEPARTMENT_DITHER_PALETTES.qa[2] && f.w > 1 && f.h > 1,
+    );
+    const peakBlocksOff = fringeOffMock.fills.filter(
+      (f) => f.fillStyle === DEPARTMENT_DITHER_PALETTES.qa[2] && f.w > 1 && f.h > 1,
+    );
+    expect(peakBlocksOn).toHaveLength(peakBlocksOff.length);
+    const rowShifts = peakBlocksOn.map((onCell, idx) => {
+      const offCell = peakBlocksOff[idx]!;
+      const cellY = Math.floor(offCell.y / DEFAULT_DITHER_CELL_SIZE);
+      return {
+        expectedShift: cellY % 2 === 0 ? -1 : 1,
+        actualShift: onCell.x - offCell.x,
+      };
+    });
+    expect(rowShifts.some((s) => s.expectedShift === -1)).toBe(true);
+    expect(rowShifts.some((s) => s.expectedShift === 1)).toBe(true);
+    expect(rowShifts.every((s) => s.actualShift === s.expectedShift)).toBe(true);
   });
 });
 
@@ -465,7 +565,8 @@ describe('DitherQueueScheduler', () => {
 
 describe('reduced motion, DPR cap, and DitherTransition rendering', () => {
   it('detects reduced motion policy and clamps DPR cleanly', () => {
-    expect(DEFAULT_DITHER_DURATION_MS).toBe(900);
+    expect(DEFAULT_DITHER_CELL_SIZE).toBe(5);
+    expect(DEFAULT_DITHER_DURATION_MS).toBe(1050);
     expect(DITHER_MIDPOINT_FLIP).toBe(0.45);
     expect(MAX_DITHER_DPR).toBe(1.5);
     expect(shouldReduceMotion()).toBe(false);
@@ -539,9 +640,62 @@ describe('reduced motion, DPR cap, and DitherTransition rendering', () => {
         durationMs: DEFAULT_DITHER_DURATION_MS,
       }),
     ).toEqual({ kind: 'animate', trigger: 'card_done' });
+
+    expect(
+      resolveDitherTransitionAction({
+        trigger: 'card_done',
+        prevKey: 'done',
+        nextKey: 'done',
+        reducedMotion: false,
+        durationMs: DEFAULT_DITHER_DURATION_MS,
+        animateOnMount: true,
+      }),
+    ).toEqual({ kind: 'animate', trigger: 'card_done' });
+
+    expect(
+      resolveDitherTransitionAction({
+        trigger: 'decision_approved',
+        prevKey: 'active',
+        nextKey: 'active',
+        reducedMotion: true,
+        durationMs: DEFAULT_DITHER_DURATION_MS,
+        animateOnMount: true,
+      }),
+    ).toEqual({ kind: 'instant_resolve', shouldCallOnResolve: true });
+
+    expect(
+      resolveDitherTransitionAction({
+        trigger: null,
+        prevKey: 'ready',
+        nextKey: 'ready',
+        reducedMotion: false,
+        animateOnMount: true,
+      }),
+    ).toEqual({ kind: 'instant_resolve', shouldCallOnResolve: false });
   });
 
-  it('renders from/to and render-prop children cleanly with zero idle or reduced-motion canvas', () => {
+  it('detects transition celebration keys only for matching state changes', () => {
+    const prevStates = new Map<string, string>([
+      ['t_already_done', 'done'],
+      ['t_review', 'review'],
+      ['t_ready', 'ready'],
+    ]);
+
+    const keys = detectTransitionCelebrationKeys(
+      prevStates,
+      [
+        { id: 't_already_done', state: 'done', celebrationKey: 't_already_done:done:2' },
+        { id: 't_review', state: 'done', celebrationKey: 't_review:done:3' },
+        { id: 't_ready', state: 'in_progress', celebrationKey: 't_ready:done:1' },
+        { id: 't_brand_new', state: 'done', celebrationKey: 't_brand_new:done:1' },
+      ],
+      (prev, next) => prev !== undefined && prev !== 'done' && next === 'done',
+    );
+
+    expect(keys).toEqual(['t_review:done:3']);
+  });
+
+  it('renders from/to, render-prop, animateOnMount, and data-dither-fringe attributes cleanly', () => {
     const idleMarkup = renderToStaticMarkup(
       createElement(DitherTransition, {
         trigger: null,
@@ -554,12 +708,14 @@ describe('reduced motion, DPR cap, and DitherTransition rendering', () => {
     expect(idleMarkup).not.toContain('Done');
     expect(idleMarkup).not.toContain('<canvas');
     expect(idleMarkup).toContain('data-dither-phase="idle"');
+    expect(idleMarkup).toContain('data-dither-fringe="on"');
 
     const settledMarkup = renderToStaticMarkup(
       createElement(DitherTransition, {
         trigger: 'card_done',
         activeKey: 'done',
         reducedMotion: true,
+        fringe: false,
         from: createElement('span', null, 'Claimed'),
         to: createElement('span', null, 'Done'),
       }),
@@ -567,6 +723,7 @@ describe('reduced motion, DPR cap, and DitherTransition rendering', () => {
     expect(settledMarkup).toContain('Done');
     expect(settledMarkup).not.toContain('<canvas');
     expect(settledMarkup).toContain('data-dither-trigger="card_done"');
+    expect(settledMarkup).toContain('data-dither-fringe="off"');
 
     const renderPropMarkup = renderToStaticMarkup(
       createElement(DitherTransition, {
@@ -579,5 +736,47 @@ describe('reduced motion, DPR cap, and DitherTransition rendering', () => {
     );
     expect(renderPropMarkup).toContain('idle:release_shipped');
     expect(renderPropMarkup).not.toContain('<canvas');
+
+    const mountWaveMarkup = renderToStaticMarkup(
+      createElement(DitherTransition, {
+        trigger: 'card_done',
+        activeKey: 't_007:done:2',
+        animateOnMount: true,
+        reducedMotion: false,
+        children: createElement('span', null, 'Done Card'),
+      }),
+    );
+    expect(mountWaveMarkup).toContain('Done Card');
+    expect(mountWaveMarkup).toContain('data-dither-phase="pending"');
+    expect(mountWaveMarkup).toContain('data-dither-trigger="card_done"');
+    expect(mountWaveMarkup).toContain('data-dither-fringe="on"');
+    expect(mountWaveMarkup).toContain('<canvas');
+
+    const mountReducedMarkup = renderToStaticMarkup(
+      createElement(DitherTransition, {
+        trigger: 'decision_approved',
+        activeKey: 'dec_1:active:2',
+        animateOnMount: true,
+        reducedMotion: true,
+        fringe: false,
+        children: createElement('span', null, 'Active Decision'),
+      }),
+    );
+    expect(mountReducedMarkup).toContain('Active Decision');
+    expect(mountReducedMarkup).toContain('data-dither-phase="idle"');
+    expect(mountReducedMarkup).toContain('data-dither-fringe="off"');
+    expect(mountReducedMarkup).not.toContain('<canvas');
+
+    const mountNullTriggerMarkup = renderToStaticMarkup(
+      createElement(DitherTransition, {
+        trigger: null,
+        activeKey: 't_007',
+        animateOnMount: true,
+        reducedMotion: false,
+        children: createElement('span', null, 'Not Done Yet'),
+      }),
+    );
+    expect(mountNullTriggerMarkup).toContain('data-dither-phase="idle"');
+    expect(mountNullTriggerMarkup).not.toContain('<canvas');
   });
 });

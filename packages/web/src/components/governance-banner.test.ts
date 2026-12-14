@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { Decision, PendingDecisionSummary } from '@bureauhaus/core';
@@ -228,5 +228,77 @@ describe('GovernanceBanner markup rendering', () => {
 
     // Neither conflict nor versionless PendingDecisionSummary should render Quick Approve
     expect(html).not.toContain('>Approve</button>');
+    expect(html).not.toContain('data-governance-quick-approve');
+    expect(html).toContain('data-governance-resolve-conflict="dec_conf"');
+    expect(html).toContain('Resolve Conflict');
+  });
+
+  it('renders accessible quick-approve buttons for proposed decisions with version and fires onQuickApprove', () => {
+    const onQuickApprove = vi.fn();
+    const onOpenDecisions = vi.fn();
+    const proposed = makeDecision({
+      id: 'dec_qa_1',
+      status: 'proposed',
+      title: 'Enforce strict lint',
+      version: 3,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(GovernanceBanner, {
+        decisions: [proposed],
+        onOpenDecisions,
+        onQuickApprove,
+      }),
+    );
+    expect(html).toContain('data-governance-quick-approve="dec_qa_1"');
+    expect(html).toContain('aria-label="Approve Enforce strict lint"');
+
+    const approvingHtml = renderToStaticMarkup(
+      createElement(GovernanceBanner, {
+        decisions: [proposed],
+        onOpenDecisions,
+        onQuickApprove,
+        approvingId: 'dec_qa_1',
+      }),
+    );
+    expect(approvingHtml).toContain('disabled=""');
+    expect(approvingHtml).toContain('Approving…');
+
+    // Without onQuickApprove callback, quick-approve button is omitted
+    const noHandlerHtml = renderToStaticMarkup(
+      createElement(GovernanceBanner, {
+        decisions: [proposed],
+        onOpenDecisions,
+      }),
+    );
+    expect(noHandlerHtml).not.toContain('data-governance-quick-approve');
+
+    // Walk rendered React element tree to invoke the quick-approve button handler directly
+    const tree = GovernanceBanner({
+      decisions: [proposed],
+      onOpenDecisions,
+      onQuickApprove,
+    });
+    const findButtons = (node: ReactNode): Array<Record<string, unknown>> => {
+      if (!node || typeof node !== 'object') {
+        return [];
+      }
+      if (Array.isArray(node)) {
+        return node.flatMap(findButtons);
+      }
+      if (!isValidElement(node)) {
+        return [];
+      }
+      const props = node.props as Record<string, unknown>;
+      const own = node.type === 'button' ? [props] : [];
+      return [...own, ...findButtons(props.children as ReactNode)];
+    };
+
+    const buttons = findButtons(tree);
+    const approveBtn = buttons.find((b) => b['data-governance-quick-approve'] === 'dec_qa_1');
+    expect(approveBtn).toBeDefined();
+    (approveBtn?.onClick as (() => void) | undefined)?.();
+    expect(onQuickApprove).toHaveBeenCalledTimes(1);
+    expect(onQuickApprove).toHaveBeenCalledWith('dec_qa_1', 3);
   });
 });

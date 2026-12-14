@@ -9,7 +9,9 @@ import type {
   Card,
   CardColumn,
   CardComment,
+  ColumnCounts,
   CommentKind,
+  Decision,
   Department,
   EntityType,
   EventRecord,
@@ -247,11 +249,48 @@ export interface RegisterProjectPayload {
 export interface RegisterProjectResponse {
   project: ProjectEntry;
   registry: ProjectsRegistry;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface SwitchProjectResponse {
   active_project_id: string;
   project: ProjectEntry;
+}
+
+export interface RenameProjectResponse {
+  registry: ProjectsRegistry;
+  project: ProjectEntry;
+}
+
+export interface RemoveProjectResponse {
+  registry: ProjectsRegistry;
+}
+
+export interface ProjectDetailsResponse {
+  project: ProjectEntry;
+  is_active: boolean;
+  is_open: boolean;
+  repo_exists: boolean;
+  db_exists: boolean;
+  db_size_bytes: number | null;
+  card_counts: ColumnCounts | null;
+  active_agent_count: number;
+  pending_decision_count: number;
+  detected_dot_folders: string[];
+  detected_agent_files: string[];
+}
+
+export interface SyncProjectInstructionsResponse {
+  project_id: string;
+  repo_path: string;
+  updated_files: string[];
+  bytes_by_file: Record<string, number>;
+}
+
+export interface ApproveDecisionResponse {
+  decision: Decision;
+  event: EventRecord;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface HealthStatusUpdate {
@@ -1774,6 +1813,89 @@ export async function switchProjectOnServer(
       method: 'POST',
       body: JSON.stringify({ project_id: projectId }),
       token: authToken,
+    },
+  );
+}
+
+export async function fetchProjectDetails(
+  baseUrl: string,
+  projectId: string,
+  token?: string,
+): Promise<ProjectDetailsResponse> {
+  return fetchJson<ProjectDetailsResponse>(
+    buildUrl(baseUrl, `/api/projects/${encodeURIComponent(projectId)}/details`),
+    { token },
+  );
+}
+
+export async function renameProjectOnServer(
+  baseUrl: string,
+  projectId: string,
+  name: string,
+  token: string,
+): Promise<RenameProjectResponse> {
+  return fetchJson<RenameProjectResponse>(
+    buildUrl(baseUrl, `/api/projects/${encodeURIComponent(projectId)}`),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+      token,
+    },
+  );
+}
+
+export async function removeProjectOnServer(
+  baseUrl: string,
+  projectId: string,
+  token: string,
+): Promise<RemoveProjectResponse> {
+  return fetchJson<RemoveProjectResponse>(
+    buildUrl(baseUrl, `/api/projects/${encodeURIComponent(projectId)}`),
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
+}
+
+export async function syncProjectInstructionsOnServer(
+  baseUrl: string,
+  projectId: string,
+  token: string,
+): Promise<SyncProjectInstructionsResponse> {
+  return fetchJson<SyncProjectInstructionsResponse>(
+    buildUrl(
+      baseUrl,
+      `/api/projects/${encodeURIComponent(projectId)}/sync-instructions`,
+    ),
+    {
+      method: 'POST',
+      token,
+    },
+  );
+}
+
+export async function approveDecisionOnServer(
+  baseUrl: string,
+  decisionId: string,
+  expectedVersion: number,
+  token: string,
+  projectId?: string | null,
+): Promise<ApproveDecisionResponse> {
+  return fetchJson<ApproveDecisionResponse>(
+    buildUrl(
+      baseUrl,
+      `/api/decisions/${encodeURIComponent(decisionId)}/approve`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        expected_version: expectedVersion,
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token,
+      projectId,
     },
   );
 }

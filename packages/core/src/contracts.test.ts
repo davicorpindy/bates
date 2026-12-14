@@ -31,6 +31,7 @@ import {
   ReceiptSchema,
   ReleaseSchema,
   RoomZoneSchema,
+  SqliteStore,
   WorkStateSchema,
   applyMigrations,
   createBureauhausError,
@@ -389,6 +390,30 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
         rule_key: 'tests',
       }).success,
     ).toBe(true);
+    expect(
+      PendingDecisionSummarySchema.safeParse({
+        id: 'dec_1',
+        version: 2,
+        title: 'Gate decision',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      }).success,
+    ).toBe(true);
+    expect(
+      PendingDecisionSummarySchema.safeParse({
+        id: 'dec_1',
+        version: 0,
+        title: 'Gate decision',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      }).success,
+    ).toBe(false);
     expect(
       CardSchema.safeParse({ ...card, metadata_json: '{bad json' }).success,
     ).toBe(false);
@@ -1038,6 +1063,45 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
       expect(pair.input.safeParse(fixture.input).success).toBe(true);
       expect(pair.output.safeParse(fixture.output).success).toBe(true);
       expect(pair.input.safeParse(fixture.badInput).success).toBe(false);
+    }
+  });
+
+  it('includes decision version on getBoardSnapshot() pending_decisions', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      const actor: ActorContext = {
+        actor_type: 'agent',
+        actor_id: 'pm-lead',
+        session_id: 'sess_snap',
+      };
+      const proposed = await store.proposeDecision(
+        {
+          id: 'dec_snap_v1',
+          title: 'Require build check',
+          rationale: 'Verify build before handoff.',
+          scope: 'global',
+          rule_kind: 'require',
+          rule_key: 'build_check',
+          rule_value: 'true',
+        },
+        actor,
+      );
+
+      const snapshot = await store.getBoardSnapshot();
+      expect(snapshot.pending_decisions).toEqual([
+        {
+          id: 'dec_snap_v1',
+          version: proposed.decision.version,
+          title: 'Require build check',
+          scope: 'global',
+          scope_target: null,
+          status: 'proposed',
+          rule_kind: 'require',
+          rule_key: 'build_check',
+        },
+      ]);
+    } finally {
+      await store.close();
     }
   });
 });

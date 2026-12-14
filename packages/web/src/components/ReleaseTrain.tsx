@@ -27,7 +27,8 @@ import {
   ShieldCheck,
   Tag,
 } from 'lucide-react';
-import { DitherTransition } from './DitherTransition.js';
+import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
+import type { CelebrationTarget } from './dither-engine.js';
 import { MarkdownView } from './MarkdownView.js';
 import {
   type AggregateWorkMetrics,
@@ -1295,6 +1296,16 @@ export function createDemoReleases(nowMs: number = Date.now()): Release[] {
   ];
 }
 
+export function shouldCelebrateReleaseShipped(
+  prevStatus: string | undefined,
+  nextStatus: string,
+): boolean {
+  return (
+    (prevStatus === 'proposed' || prevStatus === 'planned') &&
+    nextStatus === 'shipped'
+  );
+}
+
 export function ReleaseTrain({
   apiBaseUrl,
   bearerToken,
@@ -1362,6 +1373,40 @@ export function ReleaseTrain({
     return operatorTokenOverride.trim();
   }, [bearerToken, operatorTokenOverride]);
 
+  const partition = useMemo(
+    () => partitionReleaseCards(releases, effectiveCards),
+    [releases, effectiveCards],
+  );
+
+  const celebrationTargets = useMemo<CelebrationTarget[]>(() => {
+    const targets: CelebrationTarget[] = [];
+    for (const release of partition.orderedReleases) {
+      const suffix = release.tag_name ?? release.version;
+      targets.push({
+        id: `milestone:${release.id}`,
+        state: release.status,
+        celebrationKey: `milestone:${release.id}:shipped:${suffix}`,
+      });
+      const releaseCards = partition.byReleaseId[release.id] ?? [];
+      for (const card of releaseCards) {
+        targets.push({
+          id: `card:${release.id}:${card.id}`,
+          state: release.status,
+          celebrationKey: `${release.id}:${card.id}:shipped:${suffix}`,
+        });
+      }
+    }
+    return targets;
+  }, [partition]);
+
+  const {
+    isCelebrating,
+    resolveCelebration,
+    resetBaseline: resetCelebrationBaseline,
+  } = useCelebrationKeys(celebrationTargets, shouldCelebrateReleaseShipped);
+
+  const hasLoadedLiveOnceRef = useRef<boolean>(false);
+
   const fetchReleases = useCallback(
     async (options?: { silent?: boolean }) => {
       const isSilent = options?.silent === true;
@@ -1394,6 +1439,28 @@ export function ReleaseTrain({
             setConnectionState('preview');
           }
           return;
+        }
+
+        if (!hasLoadedLiveOnceRef.current) {
+          hasLoadedLiveOnceRef.current = true;
+          const nextPartition = partitionReleaseCards(
+            parsedReleases,
+            effectiveCards,
+          );
+          const baselineEntries: Array<{ id: string; state: string }> = [];
+          for (const release of nextPartition.orderedReleases) {
+            baselineEntries.push({
+              id: `milestone:${release.id}`,
+              state: release.status,
+            });
+            for (const card of nextPartition.byReleaseId[release.id] ?? []) {
+              baselineEntries.push({
+                id: `card:${release.id}:${card.id}`,
+                state: release.status,
+              });
+            }
+          }
+          resetCelebrationBaseline(baselineEntries);
         }
 
         setReleases(parsedReleases);
@@ -1451,7 +1518,15 @@ export function ReleaseTrain({
         }
       }
     },
-    [apiBaseUrl, cardsProp, effectiveToken, projectId, receiptsProp],
+    [
+      apiBaseUrl,
+      cardsProp,
+      effectiveCards,
+      effectiveToken,
+      projectId,
+      receiptsProp,
+      resetCelebrationBaseline,
+    ],
   );
 
   useEffect(() => {
@@ -1469,11 +1544,6 @@ export function ReleaseTrain({
       void fetchReleases({ silent: true });
     }
   }, [fetchReleases, refreshTrigger]);
-
-  const partition = useMemo(
-    () => partitionReleaseCards(releases, effectiveCards),
-    [releases, effectiveCards],
-  );
 
   const shippedCount = useMemo(
     () => releases.filter((r) => r.status === 'shipped').length,
@@ -2133,6 +2203,10 @@ export function ReleaseTrain({
               const milestoneMetrics = computeAggregateWorkMetrics(releaseCards);
               const isShipped = release.status === 'shipped';
               const isProposed = release.status === 'proposed';
+              const shippedSuffix = release.tag_name ?? release.version;
+              const milestoneCelebrationKey = `milestone:${release.id}:shipped:${shippedSuffix}`;
+              const animateMilestoneOnMount =
+                isShipped && isCelebrating(milestoneCelebrationKey);
               const isConfirming = confirmingReleaseId === release.id;
               const isMutating = mutatingReleaseId === release.id;
               const bumpMeta = formatBumpBadge(release.bump);
@@ -2208,9 +2282,11 @@ export function ReleaseTrain({
                         trigger={isShipped ? 'release_shipped' : null}
                         activeKey={
                           isShipped
-                            ? `${release.id}:shipped:${release.tag_name ?? release.version}`
+                            ? `${release.id}:shipped:${shippedSuffix}`
                             : release.id
                         }
+                        animateOnMount={animateMilestoneOnMount}
+                        onResolve={() => resolveCelebration(milestoneCelebrationKey)}
                         department="release"
                         fringe={rgbFringe}
                         className="rounded border px-3 py-1.5"
@@ -2377,14 +2453,22 @@ export function ReleaseTrain({
                             const isAgentAsserted =
                               receipt?.verification_mode === 'agent_asserted';
 
+                            const cardCelebrationKey = `${release.id}:${card.id}:shipped:${shippedSuffix}`;
+                            const animateCardOnMount =
+                              isShipped && isCelebrating(cardCelebrationKey);
+
                             return (
                               <DitherTransition
                                 key={card.id}
                                 trigger={isShipped ? 'release_shipped' : null}
                                 activeKey={
                                   isShipped
-                                    ? `${release.id}:${card.id}:shipped:${release.tag_name ?? release.version}`
+                                    ? cardCelebrationKey
                                     : `${release.id}:${card.id}`
+                                }
+                                animateOnMount={animateCardOnMount}
+                                onResolve={() =>
+                                  resolveCelebration(cardCelebrationKey)
                                 }
                                 department={card.department ?? 'release'}
                                 fringe={rgbFringe}

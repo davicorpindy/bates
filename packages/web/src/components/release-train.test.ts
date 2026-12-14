@@ -14,7 +14,9 @@ import {
   generateReceiptChangelogPreview,
   partitionReleaseCards,
   selectAuthoritativeReceipt,
+  shouldCelebrateReleaseShipped,
 } from './ReleaseTrain.js';
+import { detectTransitionCelebrationKeys } from './dither-engine.js';
 
 function makeCard(overrides: Partial<Card> = {}): Card {
   return {
@@ -269,6 +271,9 @@ describe('ReleaseTrain static markup rendering', () => {
     // 0.1.0-dev has 1 milestone numeral wrapper + 3 tagged cards = 4 triggers
     expect(shippedTriggerMatches.length).toBe(4);
     expect(markup).toContain('data-dither-trigger="none"');
+    expect(markup).toContain('data-dither-fringe="on"');
+    expect(markup).not.toContain('data-dither-phase="pending"');
+    expect(markup).not.toContain('<canvas');
 
     // Progress bars & counts
     expect(markup).toContain('role="progressbar"');
@@ -340,5 +345,73 @@ describe('ReleaseTrain static markup rendering', () => {
     expect(markup).toContain('Bearer Token Unset');
     expect(markup).toContain('Confirm &amp; Ship Release');
     expect(markup).toContain('(0/1 timed)');
+  });
+
+  it('celebrates only proposed/planned -> shipped release milestones and their cards and toggles data-dither-fringe', () => {
+    expect(shouldCelebrateReleaseShipped(undefined, 'shipped')).toBe(false);
+    expect(shouldCelebrateReleaseShipped('shipped', 'shipped')).toBe(false);
+    expect(shouldCelebrateReleaseShipped('planned', 'proposed')).toBe(false);
+    expect(shouldCelebrateReleaseShipped('proposed', 'shipped')).toBe(true);
+    expect(shouldCelebrateReleaseShipped('planned', 'shipped')).toBe(true);
+
+    const prevMap = new Map<string, string>([
+      ['milestone:rel_1', 'shipped'],
+      ['card:rel_1:t_1', 'shipped'],
+      ['milestone:rel_2', 'proposed'],
+      ['card:rel_2:t_2', 'proposed'],
+      ['card:rel_2:t_3', 'proposed'],
+      ['milestone:rel_3', 'planned'],
+    ]);
+    const celebrated = detectTransitionCelebrationKeys(
+      prevMap,
+      [
+        {
+          id: 'milestone:rel_1',
+          state: 'shipped',
+          celebrationKey: 'milestone:rel_1:shipped:v0.1.0-dev',
+        },
+        {
+          id: 'card:rel_1:t_1',
+          state: 'shipped',
+          celebrationKey: 'rel_1:t_1:shipped:v0.1.0-dev',
+        },
+        {
+          id: 'milestone:rel_2',
+          state: 'shipped',
+          celebrationKey: 'milestone:rel_2:shipped:v0.2.0-dev',
+        },
+        {
+          id: 'card:rel_2:t_2',
+          state: 'shipped',
+          celebrationKey: 'rel_2:t_2:shipped:v0.2.0-dev',
+        },
+        {
+          id: 'card:rel_2:t_3',
+          state: 'shipped',
+          celebrationKey: 'rel_2:t_3:shipped:v0.2.0-dev',
+        },
+        {
+          id: 'milestone:rel_3',
+          state: 'proposed',
+          celebrationKey: 'milestone:rel_3:shipped:v0.3.0-dev',
+        },
+      ],
+      shouldCelebrateReleaseShipped,
+    );
+    expect(celebrated).toEqual([
+      'milestone:rel_2:shipped:v0.2.0-dev',
+      'rel_2:t_2:shipped:v0.2.0-dev',
+      'rel_2:t_3:shipped:v0.2.0-dev',
+    ]);
+
+    const fringeOffMarkup = renderToStaticMarkup(
+      createElement(ReleaseTrain, {
+        initialReleases: [makeRelease({ id: 'rel_shipped', status: 'shipped' })],
+        cards: [makeCard({ id: 't_101', target_release: '0.1.0-dev' })],
+        rgbFringe: false,
+      }),
+    );
+    expect(fringeOffMarkup).toContain('data-dither-fringe="off"');
+    expect(fringeOffMarkup).not.toContain('data-dither-fringe="on"');
   });
 });

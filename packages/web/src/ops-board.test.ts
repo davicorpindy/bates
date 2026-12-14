@@ -10,7 +10,8 @@ import {
 import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { formatDecisionAlertToast } from './components/GovernanceBanner.js';
-import { OpsBoard } from './components/OpsBoard.js';
+import { OpsBoard, shouldCelebrateCardDone } from './components/OpsBoard.js';
+import { detectTransitionCelebrationKeys } from './components/dither-engine.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import {
@@ -328,7 +329,7 @@ describe('Ops Board pure state & projection helpers', () => {
     });
   });
 
-  it('wires DitherTransition onto OpsBoard cards with card_done trigger only on done cards', () => {
+  it('wires DitherTransition onto OpsBoard cards with card_done trigger only on done cards and celebrates only transitions into done', () => {
     const state = createDemoBoardData(1_700_000_000_000);
     const doneCardsCount = state.cards.filter((c) => c.column === 'done').length;
     const totalVisibleCount = state.cards.filter(
@@ -341,6 +342,7 @@ describe('Ops Board pure state & projection helpers', () => {
         agents: state.agents,
         nowMs: 1_700_000_000_000,
         movingCardId: null,
+        rgbFringe: true,
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
@@ -352,6 +354,49 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(doneCardsCount).toBeGreaterThan(0);
     expect(cardDoneMatches).toHaveLength(doneCardsCount);
     expect(noneMatches).toHaveLength(totalVisibleCount - doneCardsCount);
+
+    // Initial mount of already-done cards must NOT animate
+    expect(markup).not.toContain('data-dither-phase="pending"');
+    expect(markup).not.toContain('<canvas');
+    expect(markup).toContain('data-dither-fringe="on"');
+
+    const fringeOffMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: state.cards,
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        rgbFringe: false,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(fringeOffMarkup).toContain('data-dither-fringe="off"');
+    expect(fringeOffMarkup).not.toContain('data-dither-fringe="on"');
+
+    // Transition tracking triggers celebration only for non-done -> done transitions
+    expect(shouldCelebrateCardDone(undefined, 'done')).toBe(false);
+    expect(shouldCelebrateCardDone('done', 'done')).toBe(false);
+    expect(shouldCelebrateCardDone('review', 'ready')).toBe(false);
+    expect(shouldCelebrateCardDone('review', 'done')).toBe(true);
+    expect(shouldCelebrateCardDone('in_progress', 'done')).toBe(true);
+
+    const prevMap = new Map<string, string>([
+      ['t_already_done', 'done'],
+      ['t_moving_done', 'review'],
+      ['t_stays_ready', 'ready'],
+    ]);
+    const celebrated = detectTransitionCelebrationKeys(
+      prevMap,
+      [
+        { id: 't_already_done', state: 'done', celebrationKey: 't_already_done:done:4' },
+        { id: 't_moving_done', state: 'done', celebrationKey: 't_moving_done:done:3' },
+        { id: 't_stays_ready', state: 'ready', celebrationKey: 't_stays_ready:done:1' },
+      ],
+      shouldCelebrateCardDone,
+    );
+    expect(celebrated).toEqual(['t_moving_done:done:3']);
   });
 
   it('renders App primary navigation with Ops Board, Studio, Decisions, and Releases tabs, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
@@ -361,6 +406,14 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(appMarkup).toContain('Decisions');
     expect(appMarkup).toContain('Releases');
     expect(appMarkup).toContain('Setup');
+    expect(appMarkup).toContain('Projects');
+    expect(appMarkup).not.toContain('+ Project');
+    expect(appMarkup).toContain('RGB Fringe');
+    expect(appMarkup).toContain('aria-pressed="true"');
+    expect(appMarkup).toContain('data-dither-fringe="on"');
+    expect(appMarkup).toContain(
+      'Toggle CRT RGB chromatic aberration fringe on Bayer dither celebration waves (Card Done, Decision Approved, Release Shipped)',
+    );
     expect(appMarkup).not.toContain('Pixel Studio · Coming Soon');
 
     const demo = createDemoBoardData(1_700_000_000_000);
@@ -704,6 +757,7 @@ describe('Ops Board pure state & projection helpers', () => {
       before_json: null,
       after_json: JSON.stringify({
         id: 'dec_100',
+        version: 1,
         title: 'Enforce strict token permissions',
         scope: 'global',
         scope_target: null,
@@ -718,6 +772,7 @@ describe('Ops Board pure state & projection helpers', () => {
     const afterProposed = applySseEventPreservingGovernance(base, proposedEvent);
     expect(afterProposed.snapshot.pending_decisions).toHaveLength(1);
     expect(afterProposed.snapshot.pending_decisions?.[0]?.id).toBe('dec_100');
+    expect(afterProposed.snapshot.pending_decisions?.[0]?.version).toBe(1);
     expect(extractDecisionTitleFromEvent(proposedEvent)).toBe(
       'Enforce strict token permissions',
     );

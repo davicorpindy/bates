@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
   compilePolicyFiles,
+  syncHarnessInstructionFiles,
 } from '@bureauhaus/policy';
 import {
   ReleaseExecutionActionsSchema,
@@ -246,6 +247,10 @@ const RegisterProjectBodySchema = z.object({
 
 const SwitchProjectBodySchema = z.object({
   project_id: z.string().min(1),
+});
+
+const RenameProjectBodySchema = z.object({
+  name: z.string().trim().min(1).max(120),
 });
 
 function computeCompiledPreview(
@@ -938,9 +943,41 @@ export function createBureauhausServer(
       return;
     }
 
-    const deleteProjectMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
-    if (method === 'DELETE' && deleteProjectMatch && deleteProjectMatch[1]) {
-      const projectId = decodePathParam(deleteProjectMatch[1]);
+    const projectDetailsMatch = /^\/api\/projects\/([^/]+)\/details$/.exec(pathname);
+    if (method === 'GET' && projectDetailsMatch && projectDetailsMatch[1]) {
+      const projectId = decodePathParam(projectDetailsMatch[1]);
+      const details = await projectManager.getProjectDetails(projectId);
+      sendJson(res, 200, details);
+      return;
+    }
+
+    const syncInstructionsMatch =
+      /^\/api\/projects\/([^/]+)\/sync-instructions$/.exec(pathname);
+    if (method === 'POST' && syncInstructionsMatch && syncInstructionsMatch[1]) {
+      const projectId = decodePathParam(syncInstructionsMatch[1]);
+      const result = await projectManager.syncProjectInstructions(projectId);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const projectByIdMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+    if (method === 'PATCH' && projectByIdMatch && projectByIdMatch[1]) {
+      const projectId = decodePathParam(projectByIdMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = RenameProjectBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid rename project payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const result = await projectManager.renameProject(projectId, parsed.data.name);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'DELETE' && projectByIdMatch && projectByIdMatch[1]) {
+      const projectId = decodePathParam(projectByIdMatch[1]);
       const registry = await projectManager.removeProject(projectId);
       sendJson(res, 200, { registry });
       return;
@@ -1293,7 +1330,28 @@ export function createBureauhausServer(
               actor,
             );
       ctx.sseHub.broadcast(result.event);
-      sendJson(res, 200, result);
+      let syncedInstructionFiles: string[] | undefined;
+      if (ctx.repoPath.length > 0) {
+        try {
+          const repoStat = await fs.stat(ctx.repoPath);
+          if (repoStat.isDirectory()) {
+            const activeDecisions = await ctx.store.listDecisions({ status: 'active' });
+            const syncResult = syncHarnessInstructionFiles(
+              ctx.repoPath,
+              activeDecisions,
+            );
+            syncedInstructionFiles = syncResult.updatedFiles;
+          }
+        } catch {
+          // Best-effort instruction sync must not fail decision approval/retirement
+        }
+      }
+      sendJson(res, 200, {
+        ...result,
+        ...(syncedInstructionFiles
+          ? { synced_instruction_files: syncedInstructionFiles }
+          : {}),
+      });
       return;
     }
 
