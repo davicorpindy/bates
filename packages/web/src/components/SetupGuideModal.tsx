@@ -1,0 +1,507 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpCircle,
+  Check,
+  Copy,
+  FolderGit2,
+  MessageSquare,
+  Server,
+  Terminal,
+  X,
+} from 'lucide-react';
+
+export const SETUP_CLIENTS = ['antigravity', 'claude', 'codex', 'gemini'] as const;
+
+export type SetupGuideClient = (typeof SETUP_CLIENTS)[number];
+
+export interface SetupClientMeta {
+  id: SetupGuideClient;
+  label: string;
+  configPath: string;
+  formatLabel: string;
+}
+
+export const SETUP_CLIENT_META: Record<SetupGuideClient, SetupClientMeta> = {
+  antigravity: {
+    id: 'antigravity',
+    label: 'Antigravity',
+    configPath: '~/.gemini/config/mcp_config.json',
+    formatLabel: 'JSON',
+  },
+  claude: {
+    id: 'claude',
+    label: 'Claude Code',
+    configPath: '~/.claude.json',
+    formatLabel: 'JSON',
+  },
+  codex: {
+    id: 'codex',
+    label: 'Codex',
+    configPath: '~/.codex/config.toml',
+    formatLabel: 'TOML',
+  },
+  gemini: {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    configPath: '~/.gemini/settings.json',
+    formatLabel: 'JSON',
+  },
+};
+
+export const STABLE_ROLE_NAMES = [
+  'core-engineer',
+  'ui-engineer',
+  'qa-verifier',
+  'iso-artist',
+  'release-engineer',
+] as const;
+
+const DEFAULT_SERVER_URL = 'http://127.0.0.1:8767/';
+const DEFAULT_PROJECT_PLACEHOLDER = '/path/to/repo';
+
+export interface SetupCommandOptions {
+  serverUrl?: string | undefined;
+  activeProjectPath?: string | null | undefined;
+  cliEntryHint?: string | undefined;
+}
+
+export interface SetupCommandsResult {
+  client: SetupGuideClient;
+  clientLabel: string;
+  configPath: string;
+  formatLabel: string;
+  serverUrl: string;
+  cliBin: string;
+  mcpConfigCommand: string;
+  serviceInstallCommand: string;
+  serviceStatusCommand: string;
+  serviceCombinedCommand: string;
+  addProjectCommand: string;
+  updateCommand: string;
+}
+
+export interface SetupGuideModalProps {
+  onClose: () => void;
+  serverUrl?: string | undefined;
+  activeProjectPath?: string | null | undefined;
+  cliEntryHint?: string | undefined;
+  initialClient?: SetupGuideClient | undefined;
+}
+
+function normalizeCliHint(hint: string | undefined): string {
+  const trimmed = hint?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : 'bureauhaus';
+}
+
+function normalizeServerUrl(url: string | undefined): string {
+  const trimmed = url?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : DEFAULT_SERVER_URL;
+}
+
+/**
+ * Builds deterministic CLI setup commands for the selected MCP client harness.
+ */
+export function buildSetupCommands(
+  client: SetupGuideClient,
+  options: SetupCommandOptions = {},
+): SetupCommandsResult {
+  const meta = SETUP_CLIENT_META[client];
+  const cliBin = normalizeCliHint(options.cliEntryHint);
+  const serverUrl = normalizeServerUrl(options.serverUrl);
+  const serviceInstallCommand = `${cliBin} service install`;
+  const serviceStatusCommand = `${cliBin} service status`;
+
+  return {
+    client: meta.id,
+    clientLabel: meta.label,
+    configPath: meta.configPath,
+    formatLabel: meta.formatLabel,
+    serverUrl,
+    cliBin,
+    mcpConfigCommand: `${cliBin} config ${meta.id} --write`,
+    serviceInstallCommand,
+    serviceStatusCommand,
+    serviceCombinedCommand: `${serviceInstallCommand}\n${serviceStatusCommand}`,
+    addProjectCommand: `${cliBin} projects add ${DEFAULT_PROJECT_PLACEHOLDER} --use`,
+    updateCommand: `${cliBin} update`,
+  };
+}
+
+interface CommandBlockProps {
+  id: string;
+  title: string;
+  subtitle: string;
+  command: string;
+  copiedId: string | null;
+  onCopy: (id: string, text: string) => void;
+  badge?: string | undefined;
+}
+
+function CommandBlock({
+  id,
+  title,
+  subtitle,
+  command,
+  copiedId,
+  onCopy,
+  badge,
+}: CommandBlockProps) {
+  const isCopied = copiedId === id;
+
+  return (
+    <section className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+      <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3
+              className="text-xs font-semibold text-[var(--bh-text-primary)]"
+              style={{ fontFamily: 'var(--bh-font-display)' }}
+            >
+              {title}
+            </h3>
+            {badge ? (
+              <span
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                {badge}
+              </span>
+            ) : null}
+          </div>
+          <p className="text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+            {subtitle}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onCopy(id, command)}
+          aria-label={`Copy ${title}`}
+          className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          {isCopied ? (
+            <>
+              <Check className="h-3 w-3 text-[#2bb3a3]" />
+              Copied
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              Copy
+            </>
+          )}
+        </button>
+      </div>
+
+      <pre
+        className="overflow-x-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--bh-text-primary)]"
+        style={{ fontFamily: 'var(--bh-font-mono)' }}
+      >
+        <code>{command}</code>
+      </pre>
+    </section>
+  );
+}
+
+/**
+ * Accessible zero-touch setup & workflow reference modal for the Ops Board navbar.
+ */
+export function SetupGuideModal({
+  onClose,
+  serverUrl,
+  activeProjectPath,
+  cliEntryHint,
+  initialClient = 'antigravity',
+}: SetupGuideModalProps) {
+  const [selectedClient, setSelectedClient] = useState<SetupGuideClient>(initialClient);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = useCallback((id: string, text: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      return;
+    }
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopiedId(id);
+        if (typeof window !== 'undefined') {
+          if (copyTimerRef.current !== null) {
+            window.clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = window.setTimeout(() => {
+            setCopiedId(null);
+            copyTimerRef.current = null;
+          }, 1800);
+        }
+      },
+      () => undefined,
+    );
+  }, []);
+
+  const commands = useMemo(
+    () =>
+      buildSetupCommands(selectedClient, {
+        serverUrl,
+        activeProjectPath,
+        cliEntryHint,
+      }),
+    [selectedClient, serverUrl, activeProjectPath, cliEntryHint],
+  );
+
+  const normalizedActivePath = activeProjectPath?.trim() ?? '';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Bureauhaus Zero-Touch Setup Guide"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl">
+        <header className="flex items-start justify-between gap-4 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-4">
+          <div className="min-w-0 space-y-1.5">
+            <div
+              className="flex flex-wrap items-center gap-2 text-[11px]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <span className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] px-2 py-0.5 font-medium text-[#2bb3a3]">
+                <Terminal className="h-3 w-3" />
+                ZERO-TOUCH SETUP
+              </span>
+              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                {commands.serverUrl}
+              </span>
+              {normalizedActivePath.length > 0 ? (
+                <span
+                  className="max-w-xs truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-muted)]"
+                  title={normalizedActivePath}
+                >
+                  {normalizedActivePath}
+                </span>
+              ) : null}
+            </div>
+
+            <h2
+              className="text-base font-semibold text-[var(--bh-text-primary)]"
+              style={{ fontFamily: 'var(--bh-font-display)' }}
+            >
+              Harness MCP, Background Service & Feedback Loop
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close setup guide modal"
+            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          <div className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.08)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+            <span className="font-semibold text-[var(--bh-text-primary)]">
+              Never start MCP manually:
+            </span>{' '}
+            agent harnesses spawn <code className="text-[var(--bh-text-primary)]">stdio</code>{' '}
+            MCP on demand and automatically keep the detached{' '}
+            <code className="text-[var(--bh-text-primary)]">{commands.serverUrl}</code> Ops
+            Board alive unless <code className="text-[var(--bh-text-primary)]">--no-ui</code> or{' '}
+            <code className="text-[var(--bh-text-primary)]">BUREAUHAUS_NO_AUTO_UI=1</code> is
+            set.
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className="text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                Select Agent Harness
+              </span>
+              <span
+                className="text-[10px] text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                Merges non-destructively into {commands.configPath}
+              </span>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="MCP Client Harnesses"
+              className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+            >
+              {SETUP_CLIENTS.map((clientId) => {
+                const meta = SETUP_CLIENT_META[clientId];
+                const active = selectedClient === clientId;
+                return (
+                  <button
+                    key={clientId}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSelectedClient(clientId)}
+                    className={`rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                      active
+                        ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] font-medium text-[var(--bh-text-primary)]'
+                        : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                    }`}
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <div>{meta.label}</div>
+                    <div className="truncate text-[10px] text-[var(--bh-text-muted)]">
+                      {meta.formatLabel}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <CommandBlock
+              id="mcp-config"
+              title={`1. Harness MCP Auto-Config (${commands.clientLabel})`}
+              subtitle={`Writes the Bureauhaus stdio MCP entry into ${commands.configPath} without overwriting existing servers.`}
+              command={commands.mcpConfigCommand}
+              badge={commands.configPath}
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+
+            <CommandBlock
+              id="service-install"
+              title="2. Persistent OS Login Service"
+              subtitle="Optional: keep the Ops Board running across reboots via launchd (macOS) or systemd --user (Linux)."
+              command={commands.serviceCombinedCommand}
+              badge="launchd / systemd"
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+
+            <CommandBlock
+              id="projects-add"
+              title="3. Register Another Project"
+              subtitle="Add another repository to the global registry and switch the active board in the CLI or navbar switcher."
+              command={commands.addProjectCommand}
+              badge="multi-repo"
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+
+            <CommandBlock
+              id="self-update"
+              title="4. Update Bureauhaus"
+              subtitle="Check and install the latest CLI and Ops Board UI release."
+              command={commands.updateCommand}
+              badge="CLI + UI"
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+          </div>
+
+          <section className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3.5">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-3.5 w-3.5 text-[#2bb3a3]" />
+              <h3
+                className="text-xs font-semibold text-[var(--bh-text-primary)]"
+                style={{ fontFamily: 'var(--bh-font-display)' }}
+              >
+                Two-Way Feedback Loop & Role Hygiene
+              </h3>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+              Card edits and Markdown comments stay in sync with agents. Clicking{' '}
+              <span className="font-medium text-[var(--bh-text-primary)]">
+                Send Back with Feedback
+              </span>{' '}
+              moves a card back to <code className="text-[var(--bh-text-primary)]">Ready</code>,
+              delivers unread notes on the worker&apos;s next MCP{' '}
+              <code className="text-[var(--bh-text-primary)]">heartbeat</code> /{' '}
+              <code className="text-[var(--bh-text-primary)]">post_progress</code> inbox, and
+              blocks completion until acknowledged.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span
+                className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <Server className="h-3 w-3" />
+                Stable role IDs:
+              </span>
+              {STABLE_ROLE_NAMES.map((role) => (
+                <span
+                  key={role}
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  {role}
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-[10px] text-[var(--bh-text-muted)]">
+              <span className="inline-flex items-center gap-1">
+                <FolderGit2 className="h-3 w-3" />
+                Pair stable roles with fresh cheap flash workers per task.
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <ArrowUpCircle className="h-3 w-3" />
+                Run Release Train Preview Dry-Run before tagging.
+              </span>
+            </div>
+          </section>
+        </div>
+
+        <footer className="flex items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-3">
+          <span
+            className="text-[10px] text-[var(--bh-text-muted)]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            Docs: docs/06-zero-touch-setup.md · Press Esc to close
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.26)]"
+          >
+            Done
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
