@@ -3,13 +3,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
 import { App } from './App.js';
+import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import {
+  OPS_BOARD_COLUMNS,
   applySseEventToSnapshot,
   buildOccMovePayload,
+  cardToView,
   computeLeaseCountdown,
   computeNextRankForColumn,
   createDemoBoardData,
@@ -324,7 +327,7 @@ describe('Ops Board pure state & projection helpers', () => {
     const state = createDemoBoardData(1_700_000_000_000);
     const doneCardsCount = state.cards.filter((c) => c.column === 'done').length;
     const totalVisibleCount = state.cards.filter(
-      (c) => c.column !== 'backlog' && c.column !== 'archived',
+      (c) => c.column !== 'archived',
     ).length;
 
     const markup = renderToStaticMarkup(
@@ -411,5 +414,158 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(hasServerVersionMismatch('0.6.0', null)).toBe(false);
     expect(hasServerVersionMismatch('0.6.0', '0.6.0')).toBe(false);
     expect(hasServerVersionMismatch('0.6.0', '0.6.1')).toBe(true);
+  });
+
+  it('includes backlog as first OpsBoard column, renders backlog cards, and supports moving into and out of backlog', () => {
+    expect(OPS_BOARD_COLUMNS).toEqual([
+      'backlog',
+      'ready',
+      'in_progress',
+      'review',
+      'blocked',
+      'done',
+    ]);
+
+    const state = createDemoBoardData(1_700_000_000_000);
+    const backlogCard = cardToView(
+      {
+        id: 't_099',
+        title: 'Triaged backlog item awaiting sprint slot',
+        description: 'Queued in backlog before moving to ready.',
+        column: 'backlog',
+        priority: 'P2',
+        rank: '000010',
+        department: 'core',
+        repo: 'bureauhaus',
+        branch: null,
+        worktree_path: null,
+        pr_url: null,
+        target_release: 'v0.3.0',
+        semver_bump: 'patch',
+        version: 1,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['backlog'],
+        metadata_json: '{}',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+      { blocked_by: [], active_lease_agent_id: null },
+    );
+
+    const cardsWithBacklog = [backlogCard, ...state.cards];
+    const grouped = groupCardsByColumn(cardsWithBacklog);
+    expect(grouped.backlog.map((c) => c.id)).toEqual(['t_099']);
+
+    const boardMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: cardsWithBacklog,
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(boardMarkup).toContain('grid-cols-6');
+    expect(boardMarkup).toContain('aria-label="Backlog column"');
+    expect(boardMarkup).toContain('Triaged backlog item awaiting sprint slot');
+    expect(boardMarkup).toContain('QUEUED');
+
+    // Moving a card out of backlog -> ready
+    const moveOutPayload = buildOccMovePayload({
+      expectedVersion: 1,
+      targetColumn: 'ready',
+      targetRank: computeNextRankForColumn(grouped.ready, grouped.ready.length, 't_099'),
+      actor: { actor_type: 'user', actor_id: 'local-operator' },
+      idempotencyKey: 'move_t099_out',
+    });
+    expect(moveOutPayload.column).toBe('ready');
+
+    const withBacklogSnapshot = {
+      ...state,
+      cards: cardsWithBacklog,
+      snapshot: {
+        ...state.snapshot,
+        counts: { ...state.snapshot.counts, backlog: state.snapshot.counts.backlog + 1 },
+      },
+    };
+    const movedOutEvent: EventRecord = {
+      seq: state.snapshot.latest_event_seq + 1,
+      id: 'evt_backlog_out',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: 't_099',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: 'move_t099_out',
+      before_json: JSON.stringify({ column: 'backlog', version: 1 }),
+      after_json: JSON.stringify({ ...backlogCard, column: 'ready', version: 2 }),
+      payload_json: '{}',
+      created_at: '2026-01-01T00:01:00.000Z',
+    };
+    const afterMoveOut = applySseEventToSnapshot(withBacklogSnapshot, movedOutEvent);
+    expect(afterMoveOut.cards.find((c) => c.id === 't_099')?.column).toBe('ready');
+    expect(afterMoveOut.snapshot.counts.backlog).toBe(0);
+    expect(afterMoveOut.snapshot.counts.ready).toBe(state.snapshot.counts.ready + 1);
+
+    // Moving a card back into backlog
+    const moveInPayload = buildOccMovePayload({
+      expectedVersion: 2,
+      targetColumn: 'backlog',
+      targetRank: computeNextRankForColumn([], 0, 't_099'),
+      actor: { actor_type: 'user', actor_id: 'local-operator' },
+      idempotencyKey: 'move_t099_in',
+    });
+    expect(moveInPayload.column).toBe('backlog');
+
+    const movedInEvent: EventRecord = {
+      seq: state.snapshot.latest_event_seq + 2,
+      id: 'evt_backlog_in',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: 't_099',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: 'move_t099_in',
+      before_json: JSON.stringify({ column: 'ready', version: 2 }),
+      after_json: JSON.stringify({ ...backlogCard, column: 'backlog', version: 3 }),
+      payload_json: '{}',
+      created_at: '2026-01-01T00:02:00.000Z',
+    };
+    const afterMoveIn = applySseEventToSnapshot(afterMoveOut, movedInEvent);
+    expect(afterMoveIn.cards.find((c) => c.id === 't_099')?.column).toBe('backlog');
+    expect(afterMoveIn.snapshot.counts.backlog).toBe(1);
+
+    // CardModal and NewCardModal expose Backlog option/button cleanly
+    const modalMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: backlogCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: true,
+        nowMs: 1_700_000_000_000,
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(modalMarkup).toContain('>Backlog</button>');
+
+    const newCardMarkup = renderToStaticMarkup(
+      createElement(NewCardModal, {
+        departments: [{ id: 'core', name: 'Core' }],
+        submitting: false,
+        errorMessage: null,
+        onClose: () => undefined,
+        onSubmit: async () => undefined,
+      }),
+    );
+    expect(newCardMarkup).toContain('<option value="backlog">Backlog</option>');
   });
 });
