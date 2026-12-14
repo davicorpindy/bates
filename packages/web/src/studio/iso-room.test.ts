@@ -34,6 +34,7 @@ import {
   getRelativeLuminance,
   getTimeOfDayLighting,
   hexToRgb,
+  hexWithAlpha,
 } from './palette.js';
 import { STUDIO_FLOOR_STYLES } from './room-art.js';
 
@@ -597,5 +598,120 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
     });
     light2x.assertAllInBounds();
     expect(light2x.fillRectCalls).toHaveLength(0);
+  });
+
+  it('projects a single shared sun/moon across the continuous NW+NE panorama in at most one window', () => {
+    const layout = createDefaultIsoStudioLayout();
+    const metrics = getDefaultIsoRoomMetrics(layout);
+    const avgPolyX = (poly: RecordedPolygonFill) =>
+      poly.vertices.reduce((sum, v) => sum + v.x, 0) / poly.vertices.length;
+
+    const getWindowScreenRange = (winId: string) => {
+      const win = layout.windows.find((w) => w.id === winId);
+      if (!win) throw new Error(`Missing window ${winId}`);
+      const p0 =
+        win.wall === 'NW'
+          ? gridToIso(win.startTile, layout.interiorMinGy, 0, metrics.originX, metrics.originY)
+          : gridToIso(layout.interiorMinGx, win.startTile + win.lengthTiles, 0, metrics.originX, metrics.originY);
+      const p1 =
+        win.wall === 'NW'
+          ? gridToIso(win.startTile + win.lengthTiles, layout.interiorMinGy, 0, metrics.originX, metrics.originY)
+          : gridToIso(layout.interiorMinGx, win.startTile, 0, metrics.originX, metrics.originY);
+      return { minX: Math.min(p0.sx, p1.sx), maxX: Math.max(p0.sx, p1.sx) };
+    };
+
+    // Across all 4 presets and multiple ticks, at most 1 window ever draws the celestial body + halo
+    for (const preset of TIME_OF_DAY_PRESETS) {
+      const timeState = getTimeOfDayLighting(preset);
+      const haloFill = hexWithAlpha(timeState.celestialHaloColor, 0.36);
+      for (const tick of [0, 16, 48]) {
+        const mock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+        renderIsoDioramaShell(mock.ctx, layout, timeState, tick);
+        mock.assertAllInBounds();
+        const bodyPolys = mock.polygonFills.filter((p) => p.fillStyle === timeState.celestialColor);
+        const haloPolys = mock.polygonFills.filter((p) => p.fillStyle === haloFill);
+        expect(bodyPolys.length).toBeLessThanOrEqual(1);
+        expect(haloPolys.length).toBe(bodyPolys.length);
+      }
+    }
+
+    // Sweeping across hours places the shared sun/moon in each window left-to-right across NE -> NW
+    const expectedWindowSweeps: ReadonlyArray<{ hour: number; winId: string }> = [
+      { hour: 6.0, winId: 'win-sound-ne' },
+      { hour: 22.0, winId: 'win-core-ne' },
+      { hour: 13.0, winId: 'win-core-nw' },
+      { hour: 16.0, winId: 'win-qa-nw' },
+      { hour: 19.0, winId: 'win-art-nw' },
+    ];
+
+    let prevCenterX = Number.NEGATIVE_INFINITY;
+    for (const sweep of expectedWindowSweeps) {
+      const timeState = getTimeOfDayLighting(sweep.hour);
+      const mock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      renderIsoDioramaShell(mock.ctx, layout, timeState, 0);
+      mock.assertAllInBounds();
+
+      const bodyPolys = mock.polygonFills.filter((p) => p.fillStyle === timeState.celestialColor);
+      expect(bodyPolys).toHaveLength(1);
+      const bodyPoly = bodyPolys[0]!;
+      const centerX = avgPolyX(bodyPoly);
+      const winRange = getWindowScreenRange(sweep.winId);
+      expect(centerX).toBeGreaterThanOrEqual(winRange.minX);
+      expect(centerX).toBeLessThanOrEqual(winRange.maxX);
+      for (const v of bodyPoly.vertices) {
+        expect(v.x).toBeGreaterThanOrEqual(winRange.minX - 1);
+        expect(v.x).toBeLessThanOrEqual(winRange.maxX + 1);
+      }
+      expect(centerX).toBeGreaterThan(prevCenterX);
+      prevCenterX = centerX;
+    }
+  });
+
+  it('drifts skyline clouds in a unified left-to-right screen-space direction across both NE and NW walls', () => {
+    const layout = createDefaultIsoStudioLayout();
+    const metrics = getDefaultIsoRoomMetrics(layout);
+    const timeState = getTimeOfDayLighting('daylight');
+    const avgPolyX = (poly: RecordedPolygonFill) =>
+      poly.vertices.reduce((sum, v) => sum + v.x, 0) / poly.vertices.length;
+
+    const tickA = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    renderIsoDioramaShell(tickA.ctx, layout, timeState, 5);
+    tickA.assertAllInBounds();
+
+    const tickB = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    renderIsoDioramaShell(tickB.ctx, layout, timeState, 15);
+    tickB.assertAllInBounds();
+
+    const cloudsA = tickA.polygonFills.filter((p) => p.fillStyle === timeState.cloudColor);
+    const cloudsB = tickB.polygonFills.filter((p) => p.fillStyle === timeState.cloudColor);
+    const highlightsA = tickA.polygonFills.filter(
+      (p) => p.fillStyle === timeState.cloudHighlightColor,
+    );
+    const highlightsB = tickB.polygonFills.filter(
+      (p) => p.fillStyle === timeState.cloudHighlightColor,
+    );
+
+    // 2 clouds per exterior window across 5 windows (2 NE + 3 NW)
+    expect(cloudsA).toHaveLength(layout.windows.length * 2);
+    expect(cloudsB).toHaveLength(layout.windows.length * 2);
+    expect(highlightsA).toHaveLength(layout.windows.length * 2);
+    expect(highlightsB).toHaveLength(layout.windows.length * 2);
+
+    const neIndices = layout.windows.flatMap((win, idx) =>
+      win.wall === 'NE' ? [idx * 2, idx * 2 + 1] : [],
+    );
+    const nwIndices = layout.windows.flatMap((win, idx) =>
+      win.wall === 'NW' ? [idx * 2, idx * 2 + 1] : [],
+    );
+    expect(neIndices.length).toBeGreaterThan(0);
+    expect(nwIndices.length).toBeGreaterThan(0);
+
+    // Every cloud on both NE and NW walls drifts rightward in screen space (+sx)
+    for (const idx of [...neIndices, ...nwIndices]) {
+      const dxBase = avgPolyX(cloudsB[idx]!) - avgPolyX(cloudsA[idx]!);
+      const dxHighlight = avgPolyX(highlightsB[idx]!) - avgPolyX(highlightsA[idx]!);
+      expect(dxBase).toBeGreaterThan(0);
+      expect(dxHighlight).toBeGreaterThan(0);
+    }
   });
 });
