@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
 import {
+  FolderGit2,
+  FolderPlus,
   KeyRound,
   Layers,
   Moon,
@@ -22,16 +24,21 @@ import {
   DEFAULT_OPERATOR_ACTOR,
   type OpsBoardColumn,
   type OpsBoardState,
+  type ProjectSummary,
   applySseEventToSnapshot,
   buildOccMovePayload,
   createCardOnServer,
   createDemoBoardData,
+  extractMetaBearerToken,
   fetchCardReceipts,
   fetchOpsBoardState,
+  fetchProjects,
   filterCards,
   getDepartmentHue,
   patchCardWithOcc,
+  registerProjectOnServer,
   subscribeToBoardEvents,
+  switchProjectOnServer,
 } from './api/client.js';
 import { ActivityLog } from './components/ActivityLog.js';
 import { CardModal, NewCardModal } from './components/CardModal.js';
@@ -78,8 +85,23 @@ export function App() {
   const [rgbFringe, setRgbFringe] = useState<boolean>(
     () => readStorage(STORAGE_RGB_FRINGE, 'false') === 'true',
   );
-  const [authToken, setAuthToken] = useState<string>(() => readStorage(STORAGE_TOKEN, ''));
+  const [authToken, setAuthToken] = useState<string>(() => {
+    const metaToken = extractMetaBearerToken();
+    if (metaToken.length > 0) {
+      writeStorage(STORAGE_TOKEN, metaToken);
+      return metaToken;
+    }
+    return readStorage(STORAGE_TOKEN, '');
+  });
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => readStorage(STORAGE_BASE_URL, ''));
+
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [loadedProjectKey, setLoadedProjectKey] = useState<string>('default');
+  const [switchingProject, setSwitchingProject] = useState<boolean>(false);
+  const [showAddProjectModal, setShowAddProjectModal] = useState<boolean>(false);
+  const [addingProject, setAddingProject] = useState<boolean>(false);
+  const [addProjectError, setAddProjectError] = useState<string | null>(null);
 
   const [boardState, setBoardState] = useState<OpsBoardState>(() => createDemoBoardData());
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('preview');
@@ -104,6 +126,14 @@ export function App() {
   } | null>(null);
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const metaToken = extractMetaBearerToken(document);
+    if (metaToken.length > 0) {
+      setAuthToken((prev) => (prev === metaToken ? prev : metaToken));
+      writeStorage(STORAGE_TOKEN, metaToken);
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -163,25 +193,59 @@ export function App() {
     return () => window.clearTimeout(timeout);
   }, [toastMessage]);
 
-  const loadBoard = useCallback(async () => {
-    setLoading(true);
+  const loadBoard = useCallback(
+    async (
+      targetProjectId?: string | null,
+      options?: { resetEvents?: boolean },
+    ) => {
+      const effectiveProjectId =
+        targetProjectId !== undefined ? targetProjectId : activeProjectId;
+      const targetKey = effectiveProjectId ?? 'default';
+      setLoading(true);
+      try {
+        const live = await fetchOpsBoardState({
+          baseUrl: apiBaseUrl,
+          token: authToken,
+          projectId: effectiveProjectId,
+        });
+        setBoardState((prev) => ({
+          ...live,
+          events:
+            !options?.resetEvents &&
+            prev.events.length > 0 &&
+            connectionMode === 'live' &&
+            loadedProjectKey === targetKey
+              ? prev.events
+              : live.events,
+        }));
+        setLoadedProjectKey(targetKey);
+        setConnectionMode('live');
+      } catch {
+        setConnectionMode('preview');
+        setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeProjectId, apiBaseUrl, authToken, connectionMode, loadedProjectKey],
+  );
+
+  const loadWorkspace = useCallback(async () => {
+    let resolvedProjectId: string | null | undefined = activeProjectId;
     try {
-      const live = await fetchOpsBoardState({ baseUrl: apiBaseUrl, token: authToken });
-      setBoardState((prev) => ({
-        ...live,
-        events: prev.events.length > 0 && connectionMode === 'live' ? prev.events : live.events,
-      }));
-      setConnectionMode('live');
+      const projRes = await fetchProjects(apiBaseUrl, authToken);
+      setProjects(projRes.projects);
+      resolvedProjectId =
+        projRes.active_project_id ?? projRes.projects[0]?.id ?? null;
+      setActiveProjectId(resolvedProjectId);
     } catch {
-      setConnectionMode('preview');
-      setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
-    } finally {
-      setLoading(false);
+      // Server may be offline or not expose /api/projects
     }
-  }, [apiBaseUrl, authToken, connectionMode]);
+    await loadBoard(resolvedProjectId, { resetEvents: true });
+  }, [activeProjectId, apiBaseUrl, authToken, loadBoard]);
 
   useEffect(() => {
-    void loadBoard();
+    void loadWorkspace();
     // Initial load and whenever API base URL changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBaseUrl]);
@@ -190,9 +254,12 @@ export function App() {
     if (connectionMode === 'preview') {
       return;
     }
+    const sseProjectId =
+      loadedProjectKey === 'default' ? activeProjectId : loadedProjectKey;
     const unsubscribe = subscribeToBoardEvents({
       baseUrl: apiBaseUrl,
       sinceSeq: Math.max(0, boardState.snapshot.latest_event_seq - 25),
+      projectId: sseProjectId,
       onEvent: (event) => {
         setBoardState((prev) => applySseEventToSnapshot(prev, event));
       },
@@ -201,7 +268,7 @@ export function App() {
       },
     });
     return unsubscribe;
-  }, [apiBaseUrl, connectionMode === 'preview']);
+  }, [apiBaseUrl, loadedProjectKey, connectionMode === 'preview']);
 
   const filteredCards = useMemo(
     () =>
@@ -236,7 +303,7 @@ export function App() {
       setReceiptsLoading(true);
       try {
         const list = await fetchCardReceipts(
-          { baseUrl: apiBaseUrl, token: authToken },
+          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
           cardId,
         );
         setBoardState((prev) => ({
@@ -255,7 +322,7 @@ export function App() {
         setReceiptsLoading(false);
       }
     },
-    [apiBaseUrl, authToken, connectionMode],
+    [activeProjectId, apiBaseUrl, authToken, connectionMode],
   );
 
   const handleSelectCard = useCallback(
@@ -329,9 +396,10 @@ export function App() {
       setMovingCardId(card.id);
       try {
         const result = await patchCardWithOcc(
-          { baseUrl: apiBaseUrl, token: authToken },
+          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
           card.id,
           payload,
+          activeProjectId,
         );
         setBoardState((prev) => applySseEventToSnapshot(prev, result.event));
       } catch (err) {
@@ -343,7 +411,7 @@ export function App() {
             'error',
             `Version conflict on ${card.id} (expected v${String(card.version)}). Synced latest board state.`,
           );
-          void loadBoard();
+          void loadBoard(activeProjectId);
         } else {
           showToast(
             'error',
@@ -354,7 +422,7 @@ export function App() {
         setMovingCardId(null);
       }
     },
-    [apiBaseUrl, authToken, boardState.snapshot.latest_event_seq, connectionMode, loadBoard, showToast],
+    [activeProjectId, apiBaseUrl, authToken, boardState.snapshot.latest_event_seq, connectionMode, loadBoard, showToast],
   );
 
   const handleCreateCard = useCallback(
@@ -413,7 +481,7 @@ export function App() {
 
       try {
         const created = await createCardOnServer(
-          { baseUrl: apiBaseUrl, token: authToken },
+          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
           payload,
         );
         setBoardState((prev) => applySseEventToSnapshot(prev, created.event));
@@ -433,7 +501,96 @@ export function App() {
         setCreatingCard(false);
       }
     },
-    [apiBaseUrl, authToken, boardState.cards.length, boardState.snapshot.latest_event_seq, connectionMode, showToast],
+    [activeProjectId, apiBaseUrl, authToken, boardState.cards.length, boardState.snapshot.latest_event_seq, connectionMode, showToast],
+  );
+
+  const handleSwitchProject = useCallback(
+    async (nextProjectId: string) => {
+      if (nextProjectId.trim().length === 0 || nextProjectId === activeProjectId) {
+        return;
+      }
+      setSwitchingProject(true);
+      try {
+        const switched = await switchProjectOnServer(
+          apiBaseUrl,
+          authToken,
+          nextProjectId,
+        );
+        setSelectedCardId(null);
+        setActiveProjectId(switched.active_project_id);
+        const listRes = await fetchProjects(apiBaseUrl, authToken).catch(() => null);
+        if (listRes) {
+          setProjects(listRes.projects);
+        }
+        await loadBoard(switched.active_project_id, { resetEvents: true });
+        showToast('info', `Switched project to ${switched.project.name}`);
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.statusCode === 401) {
+          setAuthNotice('Bearer token required to switch active project on the server.');
+          setShowAuthModal(true);
+        } else {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Failed to switch project',
+          );
+        }
+      } finally {
+        setSwitchingProject(false);
+      }
+    },
+    [activeProjectId, apiBaseUrl, authToken, loadBoard, showToast],
+  );
+
+  const handleAddProject = useCallback(
+    async (payload: { repo_path: string; name?: string | undefined }) => {
+      setAddingProject(true);
+      setAddProjectError(null);
+      try {
+        const added = await registerProjectOnServer(apiBaseUrl, authToken, {
+          repo_path: payload.repo_path,
+          name: payload.name,
+          auto_init: true,
+          activate: true,
+        });
+        setShowAddProjectModal(false);
+        setSelectedCardId(null);
+        setActiveProjectId(added.project.id);
+        const listRes = await fetchProjects(apiBaseUrl, authToken).catch(() => null);
+        if (listRes) {
+          setProjects(listRes.projects);
+        }
+        await loadBoard(added.project.id, { resetEvents: true });
+        showToast('info', `Added & activated project ${added.project.name}`);
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.statusCode === 401) {
+          setShowAddProjectModal(false);
+          setAuthNotice('Enter your Bureauhaus Bearer token to register a project.');
+          setShowAuthModal(true);
+        } else {
+          setAddProjectError(
+            err instanceof Error ? err.message : 'Failed to register project',
+          );
+        }
+      } finally {
+        setAddingProject(false);
+      }
+    },
+    [apiBaseUrl, authToken, loadBoard, showToast],
+  );
+
+  const handleCardUpdatedFromModal = useCallback(
+    (updatedCard: BoardCardView, event?: EventRecord) => {
+      setBoardState((prev) => {
+        const baseState = event ? applySseEventToSnapshot(prev, event) : prev;
+        return {
+          ...baseState,
+          cards: baseState.cards.map((c) =>
+            c.id === updatedCard.id ? updatedCard : c,
+          ),
+        };
+      });
+    },
+    [],
   );
 
   const departmentList = useMemo(() => {
@@ -551,6 +708,46 @@ export function App() {
             className="flex flex-wrap items-center gap-2 text-[11px]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
+            <div className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5">
+              <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
+              <select
+                aria-label="Active Project"
+                value={activeProjectId ?? ''}
+                disabled={switchingProject || projects.length === 0}
+                onChange={(e) => void handleSwitchProject(e.target.value)}
+                className="max-w-[170px] bg-transparent py-0.5 text-[11px] text-[var(--bh-text-primary)] outline-none disabled:opacity-60"
+              >
+                {projects.length === 0 ? (
+                  <option value="">
+                    {connectionMode === 'preview' ? 'demo-board' : 'default'}
+                  </option>
+                ) : (
+                  projects.map((proj) => (
+                    <option
+                      key={proj.id}
+                      value={proj.id}
+                      className="bg-[var(--bh-bg-surface)] text-[var(--bh-text-primary)]"
+                    >
+                      {proj.name}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddProjectError(null);
+                  setShowAddProjectModal(true);
+                }}
+                disabled={connectionMode === 'preview'}
+                title="Register another repository project"
+                className="ml-1 inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
+              >
+                <FolderPlus className="h-3 w-3" />
+                + Project
+              </button>
+            </div>
+
             <div className="inline-flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1">
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -565,7 +762,7 @@ export function App() {
               {connectionMode === 'preview' && (
                 <button
                   type="button"
-                  onClick={() => void loadBoard()}
+                  onClick={() => void loadWorkspace()}
                   title="Attempt live server connection"
                   className="ml-1 inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
                 >
@@ -753,12 +950,14 @@ export function App() {
           </>
         ) : activeView === 'studio' ? (
           <PixelStudio
+            key={activeProjectId ?? 'default'}
             snapshot={boardState.snapshot}
             agents={boardState.agents}
             cards={boardState.cards}
             artifactsByCard={boardState.artifactsByCard}
             events={boardState.events}
             apiBaseUrl={apiBaseUrl}
+            projectId={activeProjectId}
             isPreviewMode={connectionMode === 'preview'}
             nowMs={nowMs}
             onSelectCardId={handleSelectCardId}
@@ -766,12 +965,15 @@ export function App() {
           />
         ) : activeView === 'decisions' ? (
           <DecisionsBoard
+            key={activeProjectId ?? 'default'}
             apiBaseUrl={apiBaseUrl}
             bearerToken={authToken}
+            projectId={activeProjectId}
             rgbFringe={rgbFringe}
           />
         ) : (
           <ReleaseTrain
+            key={activeProjectId ?? 'default'}
             apiBaseUrl={apiBaseUrl}
             bearerToken={authToken}
             rgbFringe={rgbFringe}
@@ -780,7 +982,7 @@ export function App() {
             onReleaseShipped={(release) => {
               showToast('info', `Shipped ${release.version}`);
               if (connectionMode !== 'preview') {
-                void loadBoard();
+                void loadBoard(activeProjectId);
               }
             }}
           />
@@ -800,6 +1002,10 @@ export function App() {
           }
           receiptsLoading={receiptsLoading}
           apiBaseUrl={apiBaseUrl}
+          authToken={authToken}
+          projectId={activeProjectId}
+          departments={boardState.departments}
+          latestEventSeq={boardState.snapshot.latest_event_seq}
           isPreviewMode={connectionMode === 'preview'}
           nowMs={nowMs}
           onClose={() => setSelectedCardId(null)}
@@ -816,6 +1022,16 @@ export function App() {
               : (cardId) => void refreshReceiptsForCard(cardId)
           }
           onSelectCardId={handleSelectCardId}
+          onCardUpdated={handleCardUpdatedFromModal}
+          onRefreshBoard={
+            connectionMode === 'preview'
+              ? undefined
+              : () => loadBoard(activeProjectId)
+          }
+          onAuthRequired={(notice) => {
+            setAuthNotice(notice);
+            setShowAuthModal(true);
+          }}
         />
       )}
 
@@ -826,6 +1042,15 @@ export function App() {
           errorMessage={createCardError}
           onClose={() => setShowNewCardModal(false)}
           onSubmit={handleCreateCard}
+        />
+      )}
+
+      {showAddProjectModal && (
+        <AddProjectModal
+          submitting={addingProject}
+          errorMessage={addProjectError}
+          onClose={() => setShowAddProjectModal(false)}
+          onSubmit={handleAddProject}
         />
       )}
 
@@ -842,7 +1067,7 @@ export function App() {
             writeStorage(STORAGE_BASE_URL, nextBaseUrl);
             setShowAuthModal(false);
             showToast('info', 'Saved connection settings.');
-            void loadBoard();
+            void loadWorkspace();
           }}
         />
       )}
@@ -875,6 +1100,142 @@ function BureauhausLogo() {
       <rect x="5" y="13" width="6" height="6" fill="#e07a63" />
       <rect x="13" y="13" width="6" height="6" fill="#a394e8" />
     </svg>
+  );
+}
+
+function AddProjectModal({
+  submitting,
+  errorMessage,
+  onClose,
+  onSubmit,
+}: {
+  submitting: boolean;
+  errorMessage: string | null;
+  onClose: () => void;
+  onSubmit: (payload: { repo_path: string; name?: string | undefined }) => Promise<void>;
+}) {
+  const [repoPath, setRepoPath] = useState('');
+  const [name, setName] = useState('');
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmedRepo = repoPath.trim();
+    if (trimmedRepo.length === 0) {
+      return;
+    }
+    const trimmedName = name.trim();
+    void onSubmit({
+      repo_path: trimmedRepo,
+      name: trimmedName.length > 0 ? trimmedName : undefined,
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Register Project"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-md overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <FolderPlus className="h-4 w-4 text-[var(--bh-dept-core)]" />
+            <h2
+              className="text-sm font-semibold text-[var(--bh-text-primary)]"
+              style={{ fontFamily: 'var(--bh-font-display)' }}
+            >
+              Add Project Workspace
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close add project modal"
+            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-3 p-4 text-xs">
+          {errorMessage && (
+            <div
+              role="alert"
+              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              {errorMessage}
+            </div>
+          )}
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+              Repository Path *
+            </span>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+              placeholder="/Users/you/Projects/my-repo"
+              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+              Display Name (optional)
+            </span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="My Project"
+              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+            />
+          </label>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={submitting || repoPath.trim().length === 0}
+            className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            {submitting ? 'Registering...' : 'Add & Switch'}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

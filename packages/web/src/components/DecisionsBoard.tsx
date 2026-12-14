@@ -22,7 +22,9 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { buildProjectScopedUrl } from '../api/client.js';
 import { DitherTransition } from './DitherTransition.js';
+import { MarkdownView } from './MarkdownView.js';
 
 export const DEFAULT_CODEX_BUDGET_BYTES = 32 * 1024;
 export const CODEX_BUDGET_WARNING_PERCENT = 85;
@@ -59,6 +61,7 @@ export interface CodexBudgetMetrics {
 export interface DecisionsBoardProps {
   apiBaseUrl?: string | undefined;
   bearerToken?: string | undefined;
+  projectId?: string | null | undefined;
   rgbFringe?: boolean | undefined;
   initialDecisions?: ReadonlyArray<Decision> | undefined;
   initialBytesUsed?: number | undefined;
@@ -540,6 +543,7 @@ function getSeverityColors(severity: BudgetSeverity): {
 export function DecisionsBoard({
   apiBaseUrl,
   bearerToken,
+  projectId,
   rgbFringe = true,
   initialDecisions,
   initialBytesUsed,
@@ -577,10 +581,16 @@ export function DecisionsBoard({
       if (bearerToken && bearerToken.trim().length > 0) {
         headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
       }
-      const response = await fetch(buildApiUrl(apiBaseUrl, '/api/decisions'), {
-        method: 'GET',
-        headers,
-      });
+      if (projectId && projectId.trim().length > 0) {
+        headers.set('X-Bureauhaus-Project', projectId.trim());
+      }
+      const response = await fetch(
+        buildProjectScopedUrl(buildApiUrl(apiBaseUrl, '/api/decisions'), projectId),
+        {
+          method: 'GET',
+          headers,
+        },
+      );
       const contentType = response.headers.get('content-type') ?? '';
       if (!response.ok || !contentType.includes('application/json')) {
         setConnectionState('preview');
@@ -606,7 +616,7 @@ export function DecisionsBoard({
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, bearerToken]);
+  }, [apiBaseUrl, bearerToken, projectId]);
 
   useEffect(() => {
     void fetchDecisions();
@@ -692,11 +702,17 @@ export function DecisionsBoard({
         if (bearerToken && bearerToken.trim().length > 0) {
           headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
         }
+        if (projectId && projectId.trim().length > 0) {
+          headers.set('X-Bureauhaus-Project', projectId.trim());
+        }
 
         const response = await fetch(
-          buildApiUrl(
-            apiBaseUrl,
-            `/api/decisions/${encodeURIComponent(decision.id)}/${action}`,
+          buildProjectScopedUrl(
+            buildApiUrl(
+              apiBaseUrl,
+              `/api/decisions/${encodeURIComponent(decision.id)}/${action}`,
+            ),
+            projectId,
           ),
           {
             method: 'POST',
@@ -750,6 +766,7 @@ export function DecisionsBoard({
       connectionState,
       fetchDecisions,
       onDecisionUpdated,
+      projectId,
     ],
   );
 
@@ -1169,9 +1186,9 @@ function DecisionCard({
         </div>
 
         {decision.rationale.trim().length > 0 && (
-          <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--bh-text-secondary)]">
-            {decision.rationale}
-          </p>
+          <div className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--bh-text-secondary)]">
+            <MarkdownView content={decision.rationale} compact />
+          </div>
         )}
 
         {(stale || decision.review_after !== null) && (

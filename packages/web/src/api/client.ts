@@ -8,12 +8,17 @@ import type {
   BoardSnapshotOutput,
   Card,
   CardColumn,
+  CardComment,
+  CommentKind,
   Department,
   EventRecord,
   Lease,
   Priority,
+  ProjectEntry,
+  ProjectsRegistry,
   Receipt,
   SemverBump,
+  SendBackFeedbackResult,
   VerificationMode,
 } from '@bureauhaus/core';
 
@@ -123,8 +128,19 @@ export interface ReceiptBadgeInfo {
 
 export interface OccMovePayload {
   expected_version: number;
-  column: CardColumn;
+  column?: CardColumn | undefined;
   rank?: string | undefined;
+  title?: string | undefined;
+  description?: string | undefined;
+  priority?: Priority | undefined;
+  department?: string | null | undefined;
+  repo?: string | null | undefined;
+  branch?: string | null | undefined;
+  worktree_path?: string | null | undefined;
+  pr_url?: string | null | undefined;
+  target_release?: string | null | undefined;
+  semver_bump?: SemverBump | undefined;
+  tags?: string[] | undefined;
   actor?: ActorContext | undefined;
   idempotency_key?: string | undefined;
 }
@@ -143,9 +159,62 @@ export interface CreateCardPayload {
   idempotency_key?: string | undefined;
 }
 
+export interface ProjectSummary extends ProjectEntry {
+  is_open: boolean;
+  is_active: boolean;
+}
+
+export interface ProjectsListResponse {
+  active_project_id: string | null;
+  projects: ProjectSummary[];
+}
+
+export interface RegisterProjectPayload {
+  repo_path: string;
+  name?: string | undefined;
+  db_path?: string | undefined;
+  artifacts_dir?: string | undefined;
+  auto_init?: boolean | undefined;
+  activate?: boolean | undefined;
+}
+
+export interface RegisterProjectResponse {
+  project: ProjectEntry;
+  registry: ProjectsRegistry;
+}
+
+export interface SwitchProjectResponse {
+  active_project_id: string;
+  project: ProjectEntry;
+}
+
+export interface CreateCardCommentPayload {
+  body: string;
+  kind?: CommentKind | undefined;
+  artifact_ids?: string[] | undefined;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
+export interface CreateCardCommentResponse {
+  card_id: string;
+  event_id: string;
+  event_seq: number;
+  created_at: string;
+  comment: CardComment;
+}
+
+export interface SendCardFeedbackPayload {
+  body: string;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
 export interface ApiClientConfig {
   baseUrl: string;
   token: string;
+  projectId?: string | null | undefined;
 }
 
 export class ApiRequestError extends Error {
@@ -1380,6 +1449,58 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
   };
 }
 
+export interface MetaDocumentLike {
+  querySelector(
+    selector: string,
+  ): { getAttribute(name: string): string | null } | null;
+}
+
+/**
+ * Reads the local loopback server's injected `<meta name="bureauhaus-token">` content.
+ */
+export function extractMetaBearerToken(doc?: MetaDocumentLike): string {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : undefined);
+  if (!targetDoc) {
+    return '';
+  }
+  const meta = targetDoc.querySelector('meta[name="bureauhaus-token"]');
+  const content = meta?.getAttribute('content') ?? '';
+  return content.trim();
+}
+
+/**
+ * Appends or replaces the `?project=<id>` query parameter on an API/SSE URL.
+ */
+export function buildProjectScopedUrl(
+  url: string,
+  projectId?: string | null,
+): string {
+  const trimmedProject = projectId?.trim() ?? '';
+  if (trimmedProject.length === 0) {
+    return url;
+  }
+
+  const hashIdx = url.indexOf('#');
+  const beforeHash = hashIdx === -1 ? url : url.slice(0, hashIdx);
+  const hashPart = hashIdx === -1 ? '' : url.slice(hashIdx);
+
+  const queryIdx = beforeHash.indexOf('?');
+  const pathPart = queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx);
+  const queryPart = queryIdx === -1 ? '' : beforeHash.slice(queryIdx + 1);
+
+  const params = new URLSearchParams(queryPart);
+  params.set('project', trimmedProject);
+  const serialized = params.toString();
+  return `${pathPart}${serialized.length > 0 ? `?${serialized}` : ''}${hashPart}`;
+}
+
+export function withProjectParam(
+  url: string,
+  projectId?: string | null,
+): string {
+  return buildProjectScopedUrl(url, projectId);
+}
+
 function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim();
   if (trimmed.length === 0) {
@@ -1388,14 +1509,21 @@ function normalizeBaseUrl(baseUrl: string): string {
   return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
 }
 
-function buildUrl(baseUrl: string, path: string): string {
+function buildUrl(
+  baseUrl: string,
+  path: string,
+  projectId?: string | null,
+): string {
   const base = normalizeBaseUrl(baseUrl);
-  return `${base}${path}`;
+  return buildProjectScopedUrl(`${base}${path}`, projectId);
 }
 
 async function fetchJson<T>(
   url: string,
-  init: RequestInit & { token?: string | undefined } = {},
+  init: RequestInit & {
+    token?: string | undefined;
+    projectId?: string | null | undefined;
+  } = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
@@ -1404,6 +1532,9 @@ async function fetchJson<T>(
   }
   if (init.token && init.token.trim().length > 0) {
     headers.set('Authorization', `Bearer ${init.token.trim()}`);
+  }
+  if (init.projectId && init.projectId.trim().length > 0) {
+    headers.set('X-Bureauhaus-Project', init.projectId.trim());
   }
 
   const response = await fetch(url, {
@@ -1440,11 +1571,48 @@ async function fetchJson<T>(
   return (await response.json()) as T;
 }
 
+export async function fetchProjects(
+  apiBaseUrl: string,
+  authToken?: string,
+): Promise<ProjectsListResponse> {
+  return fetchJson<ProjectsListResponse>(buildUrl(apiBaseUrl, '/api/projects'), {
+    token: authToken,
+  });
+}
+
+export async function registerProjectOnServer(
+  apiBaseUrl: string,
+  authToken: string,
+  payload: RegisterProjectPayload,
+): Promise<RegisterProjectResponse> {
+  return fetchJson<RegisterProjectResponse>(buildUrl(apiBaseUrl, '/api/projects'), {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    token: authToken,
+  });
+}
+
+export async function switchProjectOnServer(
+  apiBaseUrl: string,
+  authToken: string,
+  projectId: string,
+): Promise<SwitchProjectResponse> {
+  return fetchJson<SwitchProjectResponse>(
+    buildUrl(apiBaseUrl, '/api/projects/switch'),
+    {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId }),
+      token: authToken,
+    },
+  );
+}
+
 export async function fetchAgentsFromServer(
   config: ApiClientConfig,
 ): Promise<AgentIdentity[]> {
   const response = await fetchJson<{ agents: AgentIdentity[] }>(
-    buildUrl(config.baseUrl, '/api/agents'),
+    buildUrl(config.baseUrl, '/api/agents', config.projectId),
+    { token: config.token, projectId: config.projectId },
   );
   return Array.isArray(response.agents) ? response.agents : [];
 }
@@ -1452,9 +1620,17 @@ export async function fetchAgentsFromServer(
 export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBoardState> {
   const [snapshot, rawCards, fetchedAgents] = await Promise.all([
     fetchJson<BoardSnapshotOutput>(
-      buildUrl(config.baseUrl, '/api/board?include_done=true&limit=200'),
+      buildUrl(
+        config.baseUrl,
+        '/api/board?include_done=true&limit=200',
+        config.projectId,
+      ),
+      { token: config.token, projectId: config.projectId },
     ),
-    fetchJson<Card[]>(buildUrl(config.baseUrl, '/api/cards?limit=500')),
+    fetchJson<Card[]>(
+      buildUrl(config.baseUrl, '/api/cards?limit=500', config.projectId),
+      { token: config.token, projectId: config.projectId },
+    ),
     fetchAgentsFromServer(config).catch(() => [] as AgentIdentity[]),
   ]);
 
@@ -1469,7 +1645,12 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     cardsToInspectReceipts.slice(0, 40).map(async (c) => {
       try {
         const list = await fetchJson<Receipt[]>(
-          buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(c.id)}/receipts`),
+          buildUrl(
+            config.baseUrl,
+            `/api/cards/${encodeURIComponent(c.id)}/receipts`,
+            config.projectId,
+          ),
+          { token: config.token, projectId: config.projectId },
         );
         return [c.id, list] as const;
       } catch {
@@ -1558,7 +1739,78 @@ export async function fetchCardReceipts(
   cardId: string,
 ): Promise<Receipt[]> {
   return fetchJson<Receipt[]>(
-    buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(cardId)}/receipts`),
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/receipts`,
+      config.projectId,
+    ),
+    { token: config.token, projectId: config.projectId },
+  );
+}
+
+export async function fetchCardComments(
+  apiBaseUrl: string,
+  cardId: string,
+  projectId?: string | null,
+): Promise<CardComment[]> {
+  const response = await fetchJson<{ comments: CardComment[] }>(
+    buildUrl(
+      apiBaseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/comments`,
+      projectId,
+    ),
+    { projectId },
+  );
+  return Array.isArray(response.comments) ? response.comments : [];
+}
+
+export async function postCardComment(
+  apiBaseUrl: string,
+  cardId: string,
+  authToken: string,
+  payload: CreateCardCommentPayload,
+  projectId?: string | null,
+): Promise<CreateCardCommentResponse> {
+  return fetchJson<CreateCardCommentResponse>(
+    buildUrl(
+      apiBaseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/comments`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: authToken,
+      projectId,
+    },
+  );
+}
+
+export async function sendCardFeedback(
+  apiBaseUrl: string,
+  cardId: string,
+  authToken: string,
+  payload: SendCardFeedbackPayload,
+  projectId?: string | null,
+): Promise<SendBackFeedbackResult> {
+  return fetchJson<SendBackFeedbackResult>(
+    buildUrl(
+      apiBaseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/feedback`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: authToken,
+      projectId,
+    },
   );
 }
 
@@ -1566,9 +1818,15 @@ export async function patchCardWithOcc(
   config: ApiClientConfig,
   cardId: string,
   payload: OccMovePayload,
+  projectId?: string | null,
 ): Promise<{ card: Card; event: EventRecord }> {
+  const effectiveProjectId = projectId !== undefined ? projectId : config.projectId;
   return fetchJson<{ card: Card; event: EventRecord }>(
-    buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(cardId)}`),
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}`,
+      effectiveProjectId,
+    ),
     {
       method: 'PATCH',
       body: JSON.stringify({
@@ -1576,6 +1834,7 @@ export async function patchCardWithOcc(
         actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
       }),
       token: config.token,
+      projectId: effectiveProjectId,
     },
   );
 }
@@ -1585,7 +1844,7 @@ export async function createCardOnServer(
   payload: CreateCardPayload,
 ): Promise<{ card: Card; depends_on: string[]; event: EventRecord }> {
   return fetchJson<{ card: Card; depends_on: string[]; event: EventRecord }>(
-    buildUrl(config.baseUrl, '/api/cards'),
+    buildUrl(config.baseUrl, '/api/cards', config.projectId),
     {
       method: 'POST',
       body: JSON.stringify({
@@ -1593,6 +1852,7 @@ export async function createCardOnServer(
         actor: DEFAULT_OPERATOR_ACTOR,
       }),
       token: config.token,
+      projectId: config.projectId,
     },
   );
 }
@@ -1600,12 +1860,14 @@ export async function createCardOnServer(
 export function subscribeToBoardEvents(params: {
   baseUrl: string;
   sinceSeq: number;
+  projectId?: string | null | undefined;
   onEvent: (event: EventRecord) => void;
   onStatusChange: (status: 'open' | 'error') => void;
 }): () => void {
   const url = buildUrl(
     params.baseUrl,
     `/api/events?since_seq=${String(Math.max(0, params.sinceSeq))}`,
+    params.projectId,
   );
   const source = new EventSource(url);
 
