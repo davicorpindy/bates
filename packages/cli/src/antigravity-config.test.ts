@@ -1,12 +1,34 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildClientMcpServerEntry,
   generateClientMcpConfig,
   type SupportedClient,
 } from './antigravity-config.js';
+import {
+  resolveClientConfigPath,
+  writeClientMcpConfig,
+} from './config-writer.js';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-cfg-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
+  );
+});
 
 describe('@bureauhaus/cli antigravity-config generator', () => {
-  it('generates Antigravity mcp_config.json using serverUrl and Bearer header', () => {
+  it('generates Antigravity mcp_config.json using serverUrl and Bearer header when serverUrl is provided', () => {
     const raw = generateClientMcpConfig('antigravity', {
       serverUrl: 'http://127.0.0.1:8767/mcp',
       bearerToken: 'secret-token-abc',
@@ -33,14 +55,16 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     expect(parsed.mcpServers.bureauhaus.httpUrl).toBeUndefined();
   });
 
-  it('generates Antigravity default serverUrl when options are empty and stdio when dbPath is provided', () => {
+  it('defaults Antigravity to stdio mcp when serverUrl is omitted', () => {
     const defaultRaw = generateClientMcpConfig('antigravity', {});
     const defaultParsed = JSON.parse(defaultRaw) as {
-      mcpServers: { bureauhaus: { serverUrl?: string } };
+      mcpServers: { bureauhaus: { command?: string; args?: string[]; serverUrl?: string } };
     };
-    expect(defaultParsed.mcpServers.bureauhaus.serverUrl).toBe(
-      'http://127.0.0.1:8767/mcp',
-    );
+    expect(defaultParsed.mcpServers.bureauhaus).toEqual({
+      command: 'bureauhaus',
+      args: ['mcp'],
+    });
+    expect(defaultParsed.mcpServers.bureauhaus.serverUrl).toBeUndefined();
 
     const stdioRaw = generateClientMcpConfig('antigravity', {
       dbPath: '/repo/.bureauhaus/bureauhaus.db',
@@ -52,6 +76,55 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     expect(stdioParsed.mcpServers.bureauhaus).toEqual({
       command: 'bureauhaus',
       args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db', '--repo', '/repo'],
+    });
+  });
+
+  it('supports cliEntryPath, command override, omitted dbPath, and custom serverName', () => {
+    const cliEntryRaw = generateClientMcpConfig('antigravity', {
+      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      repoPath: '/repo',
+      serverName: 'bureauhaus-clovis',
+    });
+    const cliEntryParsed = JSON.parse(cliEntryRaw) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    expect(cliEntryParsed.mcpServers['bureauhaus-clovis']).toEqual({
+      command: 'node',
+      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--repo', '/repo'],
+    });
+
+    const overrideCommandRaw = generateClientMcpConfig('claude', {
+      command: '/usr/local/bin/bureauhaus',
+      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+    });
+    const overrideParsed = JSON.parse(overrideCommandRaw) as {
+      mcpServers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(overrideParsed.mcpServers.bureauhaus).toEqual({
+      command: '/usr/local/bin/bureauhaus',
+      args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db'],
+    });
+
+    const codexCliEntryToml = generateClientMcpConfig('codex', {
+      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+    });
+    const codexCliEntryParsed = parseToml(codexCliEntryToml) as {
+      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(codexCliEntryParsed.mcp_servers.bureauhaus).toEqual({
+      command: 'node',
+      args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+    });
+
+    expect(
+      buildClientMcpServerEntry('gemini', {
+        cliEntryPath: '/opt/bureauhaus/dist/index.js',
+        dbPath: '/tmp/bh.db',
+      }),
+    ).toEqual({
+      command: 'node',
+      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--db', '/tmp/bh.db'],
     });
   });
 
@@ -178,12 +251,18 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
   });
 
-  it('validates client and serverUrl boundaries deterministically', () => {
+  it('validates client, serverName, and serverUrl boundaries deterministically', () => {
     expect(() =>
       generateClientMcpConfig('antigravity', {
         serverUrl: 'ftp://127.0.0.1:8767/mcp',
       }),
     ).toThrow(/protocol/i);
+
+    expect(() =>
+      generateClientMcpConfig('antigravity', {
+        serverName: '__proto__',
+      }),
+    ).toThrow(/Invalid serverName/i);
 
     expect(() =>
       generateClientMcpConfig('unknown' as SupportedClient, {}),
@@ -198,5 +277,218 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
       bearerToken: 'same',
     });
     expect(a).toBe(b);
+  });
+});
+
+describe('@bureauhaus/cli config-writer', () => {
+  it('resolves client config paths under the provided homeDir', () => {
+    const homeDir = path.join('/tmp', 'bh-home');
+    expect(resolveClientConfigPath('antigravity', homeDir)).toBe(
+      path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+    );
+    expect(resolveClientConfigPath('claude', homeDir)).toBe(
+      path.join(homeDir, '.claude.json'),
+    );
+    expect(resolveClientConfigPath('codex', homeDir)).toBe(
+      path.join(homeDir, '.codex', 'config.toml'),
+    );
+    expect(resolveClientConfigPath('gemini', homeDir)).toBe(
+      path.join(homeDir, '.gemini', 'settings.json'),
+    );
+  });
+
+  it('creates missing JSON config under homeDir and handles empty 0-byte files', async () => {
+    const homeDir = await makeTempDir();
+
+    const created = await writeClientMcpConfig('antigravity', {
+      homeDir,
+      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+    });
+    expect(created.merged).toBe(false);
+    expect(created.serverName).toBe('bureauhaus');
+    expect(created.path).toBe(
+      path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+    );
+    expect(created.content.endsWith('\n')).toBe(true);
+
+    const diskCreated = await fs.readFile(created.path, 'utf8');
+    expect(diskCreated).toBe(created.content);
+    expect(JSON.parse(diskCreated)).toEqual({
+      mcpServers: {
+        bureauhaus: {
+          command: 'node',
+          args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+        },
+      },
+    });
+
+    const emptyTarget = path.join(homeDir, '.claude.json');
+    await fs.writeFile(emptyTarget, '', 'utf8');
+    const fromEmpty = await writeClientMcpConfig('claude', {
+      homeDir,
+      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+    });
+    expect(fromEmpty.merged).toBe(false);
+    expect(JSON.parse(await fs.readFile(emptyTarget, 'utf8'))).toEqual({
+      mcpServers: {
+        bureauhaus: {
+          command: 'bureauhaus',
+          args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db'],
+        },
+      },
+    });
+  });
+
+  it('merges JSON config non-destructively while preserving other top-level keys and mcpServers', async () => {
+    const homeDir = await makeTempDir();
+    const targetPath = resolveClientConfigPath('gemini', homeDir);
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(
+      targetPath,
+      JSON.stringify(
+        {
+          theme: 'dark',
+          telemetry: { enabled: false },
+          mcpServers: {
+            'bureauhaus-clovis': {
+              command: 'node',
+              args: ['/clovis/index.js', 'mcp'],
+            },
+            bureauhaus: {
+              serverUrl: 'http://127.0.0.1:9999/old',
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const result = await writeClientMcpConfig('gemini', {
+      homeDir,
+      cliEntryPath: '/app/dist/index.js',
+      repoPath: '/repo',
+    });
+
+    expect(result.merged).toBe(true);
+    expect(result.content.endsWith('\n')).toBe(true);
+    const parsed = JSON.parse(await fs.readFile(targetPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(parsed).toEqual({
+      theme: 'dark',
+      telemetry: { enabled: false },
+      mcpServers: {
+        'bureauhaus-clovis': {
+          command: 'node',
+          args: ['/clovis/index.js', 'mcp'],
+        },
+        bureauhaus: {
+          command: 'node',
+          args: ['/app/dist/index.js', 'mcp', '--repo', '/repo'],
+        },
+      },
+    });
+
+    const entries = await fs.readdir(path.dirname(targetPath));
+    expect(entries).toEqual(['settings.json']);
+  });
+
+  it('merges Codex TOML non-destructively while preserving existing settings and mcp_servers', async () => {
+    const homeDir = await makeTempDir();
+    const targetPath = resolveClientConfigPath('codex', homeDir);
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(
+      targetPath,
+      [
+        'model = "gpt-5"',
+        'approval_policy = "on-request"',
+        '',
+        '[mcp_servers.bureauhaus-clovis]',
+        'command = "bureauhaus"',
+        'args = ["mcp", "--repo", "/Users/walter/Projects/clovis"]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const result = await writeClientMcpConfig('codex', {
+      homeDir,
+      cliEntryPath: '/app/dist/index.js',
+      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+    });
+
+    expect(result.merged).toBe(true);
+    expect(result.content.endsWith('\n')).toBe(true);
+    const diskToml = await fs.readFile(targetPath, 'utf8');
+    expect(diskToml).toBe(result.content);
+
+    const parsed = parseToml(diskToml) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      model: 'gpt-5',
+      approval_policy: 'on-request',
+      mcp_servers: {
+        'bureauhaus-clovis': {
+          command: 'bureauhaus',
+          args: ['mcp', '--repo', '/Users/walter/Projects/clovis'],
+        },
+        bureauhaus: {
+          command: 'node',
+          args: [
+            '/app/dist/index.js',
+            'mcp',
+            '--db',
+            '/repo/.bureauhaus/bureauhaus.db',
+          ],
+        },
+      },
+    });
+  });
+
+  it('fails closed on malformed or incompatible existing JSON and TOML without modifying disk', async () => {
+    const tmpDir = await makeTempDir();
+
+    const badJsonPath = path.join(tmpDir, 'bad.json');
+    const badJsonContent = '{ "mcpServers": { ';
+    await fs.writeFile(badJsonPath, badJsonContent, 'utf8');
+    await expect(
+      writeClientMcpConfig('antigravity', { targetPath: badJsonPath }),
+    ).rejects.toThrow(/Invalid JSON/i);
+    expect(await fs.readFile(badJsonPath, 'utf8')).toBe(badJsonContent);
+
+    const badRootPath = path.join(tmpDir, 'array.json');
+    await fs.writeFile(badRootPath, '["not", "an", "object"]', 'utf8');
+    await expect(
+      writeClientMcpConfig('claude', { targetPath: badRootPath }),
+    ).rejects.toThrow(/expected a JSON object/i);
+    expect(await fs.readFile(badRootPath, 'utf8')).toBe('["not", "an", "object"]');
+
+    const badMcpServersPath = path.join(tmpDir, 'bad-servers.json');
+    await fs.writeFile(badMcpServersPath, '{"mcpServers": "broken"}', 'utf8');
+    await expect(
+      writeClientMcpConfig('gemini', { targetPath: badMcpServersPath }),
+    ).rejects.toThrow(/Invalid "mcpServers"/i);
+    expect(await fs.readFile(badMcpServersPath, 'utf8')).toBe(
+      '{"mcpServers": "broken"}',
+    );
+
+    const badTomlPath = path.join(tmpDir, 'bad.toml');
+    const badTomlContent = '[mcp_servers\nbroken = ';
+    await fs.writeFile(badTomlPath, badTomlContent, 'utf8');
+    await expect(
+      writeClientMcpConfig('codex', { targetPath: badTomlPath }),
+    ).rejects.toThrow(/Invalid TOML/i);
+    expect(await fs.readFile(badTomlPath, 'utf8')).toBe(badTomlContent);
+
+    const badTomlServersPath = path.join(tmpDir, 'bad-servers.toml');
+    await fs.writeFile(badTomlServersPath, 'mcp_servers = "not-a-table"\n', 'utf8');
+    await expect(
+      writeClientMcpConfig('codex', { targetPath: badTomlServersPath }),
+    ).rejects.toThrow(/Invalid "mcp_servers"/i);
+    expect(await fs.readFile(badTomlServersPath, 'utf8')).toBe(
+      'mcp_servers = "not-a-table"\n',
+    );
   });
 });

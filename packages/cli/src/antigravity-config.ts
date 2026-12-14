@@ -12,14 +12,28 @@ export interface ClientMcpConfigOptions {
   bearerToken?: string | undefined;
   dbPath?: string | undefined;
   repoPath?: string | undefined;
+  command?: string | undefined;
+  cliEntryPath?: string | undefined;
+  serverName?: string | undefined;
 }
 
-const DEFAULT_SERVER_URL = 'http://127.0.0.1:8767/mcp';
-const DEFAULT_DB_PATH = '.bureauhaus/bureauhaus.db';
+const DEFAULT_SERVER_NAME = 'bureauhaus';
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeOptional(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Resolves the MCP server entry name, defaulting to `'bureauhaus'`.
+ */
+export function resolveServerName(serverName: string | undefined): string {
+  const resolved = normalizeOptional(serverName) ?? DEFAULT_SERVER_NAME;
+  if (UNSAFE_OBJECT_KEYS.has(resolved)) {
+    throw new Error(`Invalid serverName "${resolved}"`);
+  }
+  return resolved;
 }
 
 function validateHttpUrl(rawUrl: string): string {
@@ -37,8 +51,19 @@ function validateHttpUrl(rawUrl: string): string {
   return rawUrl;
 }
 
-function buildStdioArgs(dbPath: string, repoPath: string | undefined): string[] {
-  const args = ['mcp', '--db', dbPath];
+function buildStdioArgs(
+  cliEntryPath: string | undefined,
+  dbPath: string | undefined,
+  repoPath: string | undefined,
+): string[] {
+  const args: string[] = [];
+  if (cliEntryPath !== undefined) {
+    args.push(cliEntryPath);
+  }
+  args.push('mcp');
+  if (dbPath !== undefined) {
+    args.push('--db', dbPath);
+  }
   if (repoPath !== undefined) {
     args.push('--repo', repoPath);
   }
@@ -56,45 +81,75 @@ function buildBearerHeaders(
   };
 }
 
-function buildStdioJsonEntry(
-  dbPath: string,
+function buildStdioEntry(
+  explicitCommand: string | undefined,
+  cliEntryPath: string | undefined,
+  dbPath: string | undefined,
   repoPath: string | undefined,
-): Record<string, unknown> {
+): TomlTable {
+  const useCliEntry = explicitCommand === undefined && cliEntryPath !== undefined;
+  const command = useCliEntry ? 'node' : (explicitCommand ?? 'bureauhaus');
   return {
-    command: 'bureauhaus',
-    args: buildStdioArgs(dbPath, repoPath),
+    command,
+    args: buildStdioArgs(useCliEntry ? cliEntryPath : undefined, dbPath, repoPath),
   };
 }
 
-function formatJsonConfig(entry: Record<string, unknown>): string {
-  return `${JSON.stringify({ mcpServers: { bureauhaus: entry } }, null, 2)}\n`;
-}
+/**
+ * Builds the client-specific MCP server entry object for JSON or Codex TOML config.
+ */
+export function buildClientMcpServerEntry(
+  client: SupportedClient,
+  options: ClientMcpConfigOptions = {},
+): TomlTable {
+  const parsedClient = SupportedClientSchema.parse(client);
+  const rawServerUrl = normalizeOptional(options.serverUrl);
+  const serverUrl =
+    rawServerUrl !== undefined ? validateHttpUrl(rawServerUrl) : undefined;
+  const bearerToken = normalizeOptional(options.bearerToken);
+  const explicitDbPath = normalizeOptional(options.dbPath);
+  const repoPath = normalizeOptional(options.repoPath);
+  const explicitCommand = normalizeOptional(options.command);
+  const cliEntryPath = normalizeOptional(options.cliEntryPath);
+  const headers = buildBearerHeaders(bearerToken);
 
-function buildCodexToml(
-  serverUrl: string | undefined,
-  bearerToken: string | undefined,
-  dbPath: string,
-  repoPath: string | undefined,
-): string {
-  const entry: TomlTable =
-    serverUrl !== undefined
-      ? {
-          url: serverUrl,
-          ...(bearerToken !== undefined
-            ? { http_headers: { Authorization: `Bearer ${bearerToken}` } }
-            : { bearer_token_env_var: 'BUREAUHAUS_TOKEN' }),
-        }
-      : {
-          command: 'bureauhaus',
-          args: buildStdioArgs(dbPath, repoPath),
-        };
+  if (serverUrl === undefined) {
+    return buildStdioEntry(explicitCommand, cliEntryPath, explicitDbPath, repoPath);
+  }
 
-  const toml = stringifyToml({
-    mcp_servers: {
-      bureauhaus: entry,
-    },
-  });
-  return toml.endsWith('\n') ? toml : `${toml}\n`;
+  switch (parsedClient) {
+    case 'antigravity':
+      return {
+        serverUrl,
+        ...(headers !== undefined ? { headers } : {}),
+      };
+
+    case 'claude':
+      return {
+        type: 'http',
+        url: serverUrl,
+        ...(headers !== undefined ? { headers } : {}),
+      };
+
+    case 'gemini':
+      return {
+        httpUrl: serverUrl,
+        ...(headers !== undefined ? { headers } : {}),
+      };
+
+    case 'codex':
+      return {
+        url: serverUrl,
+        ...(bearerToken !== undefined
+          ? { http_headers: { Authorization: `Bearer ${bearerToken}` } }
+          : { bearer_token_env_var: 'BUREAUHAUS_TOKEN' }),
+      };
+
+    default: {
+      const exhaustive: never = parsedClient;
+      throw new Error(`Unsupported client: ${String(exhaustive)}`);
+    }
+  }
 }
 
 /**
@@ -106,57 +161,17 @@ export function generateClientMcpConfig(
   options: ClientMcpConfigOptions = {},
 ): string {
   const parsedClient = SupportedClientSchema.parse(client);
-  const rawServerUrl = normalizeOptional(options.serverUrl);
-  const serverUrl =
-    rawServerUrl !== undefined ? validateHttpUrl(rawServerUrl) : undefined;
-  const bearerToken = normalizeOptional(options.bearerToken);
-  const explicitDbPath = normalizeOptional(options.dbPath);
-  const repoPath = normalizeOptional(options.repoPath);
-  const dbPath = explicitDbPath ?? DEFAULT_DB_PATH;
-  const headers = buildBearerHeaders(bearerToken);
+  const serverName = resolveServerName(options.serverName);
+  const entry = buildClientMcpServerEntry(parsedClient, options);
 
-  switch (parsedClient) {
-    case 'antigravity': {
-      if (
-        serverUrl !== undefined ||
-        (explicitDbPath === undefined && repoPath === undefined)
-      ) {
-        return formatJsonConfig({
-          serverUrl: serverUrl ?? DEFAULT_SERVER_URL,
-          ...(headers !== undefined ? { headers } : {}),
-        });
-      }
-      return formatJsonConfig(buildStdioJsonEntry(dbPath, repoPath));
-    }
-
-    case 'claude': {
-      if (serverUrl !== undefined) {
-        return formatJsonConfig({
-          type: 'http',
-          url: serverUrl,
-          ...(headers !== undefined ? { headers } : {}),
-        });
-      }
-      return formatJsonConfig(buildStdioJsonEntry(dbPath, repoPath));
-    }
-
-    case 'gemini': {
-      if (serverUrl !== undefined) {
-        return formatJsonConfig({
-          httpUrl: serverUrl,
-          ...(headers !== undefined ? { headers } : {}),
-        });
-      }
-      return formatJsonConfig(buildStdioJsonEntry(dbPath, repoPath));
-    }
-
-    case 'codex': {
-      return buildCodexToml(serverUrl, bearerToken, dbPath, repoPath);
-    }
-
-    default: {
-      const exhaustive: never = parsedClient;
-      throw new Error(`Unsupported client: ${String(exhaustive)}`);
-    }
+  if (parsedClient === 'codex') {
+    const toml = stringifyToml({
+      mcp_servers: {
+        [serverName]: entry,
+      },
+    });
+    return toml.endsWith('\n') ? toml : `${toml}\n`;
   }
+
+  return `${JSON.stringify({ mcpServers: { [serverName]: entry } }, null, 2)}\n`;
 }
