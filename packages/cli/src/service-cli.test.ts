@@ -14,6 +14,7 @@ import {
   renderWindowsHiddenLauncher,
   renderWindowsTaskXml,
   resolveServicePaths,
+  resolveWindowsTaskUserId,
   runServiceCommand,
   type ServiceExecResult,
   type ServiceExecRunner,
@@ -167,19 +168,72 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(unitNoStatic).not.toContain('--static-dir');
   });
 
+  it('resolves Windows Task Scheduler DOMAIN\\user with fallbacks and fails closed on missing or multiline values', () => {
+    expect(
+      resolveWindowsTaskUserId(
+        { USERDOMAIN: 'CORP', COMPUTERNAME: 'DEVBOX', USERNAME: 'fallback' },
+        () => ({ username: 'alice' }),
+      ),
+    ).toBe('CORP\\alice');
+
+    expect(
+      resolveWindowsTaskUserId(
+        { COMPUTERNAME: 'DEVBOX', USERNAME: 'fallback' },
+        () => ({ username: 'alice' }),
+      ),
+    ).toBe('DEVBOX\\alice');
+
+    expect(
+      resolveWindowsTaskUserId(
+        { USERDOMAIN: '  ', COMPUTERNAME: 'DEVBOX', USERNAME: 'alice' },
+        () => ({ username: '' }),
+      ),
+    ).toBe('DEVBOX\\alice');
+
+    expect(
+      resolveWindowsTaskUserId(
+        { USERDOMAIN: 'WORKGROUP', USERNAME: 'bob' },
+        () => {
+          throw new Error('passwd lookup failed');
+        },
+      ),
+    ).toBe('WORKGROUP\\bob');
+
+    expect(() =>
+      resolveWindowsTaskUserId({}, () => ({ username: 'alice' })),
+    ).toThrow(/Unable to resolve Windows domain/);
+
+    expect(() =>
+      resolveWindowsTaskUserId({ USERDOMAIN: 'CORP' }, () => ({ username: '' })),
+    ).toThrow(/Unable to resolve Windows username/);
+
+    expect(() =>
+      resolveWindowsTaskUserId({ USERDOMAIN: 'CORP\nEVIL' }, () => ({ username: 'alice' })),
+    ).toThrow(/control characters or newlines/);
+
+    expect(() =>
+      resolveWindowsTaskUserId({ USERDOMAIN: 'CORP' }, () => ({ username: 'alice\r\nbob' })),
+    ).toThrow(/control characters or newlines/);
+  });
+
   it('renders Windows Task Scheduler XML with XML escaping, LogonTrigger, PT0S limit, and wscript.exe hidden invocation', () => {
     const xml = renderWindowsTaskXml({
       launcherPath: 'C:\\Users\\a&b\\<svc>\'s\\bureauhaus-launch.vbs',
       workingDirectory: 'C:\\Users\\a&b\\<db>',
       description: 'Bureauhaus <Dev> & "Test"',
+      userId: 'R&D\\alice&bob',
     });
 
     expect(xml).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(xml).toContain('<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">');
     expect(xml).toContain('<Description>Bureauhaus &lt;Dev&gt; &amp; &quot;Test&quot;</Description>');
-    expect(xml).toContain('<LogonTrigger>');
-    expect(xml).toContain('<LogonType>InteractiveToken</LogonType>');
-    expect(xml).toContain('<RunLevel>LeastPrivilege</RunLevel>');
+    expect(xml).toContain(
+      '    <LogonTrigger>\r\n      <Enabled>true</Enabled>\r\n      <UserId>R&amp;D\\alice&amp;bob</UserId>\r\n    </LogonTrigger>',
+    );
+    expect(xml).toContain(
+      '    <Principal id="Author">\r\n      <UserId>R&amp;D\\alice&amp;bob</UserId>\r\n      <LogonType>InteractiveToken</LogonType>\r\n      <RunLevel>LeastPrivilege</RunLevel>\r\n    </Principal>',
+    );
+    expect(xml.match(/<UserId>R&amp;D\\alice&amp;bob<\/UserId>/g)).toHaveLength(2);
     expect(xml).toContain('<Hidden>true</Hidden>');
     expect(xml).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>');
     expect(xml).toContain('<Command>wscript.exe</Command>');
@@ -191,8 +245,16 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(() =>
       renderWindowsTaskXml({
         launcherPath: 'C:\\bad"path\\launch.vbs',
+        userId: 'CORP\\alice',
       }),
     ).toThrow(/double quotes are not permitted/);
+
+    expect(() =>
+      renderWindowsTaskXml({
+        launcherPath: 'C:\\Users\\alice\\launch.vbs',
+        userId: '   ',
+      }),
+    ).toThrow(/cannot be empty/);
   });
 
   it('encodes Windows Task Scheduler XML as UTF-16LE with BOM and CRLF-only line endings', () => {
@@ -466,6 +528,8 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         platform: 'win32',
         homeDir,
         cwd: homeDir,
+        env: { USERDOMAIN: 'CORP&WORK', USERNAME: 'alice' },
+        userInfoFn: () => ({ username: 'alice' }),
         cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
         nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
         execRunner,
@@ -482,6 +546,9 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(xmlContent.startsWith('<?xml version="1.0" encoding="UTF-16"?>\r\n')).toBe(true);
     expect(xmlContent).toContain('\r\n');
     expect(xmlContent.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
+    expect(xmlContent.match(/<UserId>CORP&amp;WORK\\alice<\/UserId>/g)).toHaveLength(2);
+    expect(xmlContent).toContain('<LogonType>InteractiveToken</LogonType>');
+    expect(xmlContent).toContain('<RunLevel>LeastPrivilege</RunLevel>');
     expect(xmlContent).toContain('<Command>wscript.exe</Command>');
     expect(xmlContent).toContain(expectedPaths.launcherPath!);
 
@@ -571,6 +638,8 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       platform: 'win32',
       homeDir,
       cwd: homeDir,
+      env: { COMPUTERNAME: 'WORKSTATION' },
+      userInfoFn: () => ({ username: 'bob' }),
       cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
       nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
       execRunner,
@@ -584,6 +653,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(dryText).toContain(expectedPaths.unitPath);
     expect(dryText).toContain(expectedPaths.launcherPath!);
     expect(dryText).toContain('<?xml version="1.0" encoding="UTF-16"?>');
+    expect(dryText.match(/<UserId>WORKSTATION\\bob<\/UserId>/g)).toHaveLength(2);
     expect(dryText).toContain('<Command>wscript.exe</Command>');
     expect(dryText).toContain('CreateObject("WScript.Shell")');
     await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
@@ -702,18 +772,36 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const failingWinExec: ServiceExecRunner = async () => ({
       exitCode: 1,
       stdout: '',
-      stderr: 'Access is denied.',
+      stderr: 'ERROR: Access is denied.',
     });
+    const winErrLines: string[] = [];
     await expect(
       runServiceCommand(['install'], {
         platform: 'win32',
         homeDir,
         cwd: homeDir,
+        env: { USERDOMAIN: 'WORKGROUP' },
+        userInfoFn: () => ({ username: 'alice' }),
+        cliEntryPath: 'C:\\Bureauhaus\\index.js',
+        nodeExecPath: 'C:\\nodejs\\node.exe',
+        execRunner: failingWinExec,
+        stderr: (line) => winErrLines.push(line),
+      }),
+    ).rejects.toThrow(/schtasks\.exe \/Create .* failed \(exit 1\)/);
+    expect(winErrLines).toEqual(['Try running PowerShell as Administrator, or report this error.']);
+
+    await expect(
+      runServiceCommand(['install'], {
+        platform: 'win32',
+        homeDir,
+        cwd: homeDir,
+        env: {},
+        userInfoFn: () => ({ username: 'alice' }),
         cliEntryPath: 'C:\\Bureauhaus\\index.js',
         nodeExecPath: 'C:\\nodejs\\node.exe',
         execRunner: failingWinExec,
       }),
-    ).rejects.toThrow(/schtasks\.exe \/Create .* failed \(exit 1\)/);
+    ).rejects.toThrow(/Unable to resolve Windows domain/);
 
     await expect(
       runServiceCommand(['install', '--port', '0'], { platform: 'linux', homeDir }),

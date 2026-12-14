@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.6-dev]
+
+- Fixed: `b8s service install` on Windows no longer needs Administrator — the scheduled task's logon trigger and principal are now scoped to the current user (`DOMAIN\user`), fixing `schtasks: Access is denied` (t_072).
+
 ## [0.9.5-dev]
 
 - Fixed: `b8s service install` on Windows no longer fails with `schtasks: The task XML is malformed (1,40) unable to switch the encoding` — the Task Scheduler definition is now written as UTF-16LE with a BOM and CRLF line endings and declares UTF-16, as schtasks requires (t_071).
