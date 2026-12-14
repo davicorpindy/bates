@@ -270,7 +270,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
   const releaseRamp = getDepartmentRamp('release');
 
   return [
-    // CORE suite (x=1..6, y=1..6, doorway at x=3..4)
+    // CORE suite (x=1..6, y=1..6)
     {
       id: 'core-desk-1',
       propType: 'workstation_dual',
@@ -283,7 +283,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'core-desk-2',
       propType: 'workstation_dual',
-      tileX: 4,
+      tileX: 3,
       tileY: 2,
       roomId: 'core',
       interactive: true,
@@ -292,7 +292,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'core-bookshelf',
       propType: 'bookshelf',
-      tileX: 2,
+      tileX: 1,
       tileY: 1,
       roomId: 'core',
       interactive: true,
@@ -311,26 +311,26 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
       id: 'core-plant',
       propType: 'plant_monstera',
       tileX: 1,
-      tileY: 5,
+      tileY: 6,
       roomId: 'core',
       interactive: false,
     },
     {
       id: 'core-lamp',
       propType: 'pendant_lamp',
-      tileX: 4,
+      tileX: 5,
       tileY: 4,
       roomId: 'core',
       interactive: false,
       options: { accentColor: '#ffd382' },
     },
 
-    // QA suite (x=7..11, y=1..6, doorway at x=9..10)
+    // QA suite (x=7..11, y=1..6)
     {
       id: 'qa-desk-1',
       propType: 'workstation_dual',
-      tileX: 8,
-      tileY: 2,
+      tileX: 7,
+      tileY: 3,
       roomId: 'qa',
       interactive: true,
       options: { accentColor: qaRamp.base, variant: 2 },
@@ -339,7 +339,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
       id: 'qa-scope',
       propType: 'qa_oscilloscope',
       tileX: 10,
-      tileY: 1,
+      tileY: 2,
       roomId: 'qa',
       interactive: true,
       options: { accentColor: qaRamp.base },
@@ -347,27 +347,27 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'qa-plant',
       propType: 'plant_fiddle',
-      tileX: 7,
-      tileY: 5,
+      tileX: 11,
+      tileY: 1,
       roomId: 'qa',
       interactive: false,
     },
     {
       id: 'qa-lamp',
       propType: 'pendant_lamp',
-      tileX: 9,
+      tileX: 10,
       tileY: 4,
       roomId: 'qa',
       interactive: false,
       options: { accentColor: '#ffd382' },
     },
 
-    // ART suite (x=12..16, y=1..6, doorway at x=14..15)
+    // ART suite (x=12..16, y=1..6)
     {
       id: 'art-desk-1',
       propType: 'workstation_dual',
-      tileX: 13,
-      tileY: 2,
+      tileX: 14,
+      tileY: 3,
       roomId: 'art',
       interactive: true,
       options: { accentColor: artRamp.base, variant: 3 },
@@ -375,7 +375,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'art-bookshelf',
       propType: 'bookshelf',
-      tileX: 13,
+      tileX: 14,
       tileY: 1,
       roomId: 'art',
       interactive: true,
@@ -384,8 +384,8 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'art-easel',
       propType: 'art_easel',
-      tileX: 16,
-      tileY: 2,
+      tileX: 12,
+      tileY: 3,
       roomId: 'art',
       interactive: true,
       options: { accentColor: artRamp.base },
@@ -393,22 +393,22 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'art-plant',
       propType: 'plant_monstera',
-      tileX: 12,
-      tileY: 5,
+      tileX: 16,
+      tileY: 1,
       roomId: 'art',
       interactive: false,
     },
     {
       id: 'art-lamp',
       propType: 'pendant_lamp',
-      tileX: 14,
-      tileY: 4,
+      tileX: 13,
+      tileY: 5,
       roomId: 'art',
       interactive: false,
       options: { accentColor: '#ffd382' },
     },
 
-    // SOUND suite (x=1..5, y=8..12, doorway at x=3..4)
+    // SOUND suite (x=1..5, y=8..12)
     {
       id: 'sound-turntable',
       propType: 'sound_turntable',
@@ -421,8 +421,8 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'sound-desk-1',
       propType: 'workstation_dual',
-      tileX: 1,
-      tileY: 10,
+      tileX: 2,
+      tileY: 9,
       roomId: 'sound',
       interactive: true,
       options: { accentColor: soundRamp.base, variant: 1 },
@@ -430,22 +430,22 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'sound-plant',
       propType: 'plant_fiddle',
-      tileX: 5,
-      tileY: 9,
+      tileX: 1,
+      tileY: 12,
       roomId: 'sound',
       interactive: false,
     },
     {
       id: 'sound-lamp',
       propType: 'pendant_lamp',
-      tileX: 3,
-      tileY: 10,
+      tileX: 4,
+      tileY: 11,
       roomId: 'sound',
       interactive: false,
       options: { accentColor: '#ffd382' },
     },
 
-    // CAFE & LOUNGE suite (x=6..11, y=8..12, doorway at x=7..10)
+    // CAFE & LOUNGE suite (x=6..11, y=8..12)
     {
       id: 'cafe-fridge',
       propType: 'refrigerator',
@@ -457,7 +457,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'cafe-espresso',
       propType: 'espresso_machine',
-      tileX: 7,
+      tileX: 6,
       tileY: 11,
       roomId: 'cafe',
       interactive: true,
@@ -466,16 +466,16 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'cafe-cooler',
       propType: 'water_cooler',
-      tileX: 8,
-      tileY: 12,
+      tileX: 11,
+      tileY: 9,
       roomId: 'cafe',
       interactive: true,
     },
     {
       id: 'cafe-couch',
       propType: 'lounge_couch',
-      tileX: 10,
-      tileY: 10,
+      tileX: 9,
+      tileY: 11,
       roomId: 'cafe',
       interactive: true,
       options: { accentColor: '#e89c4a' },
@@ -483,8 +483,8 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'cafe-snack',
       propType: 'snack_shelf',
-      tileX: 10,
-      tileY: 12,
+      tileX: 7,
+      tileY: 8,
       roomId: 'cafe',
       interactive: true,
     },
@@ -492,14 +492,14 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
       id: 'cafe-plant',
       propType: 'plant_monstera',
       tileX: 11,
-      tileY: 8,
+      tileY: 11,
       roomId: 'cafe',
       interactive: false,
     },
     {
       id: 'cafe-lamp-1',
       propType: 'pendant_lamp',
-      tileX: 7,
+      tileX: 8,
       tileY: 10,
       roomId: 'cafe',
       interactive: false,
@@ -515,11 +515,11 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
       options: { accentColor: '#ffd68c' },
     },
 
-    // OPS / RELEASE suite (x=12..16, y=8..12, doorway at x=13..14)
+    // OPS / RELEASE suite (x=12..16, y=8..12)
     {
       id: 'ops-desk-1',
       propType: 'workstation_dual',
-      tileX: 13,
+      tileX: 12,
       tileY: 9,
       roomId: 'ops',
       interactive: true,
@@ -546,7 +546,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
     {
       id: 'ops-plant',
       propType: 'plant_fiddle',
-      tileX: 12,
+      tileX: 14,
       tileY: 12,
       roomId: 'ops',
       interactive: false,
@@ -555,7 +555,7 @@ export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
       id: 'ops-lamp',
       propType: 'pendant_lamp',
       tileX: 14,
-      tileY: 10,
+      tileY: 11,
       roomId: 'ops',
       interactive: false,
       options: { accentColor: '#ffd382' },
@@ -1779,6 +1779,9 @@ export class StudioSimulation {
       }
     }
 
+    // Project light onto the floor and walls before placing opaque furniture and agents.
+    renderIsoLightingLayer(isoCtx, this.layout, lighting, this.frameTick, roomOptions);
+
     // Pass 3: Unified Back-to-Front Painter's Sort (partitions + split props + 3/4 avatars)
     type IsoRenderItem =
       | {
@@ -1985,10 +1988,7 @@ export class StudioSimulation {
       );
     }
 
-    // Pass 4: Sculpted 2:1 isometric window sun/moonbeams + elliptical floor light pools
-    renderIsoLightingLayer(isoCtx, this.layout, lighting, this.frameTick, roomOptions);
-
-    // Crisp floating pixel nameplates rendered above atmospheric tint for legibility
+    // Pass 4: Nameplates above the scene
     for (const actor of this.actors.values()) {
       const isSelected = options.selectedAgentId === actor.agentId;
       const isHovered = options.hoveredAgentId === actor.agentId;
