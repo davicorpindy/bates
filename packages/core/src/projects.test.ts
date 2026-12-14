@@ -9,6 +9,7 @@ import {
   inferProjectName,
   loadProjectsRegistry,
   registerProject,
+  renameProject,
   resolveProjectsRegistryPath,
   saveProjectsRegistry,
   setActiveProject,
@@ -226,5 +227,33 @@ describe('@bureauhaus/core projects registry', () => {
 
     const registeredFallback = await registerProject({ repoPath: emptyPkgRepo }, registryFile);
     expect(registeredFallback.project.name).toBe('missing-pkg-repo');
+  });
+
+  it('renames a registered project atomically and rejects blank names or missing IDs', async () => {
+    const dir = await makeTempDir();
+    const registryFile = path.join(dir, 'projects.json');
+    const repoDir = path.join(dir, 'gamma');
+    await fs.mkdir(repoDir, { recursive: true });
+
+    const created = await registerProject({ repoPath: repoDir, name: 'Gamma Initial' }, registryFile);
+
+    const renamed = await renameProject(created.project.id, '  Gamma Renamed  ', registryFile);
+    expect(renamed.project.name).toBe('Gamma Renamed');
+    expect(renamed.project.repo_path).toBe(created.project.repo_path);
+    expect(renamed.project.created_at).toBe(created.project.created_at);
+    expect(renamed.registry.projects[0]?.name).toBe('Gamma Renamed');
+
+    const reloaded = await loadProjectsRegistry(registryFile);
+    expect(reloaded.projects[0]?.name).toBe('Gamma Renamed');
+
+    await expect(renameProject(created.project.id, '   ', registryFile)).rejects.toSatisfy(
+      (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+    );
+    await expect(renameProject('', 'Valid Name', registryFile)).rejects.toSatisfy(
+      (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+    );
+    await expect(renameProject('non-existent', 'Valid Name', registryFile)).rejects.toSatisfy(
+      (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
+    );
   });
 });
