@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
 import {
@@ -822,5 +825,147 @@ describe('@bureauhaus/cli update-checker', () => {
     });
     expect(npmEnoentRes.exitCode).toBe(1);
     expect(npmEnoentStderr.join('\n')).toContain('npm install -g @bureauhaus/cli@latest');
+  });
+
+  it('delegates git-clone post-pull steps to scripts/update-steps.mjs when present and propagates failures', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-git-bootstrap-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.mkdir(path.join(gitCloneDir, 'scripts'));
+    const scriptPath = path.join(gitCloneDir, 'scripts', 'update-steps.mjs');
+    await fs.writeFile(scriptPath, '// bootstrap script placeholder\n', 'utf8');
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.9.4-dev' }),
+      'utf8',
+    );
+
+    // (a) Delegates to process.execPath + scripts/update-steps.mjs (not npm directly)
+    const delegatedCalls: Array<{ cmd: string; args: string[]; cwd: string }> = [];
+    const delegatedRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.3-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args, cwd) => {
+        delegatedCalls.push({ cmd, args, cwd });
+        if (cmd === process.execPath) {
+          return { exitCode: 0, stdout: 'Running: npm install\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: () => undefined,
+    });
+    expect(delegatedRes.exitCode).toBe(0);
+    expect(delegatedRes.updated).toBe(true);
+    expect(delegatedRes.linked).toBe(true);
+    expect(delegatedRes.new_version).toBe('0.9.4-dev');
+    expect(delegatedCalls).toEqual([
+      { cmd: 'git', args: ['status', '--porcelain'], cwd: gitCloneDir },
+      { cmd: 'git', args: ['pull', '--ff-only'], cwd: gitCloneDir },
+      {
+        cmd: process.execPath,
+        args: [scriptPath, '--repo', gitCloneDir],
+        cwd: gitCloneDir,
+      },
+    ]);
+    expect(delegatedCalls.some((c) => c.cmd === 'npm' || c.cmd === 'npm.cmd')).toBe(false);
+
+    // Passes --no-link when requested
+    const noLinkCalls: Array<{ cmd: string; args: string[] }> = [];
+    const noLinkRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.3-dev',
+      noLink: true,
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        noLinkCalls.push({ cmd, args });
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: () => undefined,
+    });
+    expect(noLinkRes.exitCode).toBe(0);
+    expect(noLinkRes.linked).toBe(false);
+    expect(noLinkCalls[2]).toEqual({
+      cmd: process.execPath,
+      args: [scriptPath, '--repo', gitCloneDir, '--no-link'],
+    });
+
+    // (c) Failing script exit code is propagated and manual fallback hint is shown
+    const failStderr: string[] = [];
+    const failRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.3-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd) => {
+        if (cmd === process.execPath) {
+          return { exitCode: 2, stdout: '', stderr: 'npm run build exited with status 2' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: (line) => failStderr.push(line),
+    });
+    expect(failRes.exitCode).toBe(2);
+    expect(failRes.updated).toBe(false);
+    const failErrText = failStderr.join('\n');
+    expect(failErrText).toContain('npm run build exited with status 2');
+    expect(failErrText).toContain(
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+    );
+
+    // (b) Falls back to in-process steps when scripts/update-steps.mjs is missing
+    await fs.rm(scriptPath);
+    const fallbackCalls: string[] = [];
+    const fallbackRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.3-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        fallbackCalls.push(`${cmd} ${args.join(' ')}`);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: () => undefined,
+    });
+    expect(fallbackRes.exitCode).toBe(0);
+    expect(fallbackRes.updated).toBe(true);
+    expect(fallbackCalls).toEqual([
+      'git status --porcelain',
+      'git pull --ff-only',
+      'npm install',
+      'npm run build',
+      'npm run build:web',
+      'npm link --workspace=@bureauhaus/cli',
+    ]);
+  });
+
+  it('executes scripts/update-steps.mjs --dry-run and prints expected Running: steps without running npm', async () => {
+    const execFileAsync = promisify(execFile);
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const scriptPath = path.join(repoRoot, 'scripts', 'update-steps.mjs');
+    const tmpRepo = await makeTempDir('bureauhaus-dry-run-');
+
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--repo', tmpRepo, '--dry-run'],
+      { cwd: repoRoot },
+    );
+    expect(stderr).toBe('');
+    const lines = stdout.trim().split(/\r?\n/);
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/^Running: npm(?:\.cmd)? install$/);
+    expect(lines[1]).toMatch(/^Running: npm(?:\.cmd)? run build$/);
+    expect(lines[2]).toMatch(/^Running: npm(?:\.cmd)? run build:web$/);
+    expect(lines[3]).toMatch(/^Running: npm(?:\.cmd)? link --workspace=@bureauhaus\/cli$/);
+
+    const noLinkResult = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--repo', tmpRepo, '--no-link', '--dry-run'],
+      { cwd: repoRoot },
+    );
+    expect(noLinkResult.stderr).toBe('');
+    const noLinkLines = noLinkResult.stdout.trim().split(/\r?\n/);
+    expect(noLinkLines).toHaveLength(3);
   });
 });
