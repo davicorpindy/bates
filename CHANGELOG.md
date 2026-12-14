@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.2-dev]
+
+- Fixed: `b8s update` no longer aborts after `npm install` on git-clone installs — regenerated stale package-lock.json, updater now ignores/restores lockfile-only changes before `git pull --ff-only`, and lists offending files when the tree is genuinely dirty (t_068).
+
 ## [0.9.1-dev]
 
 ### CLI Shorthand & Self-Update (`t_064`, `t_065`, `t_066`, `t_067`)
