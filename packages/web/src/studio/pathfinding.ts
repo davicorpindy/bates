@@ -95,6 +95,17 @@ export function canTraverseStep(
   from: GridPoint,
   to: GridPoint,
 ): boolean {
+  if (
+    !Number.isInteger(from.x) ||
+    !Number.isInteger(from.y) ||
+    !Number.isInteger(to.x) ||
+    !Number.isInteger(to.y)
+  ) {
+    return false;
+  }
+  if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) !== 1) {
+    return false;
+  }
   if (!isTileWalkable(grid, from.x, from.y) || !isTileWalkable(grid, to.x, to.y)) {
     return false;
   }
@@ -103,13 +114,7 @@ export function canTraverseStep(
   }
   const fromZone = getTileZone(grid, from.x, from.y);
   const toZone = getTileZone(grid, to.x, to.y);
-  if (
-    fromZone !== null &&
-    toZone !== null &&
-    fromZone !== toZone &&
-    fromZone !== 'corridor' &&
-    toZone !== 'corridor'
-  ) {
+  if (fromZone !== toZone && fromZone !== 'corridor' && toZone !== 'corridor') {
     return false;
   }
   return true;
@@ -179,7 +184,82 @@ export function buildIsoWalkableGrid(
     }
   }
 
-  // 3. Enforce low glass interior partitions while keeping suite doorways open
+  // 3. Mark solid isometric prop footprints non-walkable before cutting doorways
+  // so an open doorway edge is never placed across a solid prop.
+  const propsList = extraProps ?? isoLayout.props ?? [];
+  for (const prop of propsList) {
+    const spec = ISO_PROP_CATALOG[prop.propType];
+    if (spec.walkable) {
+      continue;
+    }
+    for (let dy = 0; dy < spec.footprintD; dy += 1) {
+      for (let dx = 0; dx < spec.footprintW; dx += 1) {
+        setTile(prop.tileX + dx, prop.tileY + dy, false);
+      }
+    }
+  }
+
+  const isCellWalkable = (x: number, y: number): boolean => cells[y]?.[x] === true;
+  const isOpenCorridorDoorway = (
+    room: IsoStudioLayout['rooms'][number] | undefined,
+    tx: number,
+    gy: number,
+  ): boolean => {
+    if (!room) {
+      return false;
+    }
+    const topZone = zones[gy - 1]?.[tx] ?? null;
+    const botZone = zones[gy]?.[tx] ?? null;
+    const connectsRoomToCorridor =
+      (topZone === room.id && botZone === 'corridor') ||
+      (topZone === 'corridor' && botZone === room.id);
+    if (!connectsRoomToCorridor) {
+      return false;
+    }
+    if (!isCellWalkable(tx, gy - 1) || !isCellWalkable(tx, gy)) {
+      return false;
+    }
+    return room.doorways.some(
+      (door) => tx >= door.startTile && tx < door.startTile + door.widthTiles,
+    );
+  };
+
+  // 4. Block ALL suite-to-suite boundaries and all non-doorway suite-to-corridor edges,
+  // independent of whether visual partition segments span the full wall length.
+  const minX = Math.max(0, Math.floor(isoLayout.interiorMinGx));
+  const maxX = Math.min(width, Math.ceil(isoLayout.interiorMaxGx));
+  const minY = Math.max(0, Math.floor(isoLayout.interiorMinGy));
+  const maxY = Math.min(height, Math.ceil(isoLayout.interiorMaxGy));
+
+  for (let ty = minY; ty < maxY; ty += 1) {
+    for (let tx = minX; tx < maxX; tx += 1) {
+      const zoneHere = zones[ty]?.[tx] ?? null;
+
+      if (tx + 1 < maxX) {
+        const zoneRight = zones[ty]?.[tx + 1] ?? null;
+        if (zoneHere !== zoneRight) {
+          blockedEdges.add(edgeKey(tx, ty, tx + 1, ty));
+        }
+      }
+
+      if (ty + 1 < maxY) {
+        const zoneBelow = zones[ty + 1]?.[tx] ?? null;
+        if (zoneHere !== zoneBelow) {
+          if (zoneHere !== 'corridor' && zoneBelow !== 'corridor') {
+            blockedEdges.add(edgeKey(tx, ty, tx, ty + 1));
+          } else {
+            const roomId = zoneHere === 'corridor' ? zoneBelow : zoneHere;
+            const room = roomId ? roomsById.get(roomId) : undefined;
+            if (!isOpenCorridorDoorway(room, tx, ty + 1)) {
+              blockedEdges.add(edgeKey(tx, ty, tx, ty + 1));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Also enforce any explicit interior partition segments from the layout
   for (const seg of isoLayout.partitions) {
     const room = roomsById.get(seg.roomId);
     if (seg.orientation === 'NW') {
@@ -187,11 +267,7 @@ export function buildIsoWalkableGrid(
       const startTx = Math.floor(seg.gx);
       const endTx = Math.ceil(seg.gx + seg.lengthTiles);
       for (let tx = startTx; tx < endTx; tx += 1) {
-        const inDoorway =
-          room?.doorways.some(
-            (door) => tx >= door.startTile && tx < door.startTile + door.widthTiles,
-          ) ?? false;
-        if (!inDoorway) {
+        if (!isOpenCorridorDoorway(room, tx, gy)) {
           blockedEdges.add(edgeKey(tx, gy - 1, tx, gy));
         }
       }
@@ -203,20 +279,6 @@ export function buildIsoWalkableGrid(
     const endTy = Math.ceil(seg.gy + seg.lengthTiles);
     for (let ty = startTy; ty < endTy; ty += 1) {
       blockedEdges.add(edgeKey(gx - 1, ty, gx, ty));
-    }
-  }
-
-  // 4. Mark solid isometric prop footprints non-walkable (walkable props remain open)
-  const propsList = extraProps ?? isoLayout.props ?? [];
-  for (const prop of propsList) {
-    const spec = ISO_PROP_CATALOG[prop.propType];
-    if (spec.walkable) {
-      continue;
-    }
-    for (let dy = 0; dy < spec.footprintD; dy += 1) {
-      for (let dx = 0; dx < spec.footprintW; dx += 1) {
-        setTile(prop.tileX + dx, prop.tileY + dy, false);
-      }
     }
   }
 
@@ -434,28 +496,45 @@ export function findGridPath(
     return [];
   }
 
-  // Goal is blocked: select the reachable tile closest to goalTile.
-  let bestIdx = -1;
-  let bestManhattan = Number.POSITIVE_INFINITY;
-  let bestEuclideanSq = Number.POSITIVE_INFINITY;
+  // Goal is blocked: select the reachable tile closest to goalTile,
+  // preferring tiles inside the goal's own zone so paths never stop on the
+  // opposite side of a partition wall.
+  const goalZone = getTileZone(grid, goal.x, goal.y);
+  const pickBestReachable = (requireGoalZone: boolean): number => {
+    let bestIdx = -1;
+    let bestManhattan = Number.POSITIVE_INFINITY;
+    let bestEuclideanSq = Number.POSITIVE_INFINITY;
 
-  for (const idx of queue) {
-    const px = idx % width;
-    const py = Math.floor(idx / width);
-    const dx = px - goal.x;
-    const dy = py - goal.y;
-    const manhattan = Math.abs(dx) + Math.abs(dy);
-    const euclideanSq = dx * dx + dy * dy;
+    for (const idx of queue) {
+      const px = idx % width;
+      const py = Math.floor(idx / width);
+      if (requireGoalZone && goalZone !== null && getTileZone(grid, px, py) !== goalZone) {
+        continue;
+      }
+      const dx = px - goal.x;
+      const dy = py - goal.y;
+      const manhattan = Math.abs(dx) + Math.abs(dy);
+      const euclideanSq = dx * dx + dy * dy;
 
-    if (
-      manhattan < bestManhattan ||
-      (manhattan === bestManhattan && euclideanSq < bestEuclideanSq)
-    ) {
-      bestManhattan = manhattan;
-      bestEuclideanSq = euclideanSq;
-      bestIdx = idx;
+      if (
+        manhattan < bestManhattan ||
+        (manhattan === bestManhattan && euclideanSq < bestEuclideanSq)
+      ) {
+        bestManhattan = manhattan;
+        bestEuclideanSq = euclideanSq;
+        bestIdx = idx;
+      }
     }
-  }
+    return bestIdx;
+  };
+
+  const bestIdx =
+    goalZone !== null
+      ? (() => {
+          const sameZoneIdx = pickBestReachable(true);
+          return sameZoneIdx !== -1 ? sameZoneIdx : pickBestReachable(false);
+        })()
+      : pickBestReachable(false);
 
   if (bestIdx === -1) {
     return [];
@@ -542,42 +621,62 @@ export function resolveIsoPropApproachTile(
     candidates.push({ x: prop.tileX + dx, y: prop.tileY - 1 });
   }
 
-  // First pass: walkable tile inside the prop's room (and not separated by a glass partition)
+  const isPropSideClear = (pt: GridPoint): boolean => {
+    if (pt.y === frontY) {
+      return !grid.blockedEdges?.has(edgeKey(pt.x, frontY - 1, pt.x, pt.y));
+    }
+    if (pt.y === prop.tileY - 1) {
+      return !grid.blockedEdges?.has(edgeKey(pt.x, prop.tileY, pt.x, pt.y));
+    }
+    if (pt.x === prop.tileX + w) {
+      return !grid.blockedEdges?.has(edgeKey(prop.tileX + w - 1, pt.y, pt.x, pt.y));
+    }
+    if (pt.x === prop.tileX - 1) {
+      return !grid.blockedEdges?.has(edgeKey(prop.tileX, pt.y, pt.x, pt.y));
+    }
+    return true;
+  };
+
+  // First pass: walkable tile inside the prop's own room without crossing a partition
+  for (const pt of candidates) {
+    if (!isTileWalkable(grid, pt.x, pt.y)) {
+      continue;
+    }
+    if (getTileZone(grid, pt.x, pt.y) !== prop.roomId) {
+      continue;
+    }
+    if (isPropSideClear(pt)) {
+      return pt;
+    }
+  }
+
+  // Second pass: adjacent walkable candidate strictly within the prop's room or corridor
   for (const pt of candidates) {
     if (!isTileWalkable(grid, pt.x, pt.y)) {
       continue;
     }
     const ptZone = getTileZone(grid, pt.x, pt.y);
-    if (ptZone !== prop.roomId) {
+    if (ptZone !== prop.roomId && ptZone !== 'corridor') {
       continue;
     }
-    const adjacentToRoom =
-      pt.y === frontY
-        ? !grid.blockedEdges?.has(edgeKey(pt.x, frontY - 1, pt.x, frontY))
-        : true;
-    if (adjacentToRoom) {
+    if (isPropSideClear(pt)) {
       return pt;
     }
   }
 
-  // Second pass: any walkable adjacent candidate
-  for (const pt of candidates) {
-    if (isTileWalkable(grid, pt.x, pt.y)) {
-      return pt;
-    }
-  }
-
-  // Third pass: Manhattan radius fallback around prop anchor
-  for (let radius = 1; radius <= 3; radius += 1) {
-    for (let dy = radius; dy >= -radius; dy -= 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        if (Math.abs(dx) + Math.abs(dy) !== radius) {
-          continue;
-        }
-        const cx = prop.tileX + dx;
-        const cy = prop.tileY + dy;
-        if (isTileWalkable(grid, cx, cy)) {
-          return { x: cx, y: cy };
+  // Third pass: Manhattan radius fallback strictly within the prop's room, then corridor
+  for (const allowedZone of [prop.roomId, 'corridor'] as const) {
+    for (let radius = 1; radius <= 3; radius += 1) {
+      for (let dy = radius; dy >= -radius; dy -= 1) {
+        for (let dx = -radius; dx <= radius; dx += 1) {
+          if (Math.abs(dx) + Math.abs(dy) !== radius) {
+            continue;
+          }
+          const cx = prop.tileX + dx;
+          const cy = prop.tileY + dy;
+          if (isTileWalkable(grid, cx, cy) && getTileZone(grid, cx, cy) === allowedZone) {
+            return { x: cx, y: cy };
+          }
         }
       }
     }
