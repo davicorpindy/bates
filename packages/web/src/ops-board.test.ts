@@ -2,9 +2,14 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
-import { App } from './App.js';
+import {
+  App,
+  applySseEventPreservingGovernance,
+  extractDecisionTitleFromEvent,
+} from './App.js';
 import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
+import { formatDecisionAlertToast } from './components/GovernanceBanner.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
@@ -567,5 +572,214 @@ describe('Ops Board pure state & projection helpers', () => {
       }),
     );
     expect(newCardMarkup).toContain('<option value="backlog">Backlog</option>');
+  });
+
+  it('renders WorkMetricsBadge on timed OpsBoard cards (in_progress, review, blocked, done) and omits on untimed/ready cards', () => {
+    const state = createDemoBoardData(1_700_000_000_000);
+    const inProgressCard = state.cards.find((c) => c.column === 'in_progress')!;
+    const reviewCard = state.cards.find((c) => c.column === 'review')!;
+    const blockedCard = state.cards.find((c) => c.column === 'blocked')!;
+    const doneCard = state.cards.find((c) => c.column === 'done')!;
+    const readyCard = state.cards.find((c) => c.column === 'ready')!;
+
+    const boardMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: [inProgressCard, reviewCard, blockedCard, doneCard, readyCard],
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        workMetricsByCardId: {
+          [inProgressCard.id]: {
+            started_at: '2026-12-14T10:00:00.000Z',
+            elapsed_ms: 45 * 60_000,
+            active_work_ms: 30 * 60_000,
+            waiting_ms: 15 * 60_000,
+          },
+          [reviewCard.id]: {
+            started_at: '2026-12-14T09:00:00.000Z',
+            elapsed_ms: 60 * 60_000,
+            active_work_ms: 50 * 60_000,
+            waiting_ms: 0,
+          },
+          [blockedCard.id]: {
+            started_at: '2026-12-14T08:00:00.000Z',
+            elapsed_ms: 90 * 60_000,
+            active_work_ms: 20 * 60_000,
+            waiting_ms: 70 * 60_000,
+          },
+          [doneCard.id]: {
+            started_at: '2026-12-14T07:00:00.000Z',
+            completed_at: '2026-12-14T08:15:00.000Z',
+            elapsed_ms: 75 * 60_000,
+            active_work_ms: 75 * 60_000,
+            waiting_ms: 0,
+          },
+          // Even if a ready card had metrics, OpsBoard only renders badges on in_progress/done/review/blocked
+          [readyCard.id]: {
+            elapsed_ms: 10 * 60_000,
+            active_work_ms: 5 * 60_000,
+          },
+        },
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+
+    const badgeMatches = boardMarkup.match(/data-testid="work-metrics-badge"/g) ?? [];
+    expect(badgeMatches).toHaveLength(4);
+    expect(boardMarkup).toContain('30m');
+    expect(boardMarkup).toContain('wait 15m');
+    expect(boardMarkup).toContain('50m');
+    expect(boardMarkup).toContain('wait 1h 10m');
+    expect(boardMarkup).toContain('1h 15m');
+  });
+
+  it('renders CardCompletionSummaryPanel in CardModal only when completion summary or timing metrics exist', () => {
+    const state = createDemoBoardData(1_700_000_000_000);
+    const doneCard = state.cards.find((c) => c.column === 'done')!;
+    const readyCard = state.cards.find((c) => c.column === 'ready')!;
+
+    const withMetricsMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: doneCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: true,
+        nowMs: 1_700_000_000_000,
+        workMetrics: {
+          completion_summary: 'Completed shell wiring with full vitest verification.',
+          started_at: '2026-12-14T10:00:00.000Z',
+          completed_at: '2026-12-14T11:10:00.000Z',
+          active_work_ms: 55 * 60_000,
+          waiting_ms: 15 * 60_000,
+          elapsed_ms: 70 * 60_000,
+        },
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+
+    expect(withMetricsMarkup).toContain('data-testid="card-completion-summary-panel"');
+    expect(withMetricsMarkup).toContain('data-testid="card-completion-summary-text"');
+    expect(withMetricsMarkup).toContain(
+      'Completed shell wiring with full vitest verification.',
+    );
+    expect(withMetricsMarkup).toContain('55m');
+    expect(withMetricsMarkup).toContain('15m');
+    expect(withMetricsMarkup).toContain('1h 10m');
+
+    const withoutMetricsMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: readyCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: true,
+        nowMs: 1_700_000_000_000,
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+
+    expect(withoutMetricsMarkup).not.toContain('data-testid="card-completion-summary-panel"');
+  });
+
+  it('preserves and updates pending_decisions across SSE events and formats governance decision alert toasts', () => {
+    const base = createDemoBoardData(1_700_000_000_000);
+    const baseSeq = base.snapshot.latest_event_seq;
+
+    const proposedEvent: EventRecord = {
+      seq: baseSeq + 1,
+      id: 'evt_dec_proposed',
+      event_type: 'decision.proposed',
+      entity_type: 'decision',
+      entity_id: 'dec_100',
+      actor_type: 'agent',
+      actor_id: 'core-engineer',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: JSON.stringify({
+        id: 'dec_100',
+        title: 'Enforce strict token permissions',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'invariant',
+        rule_key: 'auth-permissions',
+      }),
+      payload_json: '{}',
+      created_at: '2026-12-14T12:00:00.000Z',
+    };
+
+    const afterProposed = applySseEventPreservingGovernance(base, proposedEvent);
+    expect(afterProposed.snapshot.pending_decisions).toHaveLength(1);
+    expect(afterProposed.snapshot.pending_decisions?.[0]?.id).toBe('dec_100');
+    expect(extractDecisionTitleFromEvent(proposedEvent)).toBe(
+      'Enforce strict token permissions',
+    );
+    expect(
+      formatDecisionAlertToast(
+        proposedEvent.event_type,
+        extractDecisionTitleFromEvent(proposedEvent),
+      ),
+    ).toContain('Enforce strict token permissions');
+
+    // Subsequent card event must NOT wipe pending_decisions
+    const readyCard = afterProposed.cards.find((c) => c.column === 'ready')!;
+    const cardMovedEvent: EventRecord = {
+      seq: baseSeq + 2,
+      id: 'evt_card_moved_keep_gov',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: readyCard.id,
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: readyCard.column, version: readyCard.version }),
+      after_json: JSON.stringify({
+        ...readyCard,
+        column: 'backlog',
+        version: readyCard.version + 1,
+      }),
+      payload_json: '{}',
+      created_at: '2026-12-14T12:01:00.000Z',
+    };
+
+    const afterCardMove = applySseEventPreservingGovernance(
+      afterProposed,
+      cardMovedEvent,
+    );
+    expect(afterCardMove.snapshot.pending_decisions).toHaveLength(1);
+    expect(afterCardMove.snapshot.pending_decisions?.[0]?.id).toBe('dec_100');
+
+    // Approving the decision clears it from pending_decisions
+    const approvedEvent: EventRecord = {
+      seq: baseSeq + 3,
+      id: 'evt_dec_approved',
+      event_type: 'decision.approved',
+      entity_type: 'decision',
+      entity_id: 'dec_100',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: JSON.stringify({ id: 'dec_100', status: 'active' }),
+      payload_json: '{}',
+      created_at: '2026-12-14T12:02:00.000Z',
+    };
+
+    const afterApproved = applySseEventPreservingGovernance(
+      afterCardMove,
+      approvedEvent,
+    );
+    expect(afterApproved.snapshot.pending_decisions).toEqual([]);
   });
 });

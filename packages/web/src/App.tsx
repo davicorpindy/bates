@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { EventRecord, Receipt } from '@bureauhaus/core';
+import type {
+  DecisionScope,
+  DecisionStatus,
+  EventRecord,
+  PendingDecisionSummary,
+  Receipt,
+} from '@bureauhaus/core';
 import {
   BookOpen,
   FolderGit2,
@@ -26,7 +32,6 @@ import {
   type HealthStatusUpdate,
   type OpsBoardColumn,
   type OpsBoardState,
-  type ProjectSummary,
   applySseEventToSnapshot,
   buildOccMovePayload,
   createCardOnServer,
@@ -36,6 +41,8 @@ import {
   fetchHealthStatus,
   fetchOpsBoardState,
   fetchProjects,
+  fetchRecentEvents,
+  fetchWorkHoursMetrics,
   filterCards,
   getDepartmentHue,
   hasServerVersionMismatch,
@@ -45,20 +52,35 @@ import {
   switchProjectOnServer,
 } from './api/client.js';
 import { ActivityLog } from './components/ActivityLog.js';
+import { AuthModal } from './components/AuthModal.js';
 import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
+import {
+  GovernanceBanner,
+  countPendingDecisions,
+  formatDecisionAlertToast,
+} from './components/GovernanceBanner.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import { SetupGuideModal } from './components/SetupGuideModal.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
+import type { WorkMetricsCardInput } from './components/WorkMetricsBadge.js';
+import {
+  STORAGE_AUTH_TOKEN_KEY,
+  isLoopbackApiOrigin,
+  useAuthRecovery,
+} from './hooks/useAuthRecovery.js';
+import {
+  readProjectIdFromSearch,
+  useProjectSync,
+} from './hooks/useProjectSync.js';
 
 type ActiveView = 'board' | 'studio' | 'decisions' | 'releases';
 type ThemeMode = 'dark' | 'light';
 
 const STORAGE_THEME = 'bureauhaus.theme';
 const STORAGE_RGB_FRINGE = 'bureauhaus.rgb_fringe';
-const STORAGE_TOKEN = 'bureauhaus.auth_token';
 const STORAGE_BASE_URL = 'bureauhaus.api_base_url';
 
 function readStorage(key: string, fallback: string): string {
@@ -83,6 +105,148 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+function safeParseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parsePendingDecisionSummary(
+  obj: Record<string, unknown> | null,
+  fallbackId: string,
+  fallbackStatus: DecisionStatus,
+): PendingDecisionSummary | null {
+  if (!obj) {
+    return null;
+  }
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const ruleKind = typeof obj.rule_kind === 'string' ? obj.rule_kind.trim() : '';
+  const ruleKey = typeof obj.rule_key === 'string' ? obj.rule_key.trim() : '';
+  const rawScope = obj.scope;
+  const scope: DecisionScope | null =
+    rawScope === 'global' ||
+    rawScope === 'repo' ||
+    rawScope === 'department' ||
+    rawScope === 'model'
+      ? rawScope
+      : null;
+  const rawStatus = obj.status;
+  const status: DecisionStatus =
+    rawStatus === 'proposed' ||
+    rawStatus === 'conflict' ||
+    rawStatus === 'active' ||
+    rawStatus === 'retired'
+      ? rawStatus
+      : fallbackStatus;
+  if (title.length === 0 || scope === null || ruleKind.length === 0 || ruleKey.length === 0) {
+    return null;
+  }
+  return {
+    id: typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id : fallbackId,
+    title,
+    scope,
+    scope_target:
+      typeof obj.scope_target === 'string' && obj.scope_target.trim().length > 0
+        ? obj.scope_target
+        : null,
+    status,
+    rule_kind: ruleKind,
+    rule_key: ruleKey,
+  };
+}
+
+export function applySseEventPreservingGovernance(
+  prev: OpsBoardState,
+  event: EventRecord,
+): OpsBoardState {
+  const next = applySseEventToSnapshot(prev, event);
+  if (next === prev) {
+    return prev;
+  }
+  let nextPending = prev.snapshot.pending_decisions;
+  if (event.event_type === 'decision.approved' || event.event_type === 'decision.retired') {
+    if (nextPending !== undefined) {
+      nextPending = nextPending.filter((d) => d.id !== event.entity_id);
+    }
+  } else if (
+    event.event_type === 'decision.proposed' ||
+    event.event_type === 'decision.conflict'
+  ) {
+    const fallbackStatus: DecisionStatus =
+      event.event_type === 'decision.conflict' ? 'conflict' : 'proposed';
+    const parsed = parsePendingDecisionSummary(
+      safeParseJsonRecord(event.after_json),
+      event.entity_id,
+      fallbackStatus,
+    );
+    if (parsed) {
+      const existing = nextPending ?? [];
+      nextPending = [
+        ...existing.filter((d) => d.id !== parsed.id),
+        parsed,
+      ];
+    }
+  }
+  return {
+    ...next,
+    snapshot: {
+      ...next.snapshot,
+      ...(nextPending !== undefined ? { pending_decisions: nextPending } : {}),
+    },
+  };
+}
+
+export function extractDecisionTitleFromEvent(event: EventRecord): string | null {
+  const afterObj = safeParseJsonRecord(event.after_json);
+  if (afterObj && typeof afterObj.title === 'string' && afterObj.title.trim().length > 0) {
+    return afterObj.title.trim();
+  }
+  const payloadObj = safeParseJsonRecord(event.payload_json);
+  if (payloadObj && typeof payloadObj.title === 'string' && payloadObj.title.trim().length > 0) {
+    return payloadObj.title.trim();
+  }
+  return null;
+}
+
+function extractCompletionSummaryFromEvent(
+  event: EventRecord,
+): { cardId: string; summary: string } | null {
+  if (event.entity_type !== 'card') {
+    return null;
+  }
+  const afterObj = safeParseJsonRecord(event.after_json);
+  if (
+    afterObj &&
+    typeof afterObj.completion_summary === 'string' &&
+    afterObj.completion_summary.trim().length > 0
+  ) {
+    return {
+      cardId: event.entity_id,
+      summary: afterObj.completion_summary.trim(),
+    };
+  }
+  const payloadObj = safeParseJsonRecord(event.payload_json);
+  if (
+    payloadObj &&
+    typeof payloadObj.summary === 'string' &&
+    payloadObj.summary.trim().length > 0
+  ) {
+    return {
+      cardId: event.entity_id,
+      summary: payloadObj.summary.trim(),
+    };
+  }
+  return null;
+}
+
 export function App() {
   const [activeView, setActiveView] = useState<ActiveView>('board');
   const [theme, setTheme] = useState<ThemeMode>(() =>
@@ -94,15 +258,13 @@ export function App() {
   const [authToken, setAuthToken] = useState<string>(() => {
     const metaToken = extractMetaBearerToken();
     if (metaToken.length > 0) {
-      writeStorage(STORAGE_TOKEN, metaToken);
+      writeStorage(STORAGE_AUTH_TOKEN_KEY, metaToken);
       return metaToken;
     }
-    return readStorage(STORAGE_TOKEN, '');
+    return readStorage(STORAGE_AUTH_TOKEN_KEY, '');
   });
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => readStorage(STORAGE_BASE_URL, ''));
 
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [loadedProjectKey, setLoadedProjectKey] = useState<string>('default');
   const [switchingProject, setSwitchingProject] = useState<boolean>(false);
   const [showAddProjectModal, setShowAddProjectModal] = useState<boolean>(false);
@@ -110,6 +272,9 @@ export function App() {
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
 
   const [boardState, setBoardState] = useState<OpsBoardState>(() => createDemoBoardData());
+  const [workMetricsByCardId, setWorkMetricsByCardId] = useState<
+    Record<string, WorkMetricsCardInput>
+  >({});
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('preview');
   const [loading, setLoading] = useState<boolean>(true);
   const [initialServerVersion, setInitialServerVersion] = useState<string | null>(null);
@@ -139,12 +304,49 @@ export function App() {
   const [decisionsRefreshSeq, setDecisionsRefreshSeq] = useState<number>(0);
   const [releasesRefreshSeq, setReleasesRefreshSeq] = useState<number>(0);
   const activeProjectKeyRef = useRef<string>('default');
+  const loadBoardRef = useRef<
+    (
+      targetProjectId?: string | null,
+      options?: { resetEvents?: boolean; silent?: boolean },
+    ) => Promise<void>
+  >(async () => undefined);
+
+  const {
+    recovering: recoveringAuth,
+    recoverLocalToken,
+    executeWithAuthRecovery,
+  } = useAuthRecovery({
+    authToken,
+    setAuthToken,
+    apiBaseUrl,
+    onNotice: setAuthNotice,
+    onOpenAuthModal: () => setShowAuthModal(true),
+  });
+
+  const {
+    projects,
+    activeProjectId,
+    refreshProjects,
+    selectActiveProject,
+    handleProjectSseEvent,
+  } = useProjectSync({
+    apiBaseUrl,
+    authToken,
+    fetchProjectsFn: (baseUrl) =>
+      executeWithAuthRecovery((token) => fetchProjects(baseUrl, token)),
+    onBoardReload: (projectId, opts) => {
+      setSelectedCardId(null);
+      return loadBoardRef.current(projectId, {
+        resetEvents: opts?.resetEvents ?? true,
+      });
+    },
+  });
 
   useEffect(() => {
     const metaToken = extractMetaBearerToken(document);
     if (metaToken.length > 0) {
       setAuthToken((prev) => (prev === metaToken ? prev : metaToken));
-      writeStorage(STORAGE_TOKEN, metaToken);
+      writeStorage(STORAGE_AUTH_TOKEN_KEY, metaToken);
     }
   }, []);
 
@@ -220,14 +422,88 @@ export function App() {
         setLoading(true);
       }
       try {
-        const live = await fetchOpsBoardState({
-          baseUrl: apiBaseUrl,
-          token: authToken,
-          projectId: effectiveProjectId,
-        });
+        const [live, metricsRes] = await Promise.all([
+          executeWithAuthRecovery((token) =>
+            fetchOpsBoardState({
+              baseUrl: apiBaseUrl,
+              token,
+              projectId: effectiveProjectId,
+            }),
+          ),
+          executeWithAuthRecovery((token) =>
+            fetchWorkHoursMetrics(apiBaseUrl, {
+              projectId: effectiveProjectId,
+              token,
+            }),
+          ).catch(() => null),
+        ]);
+
+        let resolvedEvents = live.events;
+        if (resolvedEvents.length === 0) {
+          try {
+            const recentRes = await executeWithAuthRecovery((token) =>
+              fetchRecentEvents(apiBaseUrl, {
+                limit: 50,
+                projectId: effectiveProjectId,
+                token,
+              }),
+            );
+            if (recentRes.events.length > 0) {
+              resolvedEvents = recentRes.events;
+            }
+          } catch {
+            // Keep empty events if /api/events backfill fails
+          }
+        }
+
         if (isSilent && activeProjectKeyRef.current !== targetKey) {
           return;
         }
+
+        const summariesByCard: Record<string, string> = {};
+        for (let idx = resolvedEvents.length - 1; idx >= 0; idx -= 1) {
+          const evt = resolvedEvents[idx];
+          if (!evt) {
+            continue;
+          }
+          const extracted = extractCompletionSummaryFromEvent(evt);
+          if (extracted) {
+            summariesByCard[extracted.cardId] = extracted.summary;
+          }
+        }
+
+        setWorkMetricsByCardId((prev) => {
+          const sameProject = loadedProjectKey === targetKey;
+          const next: Record<string, WorkMetricsCardInput> = sameProject
+            ? { ...prev }
+            : {};
+          if (metricsRes) {
+            for (const item of metricsRes.cards) {
+              const existingSummary = next[item.card_id]?.completion_summary;
+              const eventSummary = summariesByCard[item.card_id];
+              next[item.card_id] = {
+                started_at: item.started_at,
+                completed_at: item.completed_at,
+                elapsed_ms: item.elapsed_ms,
+                active_work_ms: item.active_work_ms,
+                waiting_ms: item.waiting_ms,
+                ...(eventSummary !== undefined
+                  ? { completion_summary: eventSummary }
+                  : existingSummary !== undefined
+                    ? { completion_summary: existingSummary }
+                    : {}),
+              };
+            }
+          }
+          for (const [cardId, summary] of Object.entries(summariesByCard)) {
+            next[cardId] = {
+              ...(next[cardId] ?? {}),
+              completion_summary: summary,
+            };
+          }
+          return next;
+        });
+
         setBoardState((prev) => ({
           ...live,
           receiptsByCard: {
@@ -244,13 +520,14 @@ export function App() {
             connectionMode !== 'preview' &&
             loadedProjectKey === targetKey
               ? prev.events
-              : live.events,
+              : resolvedEvents,
         }));
         setLoadedProjectKey(targetKey);
         setConnectionMode('live');
       } catch {
         if (!isSilent) {
           setConnectionMode('preview');
+          setWorkMetricsByCardId({});
           setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
         }
       } finally {
@@ -259,25 +536,30 @@ export function App() {
         }
       }
     },
-    [activeProjectId, apiBaseUrl, authToken, connectionMode, loadedProjectKey],
+    [
+      activeProjectId,
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      loadedProjectKey,
+    ],
   );
 
-  const loadBoardRef = useRef(loadBoard);
   loadBoardRef.current = loadBoard;
 
   const loadWorkspace = useCallback(async () => {
-    let resolvedProjectId: string | null | undefined = activeProjectId;
+    const preferredProjectId =
+      typeof window !== 'undefined'
+        ? readProjectIdFromSearch(window.location.search)
+        : activeProjectId;
+    let resolvedProjectId: string | null = preferredProjectId;
     try {
-      const projRes = await fetchProjects(apiBaseUrl, authToken);
-      setProjects(projRes.projects);
-      resolvedProjectId =
-        projRes.active_project_id ?? projRes.projects[0]?.id ?? null;
-      setActiveProjectId(resolvedProjectId);
+      resolvedProjectId = await refreshProjects(preferredProjectId);
     } catch {
       // Server may be offline or not expose /api/projects
     }
     await loadBoard(resolvedProjectId, { resetEvents: true });
-  }, [activeProjectId, apiBaseUrl, authToken, loadBoard]);
+  }, [activeProjectId, loadBoard, refreshProjects]);
 
   useEffect(() => {
     setInitialServerVersion(null);
@@ -335,9 +617,31 @@ export function App() {
       sinceSeq: Math.max(0, boardState.snapshot.latest_event_seq - 25),
       projectId: sseProjectId,
       onEvent: (event) => {
-        setBoardState((prev) => applySseEventToSnapshot(prev, event));
+        setBoardState((prev) => applySseEventPreservingGovernance(prev, event));
+        const extractedSummary = extractCompletionSummaryFromEvent(event);
+        if (extractedSummary) {
+          setWorkMetricsByCardId((prev) => ({
+            ...prev,
+            [extractedSummary.cardId]: {
+              ...(prev[extractedSummary.cardId] ?? {}),
+              completion_summary: extractedSummary.summary,
+            },
+          }));
+        }
         if (event.event_type.startsWith('decision.')) {
           setDecisionsRefreshSeq((seq) => seq + 1);
+          if (
+            event.event_type === 'decision.proposed' ||
+            event.event_type === 'decision.conflict'
+          ) {
+            showToast(
+              event.event_type === 'decision.conflict' ? 'error' : 'info',
+              formatDecisionAlertToast(
+                event.event_type,
+                extractDecisionTitleFromEvent(event),
+              ),
+            );
+          }
         }
         if (
           event.event_type.startsWith('release.') ||
@@ -346,6 +650,9 @@ export function App() {
           setReleasesRefreshSeq((seq) => seq + 1);
         }
         scheduleSilentRefresh();
+      },
+      onProjectEvent: (projectEvent) => {
+        void handleProjectSseEvent(projectEvent);
       },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
@@ -361,7 +668,13 @@ export function App() {
       }
       unsubscribe();
     };
-  }, [apiBaseUrl, loadedProjectKey, connectionMode === 'preview']);
+  }, [
+    apiBaseUrl,
+    loadedProjectKey,
+    connectionMode === 'preview',
+    handleProjectSseEvent,
+    showToast,
+  ]);
 
   const filteredCards = useMemo(
     () =>
@@ -395,9 +708,11 @@ export function App() {
       }
       setReceiptsLoading(true);
       try {
-        const list = await fetchCardReceipts(
-          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
-          cardId,
+        const list = await executeWithAuthRecovery((token) =>
+          fetchCardReceipts(
+            { baseUrl: apiBaseUrl, token, projectId: activeProjectId },
+            cardId,
+          ),
         );
         setBoardState((prev) => ({
           ...prev,
@@ -415,15 +730,53 @@ export function App() {
         setReceiptsLoading(false);
       }
     },
-    [activeProjectId, apiBaseUrl, authToken, connectionMode],
+    [activeProjectId, apiBaseUrl, connectionMode, executeWithAuthRecovery],
   );
 
   const handleSelectCard = useCallback(
     (card: BoardCardView) => {
       setSelectedCardId(card.id);
       void refreshReceiptsForCard(card.id);
+      if (
+        connectionMode !== 'preview' &&
+        (card.column === 'review' || card.column === 'done') &&
+        !workMetricsByCardId[card.id]?.completion_summary
+      ) {
+        void executeWithAuthRecovery((token) =>
+          fetchRecentEvents(apiBaseUrl, {
+            entityType: 'card',
+            entityId: card.id,
+            limit: 10,
+            projectId: activeProjectId,
+            token,
+          }),
+        )
+          .then((res) => {
+            for (const evt of res.events) {
+              const extracted = extractCompletionSummaryFromEvent(evt);
+              if (extracted) {
+                setWorkMetricsByCardId((prev) => ({
+                  ...prev,
+                  [card.id]: {
+                    ...(prev[card.id] ?? {}),
+                    completion_summary: extracted.summary,
+                  },
+                }));
+                break;
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
     },
-    [refreshReceiptsForCard],
+    [
+      activeProjectId,
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshReceiptsForCard,
+      workMetricsByCardId,
+    ],
   );
 
   const handleSelectCardId = useCallback(
@@ -488,17 +841,23 @@ export function App() {
 
       setMovingCardId(card.id);
       try {
-        const result = await patchCardWithOcc(
-          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
-          card.id,
-          payload,
-          activeProjectId,
+        const result = await executeWithAuthRecovery(
+          (token) =>
+            patchCardWithOcc(
+              { baseUrl: apiBaseUrl, token, projectId: activeProjectId },
+              card.id,
+              payload,
+              activeProjectId,
+            ),
+          {
+            authPromptNotice:
+              'Bearer token required to move or update cards on the local server.',
+          },
         );
-        setBoardState((prev) => applySseEventToSnapshot(prev, result.event));
+        setBoardState((prev) => applySseEventPreservingGovernance(prev, result.event));
       } catch (err) {
         if (err instanceof ApiRequestError && err.statusCode === 401) {
-          setAuthNotice('Bearer token required to move or update cards on the local server.');
-          setShowAuthModal(true);
+          // useAuthRecovery already opened AuthModal with notice
         } else if (err instanceof ApiRequestError && err.statusCode === 412) {
           showToast(
             'error',
@@ -515,7 +874,15 @@ export function App() {
         setMovingCardId(null);
       }
     },
-    [activeProjectId, apiBaseUrl, authToken, boardState.snapshot.latest_event_seq, connectionMode, loadBoard, showToast],
+    [
+      activeProjectId,
+      apiBaseUrl,
+      boardState.snapshot.latest_event_seq,
+      connectionMode,
+      executeWithAuthRecovery,
+      loadBoard,
+      showToast,
+    ],
   );
 
   const handleCreateCard = useCallback(
@@ -573,18 +940,23 @@ export function App() {
       }
 
       try {
-        const created = await createCardOnServer(
-          { baseUrl: apiBaseUrl, token: authToken, projectId: activeProjectId },
-          payload,
+        const created = await executeWithAuthRecovery(
+          (token) =>
+            createCardOnServer(
+              { baseUrl: apiBaseUrl, token, projectId: activeProjectId },
+              payload,
+            ),
+          {
+            authPromptNotice:
+              'Enter your Bureauhaus Bearer token to create cards.',
+          },
         );
-        setBoardState((prev) => applySseEventToSnapshot(prev, created.event));
+        setBoardState((prev) => applySseEventPreservingGovernance(prev, created.event));
         setShowNewCardModal(false);
         showToast('info', `Created ${created.card.id}`);
       } catch (err) {
         if (err instanceof ApiRequestError && err.statusCode === 401) {
           setShowNewCardModal(false);
-          setAuthNotice('Enter your Bureauhaus Bearer token to create cards.');
-          setShowAuthModal(true);
         } else {
           setCreateCardError(
             err instanceof Error ? err.message : 'Failed to create card',
@@ -594,7 +966,15 @@ export function App() {
         setCreatingCard(false);
       }
     },
-    [activeProjectId, apiBaseUrl, authToken, boardState.cards.length, boardState.snapshot.latest_event_seq, connectionMode, showToast],
+    [
+      activeProjectId,
+      apiBaseUrl,
+      boardState.cards.length,
+      boardState.snapshot.latest_event_seq,
+      connectionMode,
+      executeWithAuthRecovery,
+      showToast,
+    ],
   );
 
   const handleSwitchProject = useCallback(
@@ -604,23 +984,21 @@ export function App() {
       }
       setSwitchingProject(true);
       try {
-        const switched = await switchProjectOnServer(
-          apiBaseUrl,
-          authToken,
-          nextProjectId,
+        const switched = await executeWithAuthRecovery(
+          (token) => switchProjectOnServer(apiBaseUrl, token, nextProjectId),
+          {
+            authPromptNotice:
+              'Bearer token required to switch active project on the server.',
+          },
         );
         setSelectedCardId(null);
-        setActiveProjectId(switched.active_project_id);
-        const listRes = await fetchProjects(apiBaseUrl, authToken).catch(() => null);
-        if (listRes) {
-          setProjects(listRes.projects);
-        }
+        selectActiveProject(switched.active_project_id, { reloadBoard: false });
+        await refreshProjects(switched.active_project_id).catch(() => null);
         await loadBoard(switched.active_project_id, { resetEvents: true });
         showToast('info', `Switched project to ${switched.project.name}`);
       } catch (err) {
         if (err instanceof ApiRequestError && err.statusCode === 401) {
-          setAuthNotice('Bearer token required to switch active project on the server.');
-          setShowAuthModal(true);
+          // useAuthRecovery already opened AuthModal with notice
         } else {
           showToast(
             'error',
@@ -631,7 +1009,15 @@ export function App() {
         setSwitchingProject(false);
       }
     },
-    [activeProjectId, apiBaseUrl, authToken, loadBoard, showToast],
+    [
+      activeProjectId,
+      apiBaseUrl,
+      executeWithAuthRecovery,
+      loadBoard,
+      refreshProjects,
+      selectActiveProject,
+      showToast,
+    ],
   );
 
   const handleAddProject = useCallback(
@@ -639,26 +1025,28 @@ export function App() {
       setAddingProject(true);
       setAddProjectError(null);
       try {
-        const added = await registerProjectOnServer(apiBaseUrl, authToken, {
-          repo_path: payload.repo_path,
-          name: payload.name,
-          auto_init: true,
-          activate: true,
-        });
+        const added = await executeWithAuthRecovery(
+          (token) =>
+            registerProjectOnServer(apiBaseUrl, token, {
+              repo_path: payload.repo_path,
+              name: payload.name,
+              auto_init: true,
+              activate: true,
+            }),
+          {
+            authPromptNotice:
+              'Enter your Bureauhaus Bearer token to register a project.',
+          },
+        );
         setShowAddProjectModal(false);
         setSelectedCardId(null);
-        setActiveProjectId(added.project.id);
-        const listRes = await fetchProjects(apiBaseUrl, authToken).catch(() => null);
-        if (listRes) {
-          setProjects(listRes.projects);
-        }
+        selectActiveProject(added.project.id, { reloadBoard: false });
+        await refreshProjects(added.project.id).catch(() => null);
         await loadBoard(added.project.id, { resetEvents: true });
         showToast('info', `Added & activated project ${added.project.name}`);
       } catch (err) {
         if (err instanceof ApiRequestError && err.statusCode === 401) {
           setShowAddProjectModal(false);
-          setAuthNotice('Enter your Bureauhaus Bearer token to register a project.');
-          setShowAuthModal(true);
         } else {
           setAddProjectError(
             err instanceof Error ? err.message : 'Failed to register project',
@@ -668,13 +1056,22 @@ export function App() {
         setAddingProject(false);
       }
     },
-    [apiBaseUrl, authToken, loadBoard, showToast],
+    [
+      apiBaseUrl,
+      executeWithAuthRecovery,
+      loadBoard,
+      refreshProjects,
+      selectActiveProject,
+      showToast,
+    ],
   );
 
   const handleCardUpdatedFromModal = useCallback(
     (updatedCard: BoardCardView, event?: EventRecord) => {
       setBoardState((prev) => {
-        const baseState = event ? applySseEventToSnapshot(prev, event) : prev;
+        const baseState = event
+          ? applySseEventPreservingGovernance(prev, event)
+          : prev;
         return {
           ...baseState,
           cards: baseState.cards.map((c) =>
@@ -684,6 +1081,48 @@ export function App() {
       });
     },
     [],
+  );
+
+  const pendingDecisions = useMemo(
+    () => boardState.snapshot.pending_decisions ?? [],
+    [boardState.snapshot.pending_decisions],
+  );
+
+  const pendingDecisionCounts = useMemo(
+    () => countPendingDecisions(pendingDecisions),
+    [pendingDecisions],
+  );
+
+  const cardsWithMetrics = useMemo(
+    () =>
+      boardState.cards.map((card) => {
+        const metrics = workMetricsByCardId[card.id];
+        if (!metrics) {
+          return card;
+        }
+        return {
+          ...card,
+          ...(metrics.started_at !== undefined
+            ? { started_at: metrics.started_at }
+            : {}),
+          ...(metrics.completed_at !== undefined
+            ? { completed_at: metrics.completed_at }
+            : {}),
+          ...(metrics.elapsed_ms !== undefined
+            ? { elapsed_ms: metrics.elapsed_ms }
+            : {}),
+          ...(typeof metrics.active_work_ms === 'number'
+            ? { active_work_ms: metrics.active_work_ms }
+            : {}),
+          ...(typeof metrics.waiting_ms === 'number'
+            ? { waiting_ms: metrics.waiting_ms }
+            : {}),
+          ...(typeof metrics.completion_summary === 'string'
+            ? { completion_summary: metrics.completion_summary }
+            : {}),
+        };
+      }),
+    [boardState.cards, workMetricsByCardId],
   );
 
   const activeProject = useMemo(
@@ -786,6 +1225,26 @@ export function App() {
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Decisions
+                {pendingDecisionCounts.total > 0 && (
+                  <span
+                    data-testid="decisions-pending-badge"
+                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                    style={{
+                      backgroundColor:
+                        pendingDecisionCounts.conflict > 0
+                          ? 'rgba(224, 82, 82, 0.2)'
+                          : 'rgba(224, 166, 62, 0.2)',
+                      color:
+                        pendingDecisionCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                      border:
+                        pendingDecisionCounts.conflict > 0
+                          ? '1px solid rgba(224, 82, 82, 0.5)'
+                          : '1px solid rgba(224, 166, 62, 0.45)',
+                    }}
+                  >
+                    {String(pendingDecisionCounts.total)}
+                  </span>
+                )}
                 <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   D
                 </kbd>
@@ -1048,6 +1507,13 @@ export function App() {
         </div>
       )}
 
+      {(activeView === 'board' || activeView === 'studio') && (
+        <GovernanceBanner
+          decisions={pendingDecisions}
+          onOpenDecisions={() => setActiveView('decisions')}
+        />
+      )}
+
       <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {activeView === 'board' ? (
           <>
@@ -1057,6 +1523,7 @@ export function App() {
               nowMs={nowMs}
               movingCardId={movingCardId}
               rgbFringe={rgbFringe}
+              workMetricsByCardId={workMetricsByCardId}
               onSelectCard={handleSelectCard}
               onMoveCard={(params) => void handleMoveCard(params)}
               onOpenNewCard={() => {
@@ -1097,6 +1564,11 @@ export function App() {
             projectId={activeProjectId}
             rgbFringe={rgbFringe}
             refreshTrigger={decisionsRefreshSeq}
+            onDecisionUpdated={() => {
+              if (connectionMode !== 'preview') {
+                void loadBoard(activeProjectId, { silent: true });
+              }
+            }}
           />
         ) : (
           <ReleaseTrain
@@ -1106,7 +1578,7 @@ export function App() {
             projectId={activeProjectId}
             rgbFringe={rgbFringe}
             refreshTrigger={releasesRefreshSeq}
-            cards={boardState.cards}
+            cards={cardsWithMetrics}
             receiptsByCardId={receiptsByCardMap}
             onReleaseShipped={(release) => {
               showToast('info', `Shipped ${release.version}`);
@@ -1137,6 +1609,8 @@ export function App() {
           latestEventSeq={boardState.snapshot.latest_event_seq}
           isPreviewMode={connectionMode === 'preview'}
           nowMs={nowMs}
+          workMetrics={workMetricsByCardId[selectedCard.id]}
+          executeWithAuthRecovery={executeWithAuthRecovery}
           onClose={() => setSelectedCardId(null)}
           onMoveColumn={(card, targetColumn) =>
             void handleMoveCard({
@@ -1200,12 +1674,16 @@ export function App() {
           onSave={(nextToken, nextBaseUrl) => {
             setAuthToken(nextToken);
             setApiBaseUrl(nextBaseUrl);
-            writeStorage(STORAGE_TOKEN, nextToken);
+            writeStorage(STORAGE_AUTH_TOKEN_KEY, nextToken);
             writeStorage(STORAGE_BASE_URL, nextBaseUrl);
+            setAuthNotice(null);
             setShowAuthModal(false);
             showToast('info', 'Saved connection settings.');
             void loadWorkspace();
           }}
+          onResyncLocalToken={recoverLocalToken}
+          resyncing={recoveringAuth}
+          isLoopback={isLoopbackApiOrigin(apiBaseUrl)}
         />
       )}
     </div>
@@ -1369,122 +1847,6 @@ function AddProjectModal({
           >
             <FolderPlus className="h-3.5 w-3.5" />
             {submitting ? 'Registering...' : 'Add & Switch'}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function AuthModal({
-  initialToken,
-  initialBaseUrl,
-  notice,
-  onClose,
-  onSave,
-}: {
-  initialToken: string;
-  initialBaseUrl: string;
-  notice: string | null;
-  onClose: () => void;
-  onSave: (token: string, baseUrl: string) => void;
-}) {
-  const [token, setToken] = useState(initialToken);
-  const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
-
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    onSave(token.trim(), baseUrl.trim());
-  };
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Server Authentication Settings"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-[var(--bh-dept-qa)]" />
-            <h2
-              className="text-sm font-semibold text-[var(--bh-text-primary)]"
-              style={{ fontFamily: 'var(--bh-font-display)' }}
-            >
-              Local Server Auth & Endpoint
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close auth modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 p-4 text-xs">
-          {notice && (
-            <div
-              className="rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] px-3 py-2 text-[#e0a63e]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            >
-              {notice}
-            </div>
-          )}
-
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
-              Bearer Token (mutating /api/* routes)
-            </span>
-            <input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste local server bearer token"
-              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
-              API Base URL (blank = same-origin /api)
-            </span>
-            <input
-              type="url"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://127.0.0.1:4242"
-              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            />
-          </label>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)]"
-          >
-            Save & Reconnect
           </button>
         </div>
       </form>

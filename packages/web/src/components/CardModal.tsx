@@ -50,9 +50,13 @@ import {
 } from '../api/client.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
+import {
+  CardCompletionSummaryPanel,
+  type WorkMetricsCardInput,
+} from './WorkMetricsBadge.js';
 
 export interface CardModalProps {
-  card: BoardCardView;
+  card: BoardCardView & WorkMetricsCardInput;
   receipts: ReadonlyArray<Receipt>;
   artifacts: ReadonlyArray<Artifact>;
   receiptsLoading?: boolean | undefined;
@@ -63,6 +67,13 @@ export interface CardModalProps {
   latestEventSeq?: number | undefined;
   isPreviewMode: boolean;
   nowMs: number;
+  workMetrics?: WorkMetricsCardInput | undefined;
+  executeWithAuthRecovery?:
+    | (<T>(
+        operation: (token: string) => Promise<T>,
+        options?: { authPromptNotice?: string },
+      ) => Promise<T>)
+    | undefined;
   onClose: () => void;
   onMoveColumn: (card: BoardCardView, targetColumn: OpsBoardColumn) => void;
   onRefreshReceipts?: ((cardId: string) => void) | undefined;
@@ -100,6 +111,23 @@ function formatCommentTimestamp(iso: string): string {
   return new Date(parsed).toISOString().replace('T', ' ').slice(0, 16);
 }
 
+function hasCardWorkMetricsOrSummary(card: WorkMetricsCardInput): boolean {
+  const hasSummary =
+    typeof card.completion_summary === 'string' &&
+    card.completion_summary.trim().length > 0;
+  const hasStartedAt =
+    typeof card.started_at === 'string' && card.started_at.trim().length > 0;
+  const hasActiveWork =
+    typeof card.active_work_ms === 'number' &&
+    Number.isFinite(card.active_work_ms) &&
+    card.active_work_ms > 0;
+  const hasElapsed =
+    typeof card.elapsed_ms === 'number' &&
+    Number.isFinite(card.elapsed_ms) &&
+    card.elapsed_ms >= 0;
+  return hasSummary || hasStartedAt || hasActiveWork || hasElapsed;
+}
+
 function CommentActorIcon({ actorType }: { actorType: CardComment['author_type'] }) {
   switch (actorType) {
     case 'user':
@@ -123,6 +151,8 @@ export function CardModal({
   latestEventSeq = 0,
   isPreviewMode,
   nowMs,
+  workMetrics,
+  executeWithAuthRecovery,
   onClose,
   onMoveColumn,
   onRefreshReceipts,
@@ -245,6 +275,19 @@ export function CardModal({
     return cols;
   }, [card.column]);
 
+  const runWithAuth = useCallback(
+    <T,>(
+      operation: (token: string) => Promise<T>,
+      authPromptNotice: string,
+    ): Promise<T> => {
+      if (executeWithAuthRecovery) {
+        return executeWithAuthRecovery(operation, { authPromptNotice });
+      }
+      return operation(authToken);
+    },
+    [authToken, executeWithAuthRecovery],
+  );
+
   const handleSaveEdit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmedTitle = draftTitle.trim();
@@ -287,21 +330,25 @@ export function CardModal({
     }
 
     try {
-      const result = await patchCardWithOcc(
-        { baseUrl: apiBaseUrl, token: authToken, projectId },
-        card.id,
-        {
-          expected_version: card.version,
-          title: trimmedTitle,
-          description: draftDescription,
-          priority: draftPriority,
-          department: nextDepartment,
-          target_release: nextTargetRelease,
-          semver_bump: draftSemverBump,
-          tags: parsedTags,
-          column: draftColumn,
-        },
-        projectId,
+      const result = await runWithAuth(
+        (token) =>
+          patchCardWithOcc(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            {
+              expected_version: card.version,
+              title: trimmedTitle,
+              description: draftDescription,
+              priority: draftPriority,
+              department: nextDepartment,
+              target_release: nextTargetRelease,
+              semver_bump: draftSemverBump,
+              tags: parsedTags,
+              column: draftColumn,
+            },
+            projectId,
+          ),
+        'Bearer token required to save card edits.',
       );
       const updatedView = cardToView(result.card, {
         blocked_by: card.blocked_by,
@@ -368,16 +415,20 @@ export function CardModal({
     }
 
     try {
-      const res = await postCardComment(
-        apiBaseUrl,
-        card.id,
-        authToken,
-        {
-          body: trimmed,
-          kind: 'note',
-          actor: DEFAULT_OPERATOR_ACTOR,
-        },
-        projectId,
+      const res = await runWithAuth(
+        (token) =>
+          postCardComment(
+            apiBaseUrl,
+            card.id,
+            token,
+            {
+              body: trimmed,
+              kind: 'note',
+              actor: DEFAULT_OPERATOR_ACTOR,
+            },
+            projectId,
+          ),
+        'Bearer token required to post card comments.',
       );
       setComments((prev) =>
         prev.some((c) => c.id === res.comment.id) ? prev : [...prev, res.comment],
@@ -434,16 +485,20 @@ export function CardModal({
     }
 
     try {
-      const result = await sendCardFeedback(
-        apiBaseUrl,
-        card.id,
-        authToken,
-        {
-          body: trimmed,
-          expected_version: card.version,
-          actor: DEFAULT_OPERATOR_ACTOR,
-        },
-        projectId,
+      const result = await runWithAuth(
+        (token) =>
+          sendCardFeedback(
+            apiBaseUrl,
+            card.id,
+            token,
+            {
+              body: trimmed,
+              expected_version: card.version,
+              actor: DEFAULT_OPERATOR_ACTOR,
+            },
+            projectId,
+          ),
+        'Bearer token required to send feedback.',
       );
       setComments((prev) =>
         prev.some((c) => c.id === result.comment.id) ? prev : [...prev, result.comment],
@@ -484,6 +539,10 @@ export function CardModal({
   const leaseCountdown = card.lease
     ? computeLeaseCountdown(card.lease.lease_expires_at, nowMs)
     : null;
+  const metricsCard: WorkMetricsCardInput = workMetrics
+    ? { ...card, ...workMetrics }
+    : card;
+  const showCompletionSummary = hasCardWorkMetricsOrSummary(metricsCard);
 
   const base = apiBaseUrl.trim().endsWith('/')
     ? apiBaseUrl.trim().slice(0, -1)
@@ -973,6 +1032,10 @@ export function CardModal({
               </div>
             </div>
           </section>
+
+          {showCompletionSummary && (
+            <CardCompletionSummaryPanel card={metricsCard} />
+          )}
 
           {(card.blocked_by.length > 0 || card.tags.length > 0) && (
             <section className="flex flex-wrap gap-4">
