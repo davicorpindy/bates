@@ -1,4 +1,6 @@
-import type { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 export interface Migration {
   readonly id: string;
@@ -223,6 +225,126 @@ export const MIGRATIONS: readonly Migration[] = [
   },
 ];
 
+export interface ApplyMigrationsOptions {
+  readonly dbPath?: string | undefined;
+  readonly migrations?: readonly Migration[] | undefined;
+}
+
+function formatSafeUtcTimestamp(date: Date = new Date()): string {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function sanitizeFilenameSegment(segment: string): string {
+  const sanitized = segment.replace(/[^A-Za-z0-9_.-]/g, '_');
+  return sanitized.length > 0 ? sanitized : 'migration';
+}
+
+function tryCheckpointWal(db: DatabaseSync): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Ignore checkpoint failures on read-only or non-WAL handles.
+  }
+}
+
+/**
+ * Copy an existing non-empty SQLite database file to `<dirname(dbPath)>/backups/`
+ * before pending migrations run. Returns the backup path, or `null` when skipped.
+ */
+export function backupDatabaseBeforeMigrations(
+  dbPath: string,
+  pendingIds: readonly string[],
+): string | null {
+  if (dbPath === ':memory:' || dbPath.startsWith('file:') || pendingIds.length === 0) {
+    return null;
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(dbPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+    throw error;
+  }
+
+  if (!stat.isFile() || stat.size <= 0) {
+    return null;
+  }
+
+  const walPath = `${dbPath}-wal`;
+  try {
+    const walStat = fs.statSync(walPath);
+    if (walStat.isFile() && walStat.size > 0) {
+      const checkpointDb = new DatabaseSync(dbPath);
+      try {
+        checkpointDb.exec('PRAGMA busy_timeout = 500;');
+        tryCheckpointWal(checkpointDb);
+      } finally {
+        checkpointDb.close();
+      }
+    }
+  } catch {
+    // Ignore missing or locked WAL file during standalone backup.
+  }
+
+  const backupsDir = path.join(path.dirname(dbPath), 'backups');
+  fs.mkdirSync(backupsDir, { recursive: true });
+
+  const ext = path.extname(dbPath);
+  const baseName = path.basename(dbPath, ext);
+  const firstPendingId = sanitizeFilenameSegment(pendingIds[0] ?? 'migration');
+  const timestamp = formatSafeUtcTimestamp();
+  const prefix = `${baseName}-pre-${firstPendingId}-${timestamp}`;
+
+  let attempt = 0;
+  while (true) {
+    const suffix = attempt === 0 ? '' : `-${String(attempt)}`;
+    const backupPath = path.join(backupsDir, `${prefix}${suffix}.db`);
+    try {
+      fs.copyFileSync(dbPath, backupPath, fs.constants.COPYFILE_EXCL);
+      return backupPath;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST' && attempt < 100) {
+        attempt += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+function getPendingMigrations(
+  db: DatabaseSync,
+  migrations: readonly Migration[],
+): Migration[] {
+  const hasSchemaMigrationsTable = db
+    .prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+    )
+    .get() as { present?: number } | undefined;
+
+  if (hasSchemaMigrationsTable?.present !== 1) {
+    return [...migrations];
+  }
+
+  const appliedRows = db
+    .prepare('SELECT id FROM schema_migrations')
+    .all() as Array<{ id: string }>;
+  const appliedIds = new Set(appliedRows.map((row) => row.id));
+  return migrations.filter((migration) => !appliedIds.has(migration.id));
+}
+
+function hasExistingSqliteObjects(db: DatabaseSync): boolean {
+  const row = db
+    .prepare('SELECT COUNT(*) AS count FROM sqlite_master')
+    .get() as { count: number } | undefined;
+  return (row?.count ?? 0) > 0;
+}
+
 /**
  * Configure per-connection SQLite PRAGMAs required by Bureauhaus.
  */
@@ -235,9 +357,31 @@ export function configureSqliteConnection(db: DatabaseSync): void {
 }
 
 /**
- * Apply all pending SQLite schema migrations idempotently.
+ * Apply all pending SQLite schema migrations idempotently, creating a pre-migration
+ * backup first when `options.dbPath` points to an existing non-empty database.
  */
-export function applyMigrations(db: DatabaseSync): void {
+export function applyMigrations(
+  db: DatabaseSync,
+  options?: ApplyMigrationsOptions,
+): void {
+  const migrations = options?.migrations ?? MIGRATIONS;
+  const dbPath = options?.dbPath;
+
+  const pendingMigrations = getPendingMigrations(db, migrations);
+  if (
+    dbPath !== undefined &&
+    dbPath !== ':memory:' &&
+    !dbPath.startsWith('file:') &&
+    pendingMigrations.length > 0 &&
+    hasExistingSqliteObjects(db)
+  ) {
+    tryCheckpointWal(db);
+    backupDatabaseBeforeMigrations(
+      dbPath,
+      pendingMigrations.map((migration) => migration.id),
+    );
+  }
+
   configureSqliteConnection(db);
 
   db.exec(`
@@ -254,7 +398,7 @@ export function applyMigrations(db: DatabaseSync): void {
     'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
   );
 
-  for (const migration of MIGRATIONS) {
+  for (const migration of migrations) {
     const existing = hasMigrationStmt.get(migration.id) as
       | { present?: number }
       | undefined;

@@ -17,7 +17,7 @@ import {
   versionConflictError,
   wipLimitExceededError,
 } from './errors.js';
-import { applyMigrations, configureSqliteConnection } from './migrations.js';
+import { applyMigrations } from './migrations.js';
 import { EVENT_TYPES, ReceiptSubmissionSchema } from './schemas.js';
 import type {
   AddDependencyInput,
@@ -290,8 +290,8 @@ export class SqliteStore implements Store {
   constructor(dbOrPath: DatabaseSync | string, deps: StoreDependencies = {}) {
     this.db = openDatabase(dbOrPath);
     this.deps = deps;
-    configureSqliteConnection(this.db);
-    applyMigrations(this.db);
+    const dbPath = typeof dbOrPath === 'string' ? dbOrPath : undefined;
+    applyMigrations(this.db, dbPath !== undefined ? { dbPath } : undefined);
   }
 
   private now(): Date {

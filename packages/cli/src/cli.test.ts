@@ -266,6 +266,78 @@ describe('@bureauhaus/cli', () => {
     expect(stdout.join('\n')).toContain(`ui: ${baseUrl}/ (${staticDir})`);
   });
 
+  it('persists and reuses .bureauhaus/auth-token across serve restarts when --token and BUREAUHAUS_TOKEN are omitted', async () => {
+    const workDir = await makeTempDir();
+    const stateDir = path.join(workDir, '.bureauhaus');
+    const dbPath = path.join(stateDir, 'bureauhaus.db');
+    const artifactsDir = path.join(stateDir, 'artifacts');
+
+    const prevEnvToken = process.env.BUREAUHAUS_TOKEN;
+    delete process.env.BUREAUHAUS_TOKEN;
+
+    try {
+      const startOnce = async (): Promise<string> => {
+        const stdout: string[] = [];
+        const stderr: string[] = [];
+        const controller = new AbortController();
+        let resolveListening!: () => void;
+        const listeningPromise = new Promise<void>((resolve) => {
+          resolveListening = resolve;
+        });
+
+        const servePromise = runCli(
+          [
+            'serve',
+            '--port',
+            '0',
+            '--db',
+            dbPath,
+            '--artifacts',
+            artifactsDir,
+          ],
+          {
+            cwd: workDir,
+            stdout: (line) => {
+              stdout.push(line);
+              if (line.trim().startsWith('token:')) {
+                resolveListening();
+              }
+            },
+            stderr: (line) => stderr.push(line),
+            signal: controller.signal,
+          },
+        );
+
+        try {
+          await listeningPromise;
+        } finally {
+          controller.abort();
+        }
+        const code = await servePromise;
+        expect(code).toBe(0);
+        expect(stderr).toEqual([]);
+        return stdout.find((line) => line.trim().startsWith('token:')) ?? '';
+      };
+
+      const firstTokenLine = await startOnce();
+      const tokenPath = path.join(stateDir, 'auth-token');
+      const tokenStat = await fs.stat(tokenPath);
+      expect(tokenStat.mode & 0o777).toBe(0o600);
+      const persistedToken = (await fs.readFile(tokenPath, 'utf8')).trim();
+      expect(persistedToken).toMatch(/^[0-9a-f]{64}$/);
+      expect(firstTokenLine).toContain(persistedToken);
+
+      const secondTokenLine = await startOnce();
+      expect(secondTokenLine).toContain(persistedToken);
+    } finally {
+      if (prevEnvToken !== undefined) {
+        process.env.BUREAUHAUS_TOKEN = prevEnvToken;
+      } else {
+        delete process.env.BUREAUHAUS_TOKEN;
+      }
+    }
+  });
+
   it('handles help, version, and invalid arguments cleanly', async () => {
     const workDir = await makeTempDir();
 

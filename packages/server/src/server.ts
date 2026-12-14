@@ -39,6 +39,7 @@ import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
 import {
   DEFAULT_BIND_HOST,
   generateBearerToken,
+  injectLocalAuthBootstrapMeta,
   requiresBearerAuth,
   validateBearerToken,
   validateBindHost,
@@ -401,6 +402,7 @@ async function tryServeStaticSpa(
   res: ServerResponse,
   method: 'GET' | 'HEAD',
   staticDir: string,
+  bearerToken: string,
 ): Promise<boolean> {
   if (staticDir.trim().length === 0) {
     return false;
@@ -470,11 +472,21 @@ async function tryServeStaticSpa(
       return false;
     }
 
-    const data = await fs.readFile(realTarget);
+    const isRootIndexHtml = path.relative(realRoot, realTarget) === 'index.html';
+    const rawData = await fs.readFile(realTarget);
+    const data = isRootIndexHtml
+      ? Buffer.from(
+          injectLocalAuthBootstrapMeta(rawData.toString('utf8'), bearerToken),
+          'utf8',
+        )
+      : rawData;
     res.statusCode = 200;
     res.setHeader('Content-Type', getStaticMimeType(realTarget));
     res.setHeader('Content-Length', String(data.byteLength));
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (isRootIndexHtml) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     if (method === 'HEAD') {
       res.end();
     } else {
@@ -900,7 +912,7 @@ export function createBureauhausServer(
       !pathname.startsWith('/mcp/') &&
       options.staticDir !== undefined
     ) {
-      const served = await tryServeStaticSpa(req, res, method, options.staticDir);
+      const served = await tryServeStaticSpa(req, res, method, options.staticDir, token);
       if (served) {
         return;
       }
