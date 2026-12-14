@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.4-dev]
+
+- Fixed: `b8s update` is now bootstrap-safe — after `git pull` it hands the remaining steps (install, build, web build, link) to the freshly pulled `scripts/update-steps.mjs` (plain ESM, no build step), so fixes to the update process apply on the very run that pulls them and a stale/broken build can always self-heal (t_070).
+
 ## [0.9.3-dev]
 
 - Fixed: `b8s update` on Windows no longer fails with `spawn EINVAL` — npm/.cmd shims now run through a shell on win32 (Node CVE-2024-27980 hardening), with shell-metacharacter rejection and a manual fallback hint on EINVAL/ENOENT (t_069).
