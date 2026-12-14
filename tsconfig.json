@@ -1,0 +1,13 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/export" },
+    { "path": "packages/policy" },
+    { "path": "packages/release" },
+    { "path": "packages/mcp" },
+    { "path": "packages/server" },
+    { "path": "packages/web" },
+    { "path": "packages/cli" }
+  ]
+}

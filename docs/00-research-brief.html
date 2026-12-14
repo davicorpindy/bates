@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Agent Kanban Studio Research</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#eef1f4; --surface:#ffffff; --surface2:#e6ebef; --ink:#141a21; --muted:#5b6875;
+  --line:#cbd5dd; --accent:#0e7c74; --accent-ink:#ffffff; --amber:#b97a0f; --coral:#c34a36;
+  --violet:#6353b8; --blue:#2766b3; --good:#1d7a43; --bad:#b33a2b; --warn:#9a6a08;
+  --code-bg:#141a21; --code-ink:#d7e6e2; --shadow:0 10px 30px rgba(20,26,33,.10);
+  --radius:14px;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0d1117; --surface:#161c24; --surface2:#1e2631; --ink:#e8eef4; --muted:#9fb0bf;
+    --line:#2c3846; --accent:#2bb3a3; --accent-ink:#06231f; --amber:#e0a63e; --coral:#e07a63;
+    --violet:#a394e8; --blue:#6fa8dc; --good:#4cc07a; --bad:#e07a63; --warn:#e0a63e;
+    --code-bg:#0a0e13; --code-ink:#cfe8e2; --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,sans-serif;line-height:1.55;
+  padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+h1,h2,h3{font-family:Archivo,system-ui,sans-serif;line-height:1.12;margin:0}
+h1{font-size:clamp(2rem,6vw,3.6rem);font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(1.45rem,3.4vw,2.1rem);font-weight:800;letter-spacing:-.015em;margin-bottom:.4rem}
+h3{font-size:1.05rem;font-weight:700;margin-bottom:.35rem}
+p{margin:.45rem 0}
+a{color:var(--accent);text-underline-offset:2px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.wrap{max-width:1180px;margin:0 auto;padding:0 18px 72px}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+.muted{color:var(--muted)} .small{font-size:.86rem}
+sup.cite{font-size:.68em} sup.cite a{text-decoration:none;font-weight:600}
+
+/* nav */
+nav.toc{position:sticky;top:0;z-index:30;background:var(--bg);border-bottom:1px solid var(--line)}
+nav.toc .inner{max-width:1180px;margin:0 auto;padding:8px 18px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+nav.toc a{color:var(--ink);text-decoration:none;font-size:.86rem;font-weight:600;padding:8px 10px;border-radius:8px;min-height:36px;display:inline-flex;align-items:center}
+nav.toc a:hover{background:var(--surface2)}
+nav.toc .brand{font-family:"IBM Plex Mono",monospace;font-size:.8rem;color:var(--muted);margin-right:6px}
+.px{display:inline-block;width:9px;height:9px;background:var(--accent);box-shadow:11px 0 0 var(--amber),22px 0 0 var(--coral);margin-right:30px;vertical-align:middle}
+@media(max-width:640px){
+  nav.toc .brand{display:none}
+  nav.toc .inner{padding:6px 12px;gap:2px}
+  nav.toc a{font-size:.8rem;padding:6px 7px;min-height:32px}
+}
+
+/* hero */
+.hero{padding:44px 0 8px}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:.8rem;color:var(--muted);margin-bottom:12px}
+.lede{font-size:clamp(1.02rem,2.2vw,1.22rem);max-width:820px;color:var(--ink)}
+.verdict{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px;margin:24px 0;box-shadow:var(--shadow)}
+.verdict .tag{font-family:"IBM Plex Mono",monospace;font-size:.75rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.verdict p{font-size:1.05rem}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 6px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.stat b{display:block;font-family:Archivo,sans-serif;font-size:1.55rem;line-height:1.1}
+.stat span{font-size:.84rem;color:var(--muted)}
+@media(max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}}
+
+section{padding:38px 0 4px}
+.sec-intro{max-width:840px;color:var(--muted);margin-bottom:18px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:860px){.grid2,.grid3{grid-template-columns:1fr}}
+ul.tight{margin:.4rem 0;padding-left:1.15rem} ul.tight li{margin:.3rem 0}
+.pill{display:inline-block;font-family:"IBM Plex Mono",monospace;font-size:.72rem;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--surface2);color:var(--ink);white-space:nowrap}
+.pill.good{color:var(--good)} .pill.bad{color:var(--bad)} .pill.warn{color:var(--warn)}
+.callout{border:1px solid var(--line);border-radius:var(--radius);padding:16px 20px;background:var(--surface2)}
+.callout strong:first-child{color:var(--accent)}
+
+/* concept mock */
+.mock{background:var(--code-bg);border-radius:18px;padding:16px;color:var(--code-ink);box-shadow:var(--shadow);margin-top:20px}
+.mock-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.mock-head .title{font-family:"IBM Plex Mono",monospace;font-size:.82rem;letter-spacing:.04em}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{background:transparent;border:1px solid #3a4656;color:#c8d6e2;border-radius:9px;padding:8px 14px;min-height:38px;font-weight:600;font-size:.9rem}
+.tab[aria-selected="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (prefers-color-scheme: dark){.tab[aria-selected="true"]{color:#06231f}}
+.mock-panel{display:none}.mock-panel.active{display:block}
+#studioCanvas{width:100%;height:auto;display:block;border-radius:10px;image-rendering:pixelated;background:#1b2430}
+.studio-foot{display:grid;grid-template-columns:1.2fr .8fr;gap:12px;margin-top:12px}
+@media(max-width:760px){.studio-foot{grid-template-columns:1fr}}
+.seat-detail{background:#10161f;border:1px solid #2c3846;border-radius:10px;padding:14px 16px;min-height:118px}
+.seat-detail h3{color:#fff}
+.seat-detail .mono{color:#8fd8cd}
+.legend{display:flex;flex-wrap:wrap;gap:8px;align-content:flex-start}
+.legend span{font-size:.8rem;border:1px solid #2c3846;border-radius:999px;padding:5px 10px;color:#c8d6e2}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.pause-btn{background:transparent;border:1px solid #3a4656;color:#c8d6e2;border-radius:9px;padding:8px 14px;min-height:38px;font-weight:600}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media(max-width:900px){.board{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.board{grid-template-columns:1fr}}
+.col h4{margin:0 0 10px;font-family:"IBM Plex Mono",monospace;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:#9fb0bf}
+.kcard{background:#1a222d;border:1px solid #2c3846;border-radius:10px;padding:12px 14px;margin-bottom:10px;text-align:left;width:100%;color:#e8eef4}
+.kcard:hover{border-color:var(--accent)}
+.kcard b{display:block;font-size:.95rem;margin-bottom:4px}
+.kcard .meta{font-size:.78rem;color:#9fb0bf;font-family:"IBM Plex Mono",monospace}
+.kcard .tags{margin-top:8px;display:flex;gap:5px;flex-wrap:wrap}
+.kcard .tags span{font-size:.7rem;font-family:"IBM Plex Mono",monospace;border:1px solid #3a4656;border-radius:999px;padding:1px 7px;color:#c8d6e2}
+.log{font-family:"IBM Plex Mono",monospace;font-size:.84rem;background:#10161f;border:1px solid #2c3846;border-radius:10px;padding:14px 16px;overflow-wrap:anywhere}
+.log div{padding:5px 0;border-bottom:1px dashed #26303d}
+.log div:last-child{border-bottom:0}
+.actor-user{color:#e0a63e}.actor-agent{color:#8fd8cd}.actor-system{color:#a394e8}
+.mock-note{font-size:.8rem;color:#9fb0bf;margin-top:10px}
+
+/* wedge */
+.wedge{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:900px){.wedge{grid-template-columns:1fr 1fr}}
+@media(max-width:580px){.wedge{grid-template-columns:1fr}}
+.wedge .card .letter{font-family:"IBM Plex Mono",monospace;font-weight:600;color:var(--accent);font-size:.85rem}
+.wedge .hot{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* timeline */
+.timeline{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:860px){.timeline{grid-template-columns:1fr}}
+.timeline .when{font-family:"IBM Plex Mono",monospace;font-size:.78rem;color:var(--accent);font-weight:600}
+
+/* landscape */
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.fbtn{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:8px 14px;min-height:38px;font-weight:600;font-size:.88rem}
+.fbtn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.search{flex:1;min-width:180px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:9px 16px;min-height:40px}
+.tool-head,.tool-row{display:grid;grid-template-columns:1.15fr 1.7fr .85fr .8fr 1.35fr;gap:14px;padding:14px 18px;align-items:start}
+.tool-head{font-family:"IBM Plex Mono",monospace;font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);padding-bottom:6px}
+.tool-row{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:10px}
+.tool-row h3{margin-bottom:2px}
+.tool-row .sub{font-size:.8rem;color:var(--muted)}
+.tool-row p{font-size:.9rem;margin:0}
+.tool-row .facts{font-size:.84rem}
+.tool-row .facts div{margin:2px 0}
+@media(max-width:900px){
+  .tool-head{display:none}
+  .tool-row{grid-template-columns:1fr;gap:8px}
+  .tool-row .cell::before{content:attr(data-label);display:block;font-family:"IBM Plex Mono",monospace;font-size:.68rem;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+}
+
+/* architecture */
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:14px 0}
+.flow .node{flex:1;min-width:150px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.flow .arrow{align-self:center;font-family:"IBM Plex Mono",monospace;color:var(--accent);font-weight:600}
+@media(max-width:700px){.flow{flex-direction:column}.flow .arrow{transform:rotate(90deg)}}
+pre{background:var(--code-bg);color:var(--code-ink);border-radius:var(--radius);padding:16px 18px;overflow-x:auto;font-family:"IBM Plex Mono",monospace;font-size:.84rem;line-height:1.6;margin:12px 0}
+.toolchips{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.mtool{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:8px 12px;min-height:38px;font-family:"IBM Plex Mono",monospace;font-size:.84rem;font-weight:600}
+.mtool[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+
+/* steps */
+.steps{counter-reset:step;display:grid;gap:10px}
+.step{display:grid;grid-template-columns:52px 1fr;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;text-align:left;width:100%}
+.step .n{font-family:Archivo,sans-serif;font-weight:800;font-size:1.5rem;color:var(--muted);line-height:1}
+.step[aria-expanded="true"]{outline:2px solid var(--accent);outline-offset:-2px}
+.step[aria-expanded="true"] .n{color:var(--accent)}
+.step .detail{display:none;margin-top:6px;color:var(--muted)}
+.step[aria-expanded="true"] .detail{display:block}
+
+/* decisions */
+.decision{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:12px}
+.decision legend{font-family:Archivo,sans-serif;font-weight:700;font-size:1rem;padding:0 6px}
+fieldset.decision{margin-left:0;margin-right:0}
+.opts{display:grid;gap:8px;margin-top:8px}
+.opts label{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:11px 14px;min-height:44px;cursor:pointer;background:var(--bg)}
+.opts label:has(input:checked){outline:2px solid var(--accent);outline-offset:-2px}
+.opts input{margin-top:3px;width:18px;height:18px;accent-color:var(--accent);flex:none}
+.opts .rec{color:var(--accent);font-weight:700;font-size:.8rem;font-family:"IBM Plex Mono",monospace}
+#brief{width:100%;min-height:230px;background:var(--code-bg);color:var(--code-ink);border:0;border-radius:var(--radius);padding:16px 18px;font-family:"IBM Plex Mono",monospace;font-size:.84rem;line-height:1.6}
+.btnrow{display:flex;flex-wrap:wrap;gap:9px;margin:12px 0}
+.btn{background:var(--accent);color:var(--accent-ink);border:1px solid var(--accent);border-radius:10px;padding:10px 18px;min-height:42px;font-weight:700}
+.btn.secondary{background:var(--surface);color:var(--ink);border-color:var(--line)}
+.feedback{font-size:.88rem;color:var(--good);font-weight:600;align-self:center}
+
+/* sources */
+ol.sources{padding-left:1.4rem;font-size:.86rem;color:var(--muted)}
+ol.sources li{margin:.35rem 0;overflow-wrap:anywhere}
+ol.sources a{color:var(--accent)}
+footer{margin-top:48px;border-top:1px solid var(--line);padding-top:18px;color:var(--muted);font-size:.86rem}
+/* overflow guards: grid/flex children must be allowed to shrink */
+.grid2>*,.grid3>*,.wedge>*,.timeline>*,.stats>*,.board>*,.studio-foot>*,.flow>*,.tool-row>*{min-width:0}
+.card,.callout,.tool-row,.decision,.step{overflow-wrap:break-word}
+pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+.pill{white-space:normal}
+img,canvas,textarea{max-width:100%}
+
+/* visual design / dither demo */
+.dither-stage{background:#060708;border:1px solid #23252b;border-radius:20px;padding:20px;color:#f4f5f7;margin:18px 0 14px}
+.dither-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.dither-head .title{font-family:"IBM Plex Mono",monospace;font-size:.8rem;letter-spacing:.06em;color:#a7adb8}
+.dither-controls{display:flex;flex-wrap:wrap;gap:8px}
+.dither-controls button{background:transparent;border:1px solid #34373f;color:#e8eaee;border-radius:999px;padding:8px 16px;min-height:38px;font-weight:600;font-size:.88rem}
+.dither-controls button[aria-pressed="true"]{background:#f4f5f7;color:#0b0c0e;border-color:#f4f5f7}
+.dither-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media(max-width:860px){.dither-grid{grid-template-columns:1fr}}
+.dcard{position:relative;overflow:hidden;background:#16171b;border:1px solid #2b2d34;border-radius:24px;padding:22px;min-height:248px;display:flex;flex-direction:column}
+.dcard canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.dcard .kicker{font-family:"IBM Plex Mono",monospace;font-size:.74rem;letter-spacing:.08em;text-transform:uppercase;color:#9aa1ad}
+.dcard .big{font-family:Archivo,sans-serif;font-weight:800;font-size:3.4rem;line-height:1.05;letter-spacing:-.02em;margin:10px 0 4px;font-variant-numeric:tabular-nums}
+.dcard .state{font-size:1.02rem;font-weight:600}
+.dcard .sub{color:#9aa1ad;font-size:.88rem;margin-top:4px}
+.dcard .spacer{flex:1}
+.dcard .go{align-self:flex-start;background:#f4f5f7;color:#0b0c0e;border:0;border-radius:999px;padding:10px 20px;min-height:42px;font-weight:700;position:relative;z-index:2}
+.dcard.done .state{color:var(--d-hue,#2bb3a3)}
+.dither-note{color:#9aa1ad;font-size:.84rem;margin-top:14px}
+.motion-table{display:grid;gap:10px;margin-top:12px}
+.motion-row{display:grid;grid-template-columns:1.1fr .7fr 1.6fr;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;align-items:start}
+.motion-row .when{font-family:"IBM Plex Mono",monospace;font-size:.84rem;color:var(--accent);font-weight:600}
+@media(max-width:760px){.motion-row{grid-template-columns:1fr;gap:4px}}
+</style>
+</head>
+<body>
+<nav class="toc" aria-label="Sections">
+  <div class="inner">
+    <span class="brand"><span class="px" aria-hidden="true"></span>STUDIO&nbsp;RESEARCH</span>
+    <a href="#concept">Concept</a><a href="#wedge">The wedge</a><a href="#astra">xQc / Astra</a>
+    <a href="#landscape">Landscape</a><a href="#architecture">Architecture</a><a href="#visual-design">Look &amp; motion</a><a href="#design">Product design</a>
+    <a href="#risks">Risks</a><a href="#mvp">MVP order</a><a href="#decisions">Decisions</a><a href="#sources">Sources</a>
+  </div>
+</nav>
+
+<div class="wrap">
+<header class="hero">
+  <div class="eyebrow">Deep research brief &middot; December 2026 &middot; read via web index 2026-12-13, no live-browser verification</div>
+  <h1>An agent kanban studio, fleshed out</h1>
+  <p class="lede">Your notebook idea, checked against what already exists: a kanban tracker agents pull work from over MCP, a decisions layer that governs AGENTS.md / CLAUDE.md / GEMINI.md, a release train, and a pixel-art office where every agent has a cubicle and you can see them working.</p>
+  <div class="verdict">
+    <div class="tag">Verdict</div>
+    <p><strong>The gap is real, but narrower than the notes assume, and it is not &ldquo;kanban for agents&rdquo; alone.</strong> By late 2026 every individual piece exists. What no surveyed tool combines is a passive pull-based board, proof-of-work receipts with an agent-vs-user activity log, a policy layer that generates and governs the instruction files, release planning tied to cards, the pixel studio as a status surface over that same state, and git-diffable export. That combination, especially receipts plus policy, is the defensible wedge. The pixel office alone is saturated; the board alone is a graveyard.</p>
+  </div>
+  <div class="stats">
+    <div class="stat"><b>15+</b><span>pixel-office forks and ports already exist<sup class="cite"><a href="#src16">[16]</a></sup></span></div>
+    <div class="stat"><b>~12</b><span>MCP tools recommended for the whole surface; agents degrade with 100+ tool menus</span></div>
+    <div class="stat"><b>Apr 2026</b><span>Bloop shut down; Vibe Kanban's hosted board was removed<sup class="cite"><a href="#src3">[3]</a></sup></span></div>
+    <div class="stat"><b>Dec 8&ndash;13</b><span>xQc's Astra streams; the &ldquo;live wall&rdquo; moment behind your reference<sup class="cite"><a href="#src23">[23]</a></sup></span></div>
+  </div>
+  <p class="small muted">Status and pricing claims below are index-sourced and dated where the report dates them. Synthesis and recommendations are labelled as such. Anything the research could not verify is marked plainly near the end.</p>
+</header>
+
+<section id="concept">
+  <h2>The concept, as a working mock</h2>
+  <p class="sec-intro">An illustrative layout built from the research recommendations, not a screenshot of an existing product. Tap a cubicle to see what a seat should show; switch tabs for the board, activity log, decisions, and release views over the same underlying state.</p>
+  <div class="mock">
+    <div class="mock-head">
+      <span class="title">STUDIO // CONCEPT MOCK</span>
+      <div class="tabs" role="tablist" aria-label="Concept views">
+        <button class="tab" role="tab" aria-selected="true" data-panel="panel-studio">Studio</button>
+        <button class="tab" role="tab" aria-selected="false" data-panel="panel-board">Board</button>
+        <button class="tab" role="tab" aria-selected="false" data-panel="panel-log">Activity</button>
+        <button class="tab" role="tab" aria-selected="false" data-panel="panel-decisions">Decisions</button>
+        <button class="tab" role="tab" aria-selected="false" data-panel="panel-release">Release</button>
+      </div>
+    </div>
+
+    <div class="mock-panel active" id="panel-studio">
+      <canvas id="studioCanvas" width="960" height="520" aria-label="Pixel-art office mock: four departments, core, QA, art, and sound, each with agent cubicles. Tap a cubicle for details."></canvas>
+      <div class="studio-foot">
+        <div class="seat-detail" id="seatDetail" aria-live="polite"></div>
+        <div>
+          <div class="legend">
+            <span><span class="dot" style="background:#2bb3a3"></span>Core</span>
+            <span><span class="dot" style="background:#e0a63e"></span>QA</span>
+            <span><span class="dot" style="background:#e07a63"></span>Art</span>
+            <span><span class="dot" style="background:#a394e8"></span>Sound</span>
+            <span>At desk = active claim</span>
+            <span>Bubble = needs input / blocked</span>
+            <span>Lounge = idle</span>
+          </div>
+          <p style="margin-top:12px"><button class="pause-btn" id="pauseBtn" type="button">Pause animation</button></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="mock-panel" id="panel-board">
+      <div class="board" id="mockBoard"></div>
+      <p class="mock-note">Ready is computed, not dragged: unblocked, unclaimed, policy-clear. In Progress is reachable only by claiming, with a lease and heartbeat. Review shows the receipt, not the agent's prose.</p>
+    </div>
+
+    <div class="mock-panel" id="panel-log">
+      <div class="log" id="mockLog"></div>
+      <p class="mock-note">Every event carries an actor type (user, agent, system), the agent model and session where relevant, and before/after state. This log is the audit trail markdown plans fake with timestamps, and it drives the studio animation honestly.</p>
+    </div>
+
+    <div class="mock-panel" id="panel-decisions">
+      <div class="board" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+        <div class="col"><h4>Proposed</h4>
+          <div class="kcard"><b>Require tests before done</b><div class="meta">scope: global &middot; by agent</div><div class="tags"><span>require: tests-before-done</span></div></div>
+          <div class="kcard"><b>Conventional commit prefixes</b><div class="meta">scope: repo &middot; low risk, reversible</div><div class="tags"><span>auto-approve candidate</span></div></div>
+        </div>
+        <div class="col"><h4>Conflict</h4>
+          <div class="kcard"><b>Allow force-push on feature branches?</b><div class="meta">contradicts active rule, same scope</div><div class="tags"><span>deny: force-push</span><span>blocking</span></div></div>
+        </div>
+        <div class="col"><h4>Active, compiled</h4>
+          <div class="kcard"><b>AGENTS.md (canonical)</b><div class="meta">generated from decisions, hash-tracked</div><div class="tags"><span>CLAUDE.md shim</span><span>GEMINI.md shim</span></div></div>
+          <div class="kcard"><b>Drift detected</b><div class="meta">hand-edit found in generated file</div><div class="tags"><span>decision card opened</span></div></div>
+        </div>
+      </div>
+      <p class="mock-note">Conflicts become blocking decision cards, never silent overwrites. Hand-edits to generated files are detected by content hash and resurface as drift cards.</p>
+    </div>
+
+    <div class="mock-panel" id="panel-release">
+      <div class="log">
+        <div><span class="actor-system">release</span> v0.4.0 proposed: <b>minor</b> bump</div>
+        <div>3 feature cards &middot; 2 fix cards &middot; 0 breaking &middot; intent declared on each card at review</div>
+        <div>changelog drafted from receipts (commits, diffstat, test evidence)</div>
+        <div><span class="actor-user">user</span> confirms bump &rarr; tag + release-please / changesets config emitted</div>
+      </div>
+      <p class="mock-note">Smart semver means propose the bump with justification and let a human confirm. Fully automatic versioning is the wrong default when agents author the commits.</p>
+    </div>
+  </div>
+</section>
+
+<section id="wedge">
+  <h2>The wedge: six pieces nobody combines</h2>
+  <p class="sec-intro">Synthesis from the landscape survey. Each piece exists somewhere; the combination does not. The two highlighted pieces are the defensible core.</p>
+  <div class="wedge">
+    <div class="card"><div class="letter">(a)</div><h3>Passive, pull-based board</h3><p>Agents claim work from the board via MCP. The tool does not spawn or orchestrate them, which keeps it out of the crowded, dying execution-orchestrator category.</p></div>
+    <div class="card hot"><div class="letter">(b) &middot; core</div><h3>Proof-of-work receipts</h3><p>Completion requires evidence: commit SHAs, diffstat, test command and exit code, artifact images. Plus an activity log that distinguishes agent from user actions on every event.</p></div>
+    <div class="card hot"><div class="letter">(c) &middot; core</div><h3>Decisions / policy layer</h3><p>Generates and governs AGENTS.md, CLAUDE.md, and GEMINI.md from decision cards, with conflict detection, approvals, and drift detection on hand-edits.</p></div>
+    <div class="card"><div class="letter">(d)</div><h3>Release-train planning</h3><p>Releases as board entities, cards tagged to a release, semver proposed from card types and conventional commits, changelog drafted from receipts.</p></div>
+    <div class="card"><div class="letter">(e)</div><h3>Pixel studio as status surface</h3><p>Departments are card and agent groupings; seats show live state and the newest artifact per agent. A view over valuable state, not the product itself.</p></div>
+    <div class="card"><div class="letter">(f)</div><h3>Git-diffable export</h3><p>Deterministic export to per-card markdown / TOML / JSON in-repo, round-trippable. If the server dies, the files are the escape hatch.</p></div>
+  </div>
+  <div class="callout" style="margin-top:14px"><strong>Reading of the landscape (synthesis):</strong> the market split into <em>execution orchestrators</em> that spawn agents in worktrees (crowded, dying) and <em>memory/trackers</em> that are durable but human-hostile or concurrency-weak. Nobody owns &ldquo;the board agents pull from, humans govern, with receipts.&rdquo; The two most-loved execution UIs, Vibe Kanban and Conductor, both hit business-model or acquisition walls in 2026.<sup class="cite"><a href="#src3">[3]</a></sup><sup class="cite"><a href="#src6">[6]</a></sup></div>
+</section>
+
+<section id="astra">
+  <h2>What xQc actually showed with &ldquo;Astra&rdquo;</h2>
+  <p class="sec-intro">Verified as real and very recent, with caveats. &ldquo;Astra&rdquo; is OpenAI's GPT-6.3 Astra model, not a dashboard product. The visualization was an ad-hoc local page the agent built on request.</p>
+  <div class="timeline">
+    <div class="card"><div class="when">FROM 8 DEC 2026</div><h3>Building a Roblox game on stream</h3><p>xQc streamed building a Roblox game (&ldquo;Rot Run&rdquo;) by directing Claude Code (Fable 5.2 plus Opus swarms, as reported), testing in Roblox Studio, with separate sessions per job (cars, island, graphics, gameplay), swarms of subagents, PC crashes from parallel Blender/Studio instances, and a cap of four Studio instances.<sup class="cite"><a href="#src23">[23]</a></sup><sup class="cite"><a href="#src24">[24]</a></sup></p></div>
+    <div class="card"><div class="when">AROUND 12 DEC 2026</div><h3>Astra promoted after a blind test</h3><p>He trialled and fired-and-rehired models, promoting OpenAI's GPT-6.3 Astra (via Codex / ChatGPT voice) after a blind model test. His Part 4 upload is titled around &ldquo;Claude Ultra &amp; ChatGPT Astra 6.3.&rdquo;<sup class="cite"><a href="#src24">[24]</a></sup><sup class="cite"><a href="#src25">[25]</a></sup></p></div>
+    <div class="card"><div class="when">THE LIVE WALL</div><h3>&ldquo;Prove you're working&rdquo;</h3><p>Noticing near-zero usage, he demanded proof the Astra helpers were working. The agent built a local &ldquo;live wall&rdquo; webpage (localhost:8777): a tile per helper with its newest generated picture or activity, auto-refreshing, with counters like &ldquo;41&ndash;44 working right now, 172 jobs finished, 213 started.&rdquo; He compared it to a &ldquo;corporate warehouse&rdquo; of employees seen top-down, &ldquo;a hundred years into the future.&rdquo;<sup class="cite"><a href="#src25">[25]</a></sup><sup class="cite"><a href="#src26">[26]</a></sup><sup class="cite"><a href="#src27">[27]</a></sup></p></div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="callout"><strong>Design takeaway (synthesis):</strong> the viral insight is not pixel art, it is <strong>proof-of-work visibility</strong>. Background agents are invisible by default, and a live, per-worker, artifact-first wall (&ldquo;show me the picture you just made&rdquo;) instantly created trust and delight. Product requirement: every claim and heartbeat should be able to attach an artifact (screenshot, diffstat, test output), and the studio and board should surface the newest artifact per agent. Your cubicle view is the same instinct with a better metaphor.</div>
+    <div class="card"><h3>Caveats, plainly</h3><ul class="tight">
+      <li>Primary evidence is clips and reposts (Instagram/Threads summaries) plus secondary write-ups (Dexerto, Stream Centric, The AI Spotlight, Virtual Uncle). The research did not watch the VOD.</li>
+      <li>Exact quotes and counters vary slightly between clips (41 vs 44 working).</li>
+      <li>Model names and pricing (Fable 5.2, Astra 6.3, $8/$40 per Mtok) are as reported by those outlets, not verified against vendor pages.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section id="landscape">
+  <h2>Landscape: what already exists</h2>
+  <p class="sec-intro">Every row from the comparison table, with license, self-hosting, MCP support, late-2026 status, and the gap versus your concept. Filter by category or search. Statuses are index-sourced as of 2026-12-13.</p>
+  <div class="controls" id="landscapeControls">
+    <button class="fbtn" data-filter="all" aria-pressed="true">All</button>
+    <button class="fbtn" data-filter="orchestrator" aria-pressed="false">Orchestrators</button>
+    <button class="fbtn" data-filter="tracker" aria-pressed="false">Trackers / memory</button>
+    <button class="fbtn" data-filter="pixel" aria-pressed="false">Pixel offices</button>
+    <button class="fbtn" data-filter="mcp-policy" aria-pressed="false">MCP &amp; policy</button>
+    <button class="fbtn" data-filter="release" aria-pressed="false">Release tools</button>
+    <button class="fbtn" data-filter="human" aria-pressed="false">Human PM</button>
+    <input class="search" id="toolSearch" type="search" placeholder="Search tools, licenses, gaps..." aria-label="Search tools">
+  </div>
+  <div class="tool-head" aria-hidden="true"><span>Tool</span><span>What it does</span><span>License / hosting / MCP</span><span>Status, late 2026</span><span>Gap vs your concept</span></div>
+  <div id="toolList"></div>
+  <p class="small muted" id="toolCount" aria-live="polite"></p>
+</section>
+
+<section id="architecture">
+  <h2>Architecture options</h2>
+  <p class="sec-intro">Synthesis grounded in the surveyed prior art. The short version: SQLite is the live board, files are the export, MCP is the product, and SSE is enough for the UI.</p>
+
+  <h3 style="margin-top:8px">Storage: do not make TOML the database</h3>
+  <div class="flow">
+    <div class="node"><h3>Agents</h3><p class="small muted">Claude Code, Codex, Gemini, Antigravity, via MCP (stdio locally, streamable HTTP remotely)</p></div>
+    <div class="arrow">&rarr;</div>
+    <div class="node"><h3>Core server</h3><p class="small muted">Claim leases, heartbeats, receipts, policy checks, actor-typed event log, single-writer queue</p></div>
+    <div class="arrow">&rarr;</div>
+    <div class="node"><h3>SQLite (WAL)</h3><p class="small muted">Canonical live store. Postgres later for hosted multi-tenant, same schema behind a repository interface</p></div>
+    <div class="arrow">&rarr;</div>
+    <div class="node"><h3>Export in-repo</h3><p class="small muted">Per-card markdown / TOML / JSON, deterministic, round-trippable, drift-detected by hash</p></div>
+  </div>
+  <div class="grid3">
+    <div class="card"><h3>TOML/JSON files in-repo</h3><p>Best git diffability and portability, works offline, agents are already fluent. Failure mode is concurrency: many agents editing one board file means merge collisions, the exact markdown-plan failure Beads cites.<sup class="cite"><a href="#src8">[8]</a></sup> Mitigations that work in prior art: one file per card, append-only event files one per writer (the Tektite pattern<sup class="cite"><a href="#src30">[30]</a></sup>), hash/ULID IDs (Beads<sup class="cite"><a href="#src7">[7]</a></sup>), fractional-index ordering. TOML is human-nice but poor for nested card bodies and comments; JSON is machine-nice, human-hostile; markdown plus frontmatter (Backlog.md) is the proven compromise.</p><p><strong>Recommendation:</strong> canonical store is SQLite for the live board plus deterministic export to per-card files. TOML is an export and interchange format, as your notes already envision.</p></div>
+    <div class="card"><h3>SQLite first, Postgres for hosted</h3><p>SQLite is zero-config, single-file, embedded in the local server, and handles dozens of concurrent agent writers via WAL, short transactions, and a single-writer queue in your server process. That is what Vibe Kanban and Backlog-adjacent tools converged on, and it is perfect for local or self-hosted single-team use. Postgres is only needed for hosted multi-tenant or multi-machine; ship SQLite first with the same schema and avoid SQLite-only SQL. ElectricSQL/PowerSync-style sync is overkill until offline multi-device is a proven need. CRDTs merge silently and can silently drop a conflicting edit: the wrong default for claims and approvals, acceptable for card ordering and comments.<sup class="cite"><a href="#src28">[28]</a></sup><sup class="cite"><a href="#src29">[29]</a></sup></p></div>
+    <div class="card"><h3>Conflict detection</h3><ul class="tight">
+      <li>Optimistic concurrency per card: a <span class="mono">version</span> integer or ETag, and claim is a compare-and-swap.</li>
+      <li>Append-only event log as the source of truth for activity, with agent-vs-user actor on every event.</li>
+      <li>Three-way merge only for exported files: if a human hand-edits the export, re-import detects drift against the last-export hash and surfaces a conflict card instead of overwriting.</li>
+    </ul></div>
+  </div>
+
+  <h3 style="margin-top:26px">MCP server design</h3>
+  <div class="grid2">
+    <div class="card"><h3>Ship both transports from one core</h3>
+      <p><strong>stdio</strong> means the client launches the server as a subprocess with local files, one client per process. <strong>Streamable HTTP</strong> means an independent process, many clients, deployable.<sup class="cite"><a href="#src31">[31]</a></sup><sup class="cite"><a href="#src32">[32]</a></sup> Note the 2026-07-28 MCP revision removed protocol sessions and the standalone GET stream; per-request metadata replaces the initialize handshake, so build on a current SDK and do not hand-roll session bookkeeping.<sup class="cite"><a href="#src32">[32]</a></sup></p>
+      <pre>studio mcp          # stdio, for local Claude Code / Codex / Gemini
+studio serve        # web UI + /mcp streamable HTTP, for hosted/remote agents</pre>
+      <p class="small muted">Antigravity remote servers must use <span class="mono">serverUrl</span> in <span class="mono">mcp_config.json</span> (<span class="mono">~/.gemini/config/</span> global, <span class="mono">.agents/</span> project).<sup class="cite"><a href="#src33">[33]</a></sup></p>
+    </div>
+    <div class="card"><h3>Security is not optional</h3>
+      <p>Local HTTP servers are a real attack surface. Cline Kanban had a DNS-rebinding CVE (CVE-2026-62678, fixed in 0.1.66), and Vibe Kanban shipped high-severity local-API fixes in Nov 2026.<sup class="cite"><a href="#src3">[3]</a></sup> Bind 127.0.0.1, validate Origin and Host, and token-auth the MCP endpoint even locally, from day one.</p>
+      <h3 style="margin-top:14px">Real-time UI: SSE is enough</h3>
+      <p>A server-to-browser event stream covers the board and studio; mutations go through REST/MCP. SSE is simpler than WebSocket through proxies. Use WebSocket only if you add collaborative editing or presence. The event log doubles as the SSE feed, with <span class="mono">Last-Event-ID</span> as the event sequence number.</p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h3>Tool surface: keep it near 12 tools</h3>
+    <p class="muted">Agents degrade with 100+ tool menus (contrast mcode's 136). Every mutation takes <span class="mono">agent_id</span> plus <span class="mono">session_id</span>; the server stamps the actor type. Return terse structured JSON: Beads' lesson is token-frugal, unambiguous output.<sup class="cite"><a href="#src7">[7]</a></sup><sup class="cite"><a href="#src8">[8]</a></sup> Resources: <span class="mono">board://&hellip;</span> and <span class="mono">policy://agents-md</span>. Tap a tool:</p>
+    <div class="toolchips" id="mcpTools"></div>
+    <div class="callout" id="mcpDetail" aria-live="polite"></div>
+  </div>
+
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h3>Pixel-art rendering</h3>
+      <p>Canvas 2D with a tilemap and sprite sheets, integer zoom, BFS pathfinding, and a character state machine (idle, walk, type/read, wait): exactly Pixel Agents' proven approach.<sup class="cite"><a href="#src14">[14]</a></sup> Phaser or PixiJS only if you want a game engine's scene graph; plain canvas keeps the bundle small and embeddable in Antigravity MCP Apps <span class="mono">ui://</span> HTML views and VS Code webviews.<sup class="cite"><a href="#src33">[33]</a></sup></p>
+      <p><strong>Asset licensing is the trap.</strong> itch.io office tilesets typically allow commercial use in a product but forbid redistributing the raw assets, which is fatal for an open-source repo or user-extensible decoration packs.<sup class="cite"><a href="#src34">[34]</a></sup><sup class="cite"><a href="#src35">[35]</a></sup> Safe paths: CC0 packs (MetroCity characters are CC0<sup class="cite"><a href="#src36">[36]</a></sup>), commissioned original art you can license MIT/CC0, or procedural/SVG-drawn furniture. Decoration packs should be a manifest format (sprites plus metadata plus a license field) so third parties ship their own art under their own terms.</p>
+    </div>
+    <div class="card"><h3>Antigravity surface</h3>
+      <p>By late 2026 Antigravity is a family (App, <span class="mono">agy</span> CLI, IDE, editor extensions, Python SDK) sharing MCP config, with a plugin marketplace (partner plugins, Oct 2026) and MCP Apps: tools can return a <span class="mono">ui://</span> HTML resource rendered inline or full-page.<sup class="cite"><a href="#src33">[33]</a></sup></p>
+      <p>So the cheapest &ldquo;Antigravity plugin&rdquo; is not an IDE extension at all. It is (1) your MCP server in their store/config, plus (2) an MCP App view, which is just the board/studio HTML. A VS Code-family extension (webview panel, like Pixel Agents) is a later, optional shell. Antigravity's standalone IDE reportedly had no release since Aug 2026, so do not bet on its extension API.<sup class="cite"><a href="#src33">[33]</a></sup></p>
+    </div>
+  </div>
+</section>
+
+<section id="visual-design">
+  <h2>Visual design: beautiful, modern, and one signature effect</h2>
+  <p class="sec-intro">Your reference video<sup class="cite"><a href="#src43">[43]</a></sup> is &ldquo;Pixel dither waves,&rdquo; a free component in UX Pilot Labs: a check-in card dissolves through an ordered-dot wave into a boarding pass, and a second press waves it back.<sup class="cite"><a href="#src44">[44]</a></sup> Short answer to your question: yes, build your own implementation, and treat UX Pilot as a mood board, not a dependency. The demo below is a working version of the effect, written for this page, applied to this product's three state changes.</p>
+
+  <div class="dither-stage">
+    <div class="dither-head">
+      <span class="title">DITHER WAVE // LIVE DEMO, OWN IMPLEMENTATION</span>
+      <div class="dither-controls">
+        <button type="button" id="ditherAll">Fire all three, staggered</button>
+        <button type="button" id="ditherFringe" aria-pressed="true">RGB fringe: on</button>
+      </div>
+    </div>
+    <div class="dither-grid" id="ditherGrid"></div>
+    <p class="dither-note">Each card flips state mid-wave, in its department hue, densest at the wavefront. Turn the fringe off to judge the plainer version; at least one reply to the original post argued the distortion is dispensable, and for a tool you stare at all day that may be right. Reduced-motion systems get an instant swap, no wave.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h3>What the reference actually is</h3>
+      <p>Strip the video down and the resting UI is plain: matte charcoal cards on black, thin borders, big rounded corners, oversized white numerals, pill buttons, no glassmorphism, no glow. The magic is only in the transition. When a card changes state, an ordered-dot halftone field sweeps through it, each card in its own hue, text smearing and fringing as the front passes, cards resolving in a stagger rather than all at once.</p>
+      <p>That restraint is the lesson. A modern look is mostly typography, spacing, and one memorable motion. Everything else is commodity.</p>
+    </div>
+    <div class="card"><h3>UX Pilot: what it can and cannot do for you</h3>
+      <p>UX Pilot itself is an AI design generator: prompt, PRD, or screenshot in; wireframes and hi-fi screens out; export to Figma or React code on paid plans (Pro from $19/month billed yearly), plus an MCP server so agents can drive it.<sup class="cite"><a href="#src45">[45]</a></sup> Labs is its free toybox of gradients, ASCII, patterns, and UI effects.</p>
+      <p>Correction to the first read on this: Labs does let you take the effect home. With a free account you can download the component as a standalone live HTML page, a PNG, or its JSON settings, in the variant, colors, and pattern you set.<sup class="cite"><a href="#src44">[44]</a></sup> That is why it was hard to find a &ldquo;builder&rdquo; for it: there is no installable component library, just a generator and downloadable one-offs. A downloaded HTML page is not a component in your design system, it will not know about claims, receipts, or department hues, and you would want to check its terms before shipping its code in a product. Use UX Pilot, if at all, to generate mood-board directions. Own the effect.</p>
+    </div>
+  </div>
+
+  <h3 style="margin-top:28px">Where the wave earns its keep, and where it does not</h3>
+  <p class="sec-intro">A signature transition is a budget. Spend it on the three moments that carry meaning in this product, and make everything else fast and quiet, or the effect gets old within a day.</p>
+  <div class="motion-table">
+    <div class="motion-row"><div><strong>Card claimed &rarr; done</strong><br><span class="muted small">Receipt accepted, proof attached</span></div><div class="when">dither wave, ~900ms</div><p style="margin:0">The payoff moment of the whole system. Department hue, stagger when several cards land together. This is the live-wall delight, made deliberate.</p></div>
+    <div class="motion-row"><div><strong>Decision proposed &rarr; approved</strong><br><span class="muted small">Rule compiles into AGENTS.md</span></div><div class="when">dither wave, ~900ms</div><p style="margin:0">Governance should feel consequential. The wave marks the moment a proposal becomes policy agents must obey.</p></div>
+    <div class="motion-row"><div><strong>Release proposed &rarr; shipped</strong><br><span class="muted small">Bump confirmed, tag cut</span></div><div class="when">dither wave, staggered</div><p style="margin:0">The rarest event gets the full treatment: cards in the release resolve in sequence, then the version numeral lands.</p></div>
+    <div class="motion-row"><div><strong>Everything else</strong><br><span class="muted small">Drag, claim, heartbeat, filter, tab switch</span></div><div class="when">instant to 180ms</div><p style="margin:0">Layout animation and opacity only. Blocked and stale-claim states get a color change and a bubble, never a wave; alarm is not celebration. <span class="mono">prefers-reduced-motion</span> swaps state instantly everywhere, as the Labs original does.<sup class="cite"><a href="#src44">[44]</a></sup></p></div>
+  </div>
+
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h3>Building it yourselves</h3>
+      <p>It is a fragment shader, not a research project: Bayer-matrix ordered dithering over a radial falloff from the press point, with horizontal displacement and channel split driven by the same wavefront. Labs exposes exactly these knobs: ten dither patterns (Bayer, rings, maze, halftone&hellip;), wave colors, falloff, and diffusion.<sup class="cite"><a href="#src44">[44]</a></sup> One reusable component, roughly 150 lines of GLSL:</p>
+      <pre>&lt;DitherTransition
+  from={&lt;Card state="claimed" /&gt;}
+  to={&lt;Card state="done" receipt={r} /&gt;}
+  hue={dept.hue}          // core teal, QA amber&hellip;
+  pattern="bayer"         // rings | maze | halftone
+  fringe={settings.fringe} // user-toggleable, off is fine
+  duration={900}
+  onResolve={playReceiptChime} /&gt;</pre>
+      <ul class="tight">
+        <li>Render the two card states to textures, or simpler: overlay a transparent canvas on the card, flip the DOM state at the wavefront's midpoint, and let the dot field mask the swap. The demo above does the overlay version in plain Canvas 2D, no WebGL.</li>
+        <li>Pool one overlay canvas per visible card, cap device-pixel-ratio, pause offscreen, and never run more than a handful of waves at once; stagger the rest.</li>
+        <li>Fallback is free: no canvas support or reduced motion means an instant state swap. The state change must never depend on the effect finishing.</li>
+      </ul>
+    </div>
+    <div class="card"><h3>The rest of the modern stack is commodity</h3>
+      <ul class="tight">
+        <li><strong>Shell:</strong> React + Tailwind + shadcn/ui on Radix primitives. You own the component code outright, and keyboard and focus behavior survive. That ownership model is the same argument as the git-diffable export: no vendor can amputate your UI.</li>
+        <li><strong>Motion:</strong> Motion (formerly Framer Motion) for layout and state animation: cards moving between columns, seats joining the studio, the release train assembling.</li>
+        <li><strong>In-app components people actually click:</strong> Animate UI, which animates Radix/Base UI primitives rather than replacing them. Note its MIT + Commons Clause license: free to use in your product, not to redistribute as a component library, which matters if this ships open-source.<sup class="cite"><a href="#src46">[46]</a></sup></li>
+        <li><strong>Landing-page flourishes only:</strong> Magic UI (MIT, 150+ animated components), Aceternity UI, and React Bits are copy-paste effect kits for marketing surfaces.<sup class="cite"><a href="#src46">[46]</a></sup> Keep them out of the working app; a board you live in should not have spotlight cards and meteors. React Bits carries the same Commons Clause caveat.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="grid3" style="margin-top:14px">
+    <div class="card"><h3>Dark, matte, one hue per department</h3><p>Near-black shell, charcoal surfaces, thin borders, generous radius. The only saturated color on screen is department identity (core teal, QA amber, art coral, sound violet) plus status. The pixel studio then reads as a lit room inside a dark building, and the contrast does the work. Offer a light theme from the same tokens, but design dark-first; the reference, the studio, and second-monitor ambient use all point that way.</p></div>
+    <div class="card"><h3>Type: grotesk for humans, mono for receipts</h3><p>A tight grotesk for headings and card titles, tabular numerals for counts, leases, and versions, and monospace reserved for machine truth: SHAs, diffstats, exit codes, actor log. If it came from an agent's receipt, it looks like a receipt. That typographic split quietly teaches the agent-vs-user distinction the whole product rests on.</p></div>
+    <div class="card"><h3>Density with an ops escape hatch</h3><p>Beautiful cannot mean sparse: this is a working board. Compact cards, visible blocked-by and lease countdowns, newest artifact thumbnail per seat. And keep the plain ops view one keystroke away, because charm obscuring who is stuck is a documented failure mode of office-style dashboards.<sup class="cite"><a href="#src39">[39]</a></sup></p></div>
+  </div>
+
+  <div class="callout" style="margin-top:14px"><strong>Verdict (synthesis):</strong> skip UX Pilot as a dependency; use it as a mood board at most. The dither wave becomes your signature transition, owned outright, fired at exactly three moments. Everything around it stays restrained, dark, and fast, so the pixel studio and the wave are the two things people remember, and both are views over state that matters.</div>
+</section>
+
+<section id="design">
+  <h2>Product design: what makes it better than markdown, for agents</h2>
+  <p class="sec-intro">Synthesis from Beads, the MCP kanban servers, and Tektite.<sup class="cite"><a href="#src7">[7]</a></sup><sup class="cite"><a href="#src8">[8]</a></sup><sup class="cite"><a href="#src17">[17]</a></sup><sup class="cite"><a href="#src30">[30]</a></sup></p>
+  <div class="grid3">
+    <div class="card"><h3>1. Claims with leases, not checkboxes</h3><p>Claim is an atomic compare-and-swap with expiry and heartbeat; stale claims auto-release to Ready with an event. Markdown cannot stop two subagents taking the same task; a board can. Card does not have to equal subagent, but encourage 1 card : 1 agent-session via WIP limits (default 1 in-progress per agent, configurable per department) and by making claim the only path to In Progress.</p></div>
+    <div class="card"><h3>2. Dependency DAG plus next_task</h3><p>Agents should not burn context inferring order from prose. The Ready column is computed: unblocked, unclaimed, policy-clear. Show blocked-by on the card face.</p></div>
+    <div class="card"><h3>3. Proof-of-work receipts</h3><p>Completion requires an evidence bundle: branch and commit SHAs, diffstat, test command with exit code and output tail, artifact images. The Review column shows the receipt, not agent prose. xQc's live wall was receipts, visualized.<sup class="cite"><a href="#src25">[25]</a></sup> Tektite enforces evidence-before-done at the CLI/MCP level; steal this.<sup class="cite"><a href="#src30">[30]</a></sup></p></div>
+    <div class="card"><h3>4. Activity log with actor typing</h3><p>Every event: <span class="mono">actor: user|agent|system</span>, agent model and session, card, before/after. This is the audit trail markdown plans fake with timestamps, and it powers the studio animation honestly.</p></div>
+    <div class="card"><h3>5. Context diet</h3><p><span class="mono">board_snapshot</span> and <span class="mono">get_policy</span> return only what is relevant to the claiming agent (card, blockers, applicable rules), token-capped. The board is external memory so context windows hold work, not the plan.<sup class="cite"><a href="#src7">[7]</a></sup><sup class="cite"><a href="#src8">[8]</a></sup></p></div>
+    <div class="card"><h3>6. Repo and worktree binding</h3><p>The card carries repo, base branch, worktree path, and PR link; the studio seat tooltip shows repo, branch, and newest artifact. Multi-repo boards become departments or swimlanes by repo.</p></div>
+  </div>
+
+  <h3 style="margin-top:28px">The decisions / policy layer (the differentiator)</h3>
+  <div class="grid2">
+    <div class="card"><h3>Decisions as first-class cards</h3>
+      <p>A Decisions board: proposal (by agent or user), recommendation plus rationale plus scope (global, repo, department, model-specific), approve or reject, then compiled into instruction files. Durable rules are generated artifacts with a header (&ldquo;generated from studio decisions #&hellip;; edit via board&rdquo;), emitted as AGENTS.md canonical plus CLAUDE.md and GEMINI.md shims.</p>
+      <p>That respects reality: Claude Code reads AGENTS.md only when no CLAUDE.md exists (v2.1.277+), Gemini needs <span class="mono">context.fileName</span> or GEMINI.md, and Codex caps the chain at 32 KiB.<sup class="cite"><a href="#src37">[37]</a></sup><sup class="cite"><a href="#src38">[38]</a></sup> Keep generated files short and link out to decision records.</p>
+      <p><strong>Model policy:</strong> per-department model routing (QA cheap/fast, core frontier), budget caps per card and release, escalation rules, emitted into AGENTS.md and enforced at claim time, so <span class="mono">next_task</span> respects capability and budget tags.</p>
+    </div>
+    <div class="card"><h3>Conflict detection and auto-approve tiers</h3>
+      <ul class="tight">
+        <li>Rules carry structured scope and polarity where possible (<span class="mono">allow/deny: force-push</span>, <span class="mono">require: tests-before-done</span>). A new proposal is checked against the active set for same-scope contradictions and near-duplicate text.</li>
+        <li>Conflicts become blocking decision cards, never silent overwrites. Hand-edits to generated files are detected by content hash and become drift decision cards.</li>
+        <li>Auto-accept only low-risk, reversible, narrow-scope recommendations (formatting, naming, doc conventions) from trusted agents, with undo and an event log. Anything touching permissions, security, spending, model routing, or global scope requires human approval.</li>
+        <li>&ldquo;Sensible&rdquo; must be a policy table the user edits, not model vibes.</li>
+        <li>Rules get <span class="mono">review_after</span> dates; stale rules resurface as decision cards. That is the &ldquo;regular updates&rdquo; line from your notes.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h3>Release train</h3>
+      <p>Releases as a board swimlane or board: cards tagged to a release, semver computed from card types (breaking, feature, fix) plus conventional commits, with Changesets-style intent declared on the card at creation or review.<sup class="cite"><a href="#src20">[20]</a></sup><sup class="cite"><a href="#src21">[21]</a></sup> &ldquo;Cut release&rdquo; generates the changelog from receipts, bumps the version, and tags, delegating mechanics to release-please or changesets config generation rather than reimplementing publishing. Smart semver means propose the bump with justification and let a human confirm; semantic-release's no-gate model is wrong with agent authors.</p>
+    </div>
+    <div class="card"><h3>Studio, departments, gamification</h3>
+      <ul class="tight">
+        <li>Departments (core, QA, art, sound, plus dynamic ones) are saved filters and agent pools with their own WIP limits, model policy, and office zone.</li>
+        <li>Seat equals agent identity, persistent across sessions (Gas Town polecat-style<sup class="cite"><a href="#src9">[9]</a></sup>). Character at desk means active claim; speech bubble means needs-input or blocked; lounge means idle; whiteboard means release train. Clicking a character opens its card.</li>
+        <li>Decorations unlock from <em>verified</em> output (releases shipped, receipts accepted, streaks of green CI), not raw activity, or you incentivize token burn. xQc's overspend is the cautionary tale.<sup class="cite"><a href="#src23">[23]</a></sup> Office layout exportable as JSON (Pixel Agents precedent<sup class="cite"><a href="#src14">[14]</a></sup>); themes are palette plus asset pack.</li>
+        <li>Keep a non-game ops view one keystroke away: one prior builder replaced their Gather-style office with a dashboard because charm obscured who was stuck.<sup class="cite"><a href="#src39">[39]</a></sup> The studio is the ambient second-monitor view; board plus log is the working view.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="callout" style="margin-top:14px"><strong>Business model (synthesis):</strong> a free local/self-hosted core (SQLite, single team) is table stakes and, alone, killed Bloop (&ldquo;vast majority are free users&rdquo;).<sup class="cite"><a href="#src3">[3]</a></sup> Charge for hosted sync and multi-machine, team governance (policy approvals, SSO, audit retention), and support. Flat per-instance or per-team pricing reads well against per-seat Linear and Plane; one agent-board entrant does $240/yr flat.<sup class="cite"><a href="#src40">[40]</a></sup> Do not charge per agent seat; agents are the growth loop. License choice: Apache-2.0/MIT maximizes adoption but invites hosted clones; AGPL (Plane) protects hosted revenue at some adoption cost.<sup class="cite"><a href="#src22">[22]</a></sup></div>
+</section>
+
+<section id="risks">
+  <h2>Risks and prior-art failures</h2>
+  <div class="grid2">
+    <div class="card"><h3>Business-model death</h3><p>Vibe Kanban (free users, no sustainable model, hosted board amputated)<sup class="cite"><a href="#src3">[3]</a></sup>; Crystal's pivot to a paid successor<sup class="cite"><a href="#src5">[5]</a></sup>; Task Master to Hamster plus Commons Clause<sup class="cite"><a href="#src11">[11]</a></sup>; Conductor to Meta.<sup class="cite"><a href="#src6">[6]</a></sup> Execution UIs are features the model vendors absorb (Claude agent view and teams, Antigravity Agent Manager<sup class="cite"><a href="#src13">[13]</a></sup><sup class="cite"><a href="#src33">[33]</a></sup>). A tracker and policy layer is harder to absorb than a session launcher. <strong>Do not build another agent spawner.</strong></p></div>
+    <div class="card"><h3>Saturation of the cute layer</h3><p>15+ pixel-office forks within months of Pixel Agents.<sup class="cite"><a href="#src16">[16]</a></sup> Office-only tools have no retention moat. The studio must be a view over valuable state, not the product.</p></div>
+    <div class="card"><h3>Agent coordination pitfalls</h3><p>Duplicate claims, zombie sessions holding work, agents marking done without proof, context loss on compaction, runaway parallelism melting hardware and budget (xQc; Gas Town's scheduler cap and Refinery merge queue exist for this<sup class="cite"><a href="#src9">[9]</a></sup><sup class="cite"><a href="#src23">[23]</a></sup>). Leases and heartbeats, receipts, WIP and budget caps, and merge-queue integration are mitigations, not extras.</p></div>
+    <div class="card"><h3>Markdown's real advantages, to preserve</h3><p>Git diffability and PR review of plans, portability (no server or account), human readability, works with every agent today, survives vendor death.<sup class="cite"><a href="#src11">[11]</a></sup><sup class="cite"><a href="#src41">[41]</a></sup> Beads explicitly trades some of this away and gets docked for it.<sup class="cite"><a href="#src8">[8]</a></sup> Hence export-to-repo as a first-class, round-trippable feature: the tool must remain useful if the server dies.</p></div>
+    <div class="card"><h3>Instruction-file fragility</h3><p>No schema in AGENTS.md, vendor precedence quirks, size caps, silent ignoring.<sup class="cite"><a href="#src37">[37]</a></sup><sup class="cite"><a href="#src38">[38]</a></sup> Generated files need checks (<span class="mono">--check</span> in CI, rulesync-style<sup class="cite"><a href="#src18">[18]</a></sup>) and drift detection, or the policy layer becomes fiction agents do not read.</p></div>
+    <div class="card"><h3>Local-server security, and scope</h3><p>DNS-rebinding and Origin attacks on localhost boards are demonstrated, not theoretical.<sup class="cite"><a href="#src3">[3]</a></sup> Auth plus Origin validation from day one. And the notes describe roughly six products; every prior failure above shipped a narrower thing and still struggled. Sequencing is the mitigation.</p></div>
+  </div>
+</section>
+
+<section id="mvp">
+  <h2>MVP scope and build order</h2>
+  <p class="sec-intro">Tap a step to expand it. The ordering is the recommendation: board and log first, MCP second, and only then dogfood it, because a rudimentary board without MCP teaches you nothing about agent ergonomics.</p>
+  <div class="steps" id="steps"></div>
+</section>
+
+<section id="decisions">
+  <h2>Open decisions: pick, then take the brief</h2>
+  <p class="sec-intro">The eight decisions the research leaves to you, with its recommendation marked where it makes one. Your picks assemble into a setup brief you can copy or download as markdown. Nothing is saved; it lives in this tab only.</p>
+  <form id="decisionForm"></form>
+  <h3 style="margin-top:20px">Your setup brief</h3>
+  <textarea id="brief" readonly aria-label="Generated setup brief"></textarea>
+  <div class="btnrow">
+    <button class="btn" type="button" id="copyBtn">Copy brief</button>
+    <button class="btn secondary" type="button" id="downloadBtn">Download .md</button>
+    <span class="feedback" id="copyFeedback" aria-live="polite"></span>
+  </div>
+</section>
+
+<section id="unverified">
+  <h2>Could not verify</h2>
+  <div class="card"><ul class="tight">
+    <li>xQc VOD and clips watched directly; quotes, counters, and model pricing are secondary reports.<sup class="cite"><a href="#src23">[23]</a></sup></li>
+    <li>Conductor's exact end-state after the Meta announcement: reports conflict, wind-down versus reversal.<sup class="cite"><a href="#src4">[4]</a></sup><sup class="cite"><a href="#src6">[6]</a></sup></li>
+    <li>Gas Town active versus retired: commits into autumn versus Yegge's &ldquo;retired, successor Gas City.&rdquo;<sup class="cite"><a href="#src9">[9]</a></sup><sup class="cite"><a href="#src10">[10]</a></sup></li>
+    <li>Traction and revenue of the small MCP kanban servers; Sculptor and Nimbalyst exact current pricing.</li>
+    <li>Antigravity plugin marketplace submission requirements for third parties; only partner plugins and MCP Apps were found.<sup class="cite"><a href="#src33">[33]</a></sup></li>
+  </ul></div>
+</section>
+
+<section id="sources">
+  <h2>Sources</h2>
+  <p class="sec-intro">All index-sourced, read 2026-12-13. No live-browser verification was done, so treat status and pricing as dated claims from these pages.</p>
+  <ol class="sources" id="sourceList"></ol>
+</section>
+
+<footer>
+  Built from the December 2026 deep-research report on your handwritten concept: kanban tracker, MCP in the API, TOML/JSON export, activity log, release train, decisions layer, pixel studio with cubicles and departments. The concept mock at the top is illustrative, assembled from the report's recommendations.
+</footer>
+</div>
+
+<script>
+"use strict";
+var $ = function(s, r){ return (r||document).querySelector(s); };
+var $$ = function(s, r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+
+/* ---------- tabs ---------- */
+$$(".tab").forEach(function(tab){
+  tab.addEventListener("click", function(){
+    $$(".tab").forEach(function(t){ t.setAttribute("aria-selected","false"); });
+    tab.setAttribute("aria-selected","true");
+    $$(".mock-panel").forEach(function(p){ p.classList.remove("active"); });
+    document.getElementById(tab.dataset.panel).classList.add("active");
+  });
+});
+
+/* ---------- mock board + log ---------- */
+var boardData = [
+  {col:"Ready (computed)", cards:[
+    {t:"Decisions board v1", meta:"unblocked · unclaimed · policy-clear", tags:["repo: studio","dept: core"]},
+    {t:"Studio view v1, canvas office", meta:"blocked-by: core board + event log", tags:["dept: art","CC0 assets only"]}
+  ]},
+  {col:"In progress (claimed)", cards:[
+    {t:"MCP server: claim leases + heartbeats", meta:"claimed by core-1 · lease 15m · heartbeat ok", tags:["repo: studio","branch: feat/mcp"]},
+    {t:"Receipts-required completion", meta:"claimed by qa-1 · newest artifact: test run", tags:["dept: QA"]}
+  ]},
+  {col:"Review (receipt attached)", cards:[
+    {t:"Core board + event log, SQLite WAL", meta:"3 commits · +1,240/-86 · tests 48/48 pass", tags:["receipt ✓","actor log ✓"]}
+  ]},
+  {col:"Done", cards:[
+    {t:"Export/import JSON + TOML + Markdown", meta:"per-card files · round-trip verified", tags:["git-diffable"]}
+  ]}
+];
+$("#mockBoard").innerHTML = boardData.map(function(c){
+  return '<div class="col"><h4>'+esc(c.col)+'</h4>' + c.cards.map(function(k){
+    return '<div class="kcard"><b>'+esc(k.t)+'</b><div class="meta">'+esc(k.meta)+'</div><div class="tags">'+
+      k.tags.map(function(t){return "<span>"+esc(t)+"</span>";}).join("")+'</div></div>';
+  }).join("") + '</div>';
+}).join("");
+
+var logData = [
+  ["agent","core-1 claimed “MCP server: claim leases” (lease 15m, heartbeat deadline set)"],
+  ["agent","core-1 heartbeat + artifact: diffstat +312/-40 on feat/mcp"],
+  ["system","stale claim auto-released to Ready (no heartbeat for 15m)"],
+  ["agent","qa-1 complete_task with receipt: tests 48/48, exit 0"],
+  ["user","approved decision: require tests-before-done (scope: global)"],
+  ["system","AGENTS.md regenerated from decisions; CLAUDE.md / GEMINI.md shims updated"],
+  ["system","drift detected: hand-edit in generated AGENTS.md, decision card opened"]
+];
+$("#mockLog").innerHTML = logData.map(function(e){
+  return '<div><span class="actor-'+e[0]+'">'+e[0]+'</span> '+esc(e[1])+'</div>';
+}).join("");
+
+/* ---------- pixel studio canvas ---------- */
+var canvas = $("#studioCanvas"), ctx = canvas.getContext("2d");
+var depts = [
+  {name:"CORE", color:"#2bb3a3", x:36,  y:56},
+  {name:"QA",   color:"#e0a63e", x:500, y:56},
+  {name:"ART",  color:"#e07a63", x:36,  y:292},
+  {name:"SOUND",color:"#a394e8", x:500, y:292}
+];
+var agents = [
+  {id:"core-1", dept:0, dx:30,  dy:44,  state:"working", card:"MCP server: claim leases + heartbeats", repo:"studio · feat/mcp", artifact:"diffstat +312/-40, 2m ago", skin:"#e8b08a", hair:"#3a2a1e", shirt:"#2bb3a3"},
+  {id:"core-2", dept:0, dx:150, dy:44,  state:"working", card:"Core board + event log (SQLite WAL)", repo:"studio · main", artifact:"test run 48/48 pass", skin:"#c98a5e", hair:"#14100c", shirt:"#2766b3"},
+  {id:"core-3", dept:0, dx:270, dy:44,  state:"blocked", card:"Decisions board v1", repo:"studio · feat/policy", artifact:"waiting: approve force-push rule?", skin:"#f0c8a0", hair:"#8a5a2b", shirt:"#6353b8"},
+  {id:"qa-1",   dept:1, dx:30,  dy:44,  state:"working", card:"Receipts-required completion", repo:"studio · feat/receipts", artifact:"screenshot: review column", skin:"#a06a42", hair:"#14100c", shirt:"#e0a63e"},
+  {id:"qa-2",   dept:1, dx:150, dy:44,  state:"idle",    card:"No active claim (in lounge)", repo:"—", artifact:"last receipt accepted, streak of green CI", skin:"#e8b08a", hair:"#5a3a1e", shirt:"#7a8a99"},
+  {id:"art-1",  dept:2, dx:30,  dy:44,  state:"working", card:"Studio view v1: canvas office", repo:"studio · feat/studio", artifact:"newest sprite sheet (CC0 base)", skin:"#f0c8a0", hair:"#b33a2b", shirt:"#e07a63"},
+  {id:"art-2",  dept:2, dx:150, dy:44,  state:"working", card:"Decoration pack manifest format", repo:"studio · feat/decor", artifact:"manifest draft + license field", skin:"#c98a5e", hair:"#2b2b2b", shirt:"#1d7a43"},
+  {id:"snd-1",  dept:3, dx:30,  dy:44,  state:"working", card:"Release train: semver proposal", repo:"studio · feat/release", artifact:"changelog draft from receipts", skin:"#8a5a3a", hair:"#14100c", shirt:"#a394e8"},
+  {id:"snd-2",  dept:3, dx:150, dy:44,  state:"blocked", card:"Antigravity MCP App view", repo:"studio · feat/antigravity", artifact:"blocked: marketplace requirements unverified", skin:"#e8b08a", hair:"#3a2a1e", shirt:"#c34a36"}
+];
+var selected = agents[0];
+var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+var animating = !reduced, frame = 0;
+
+function px(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(Math.round(x),Math.round(y),w,h); }
+function drawAgent(a, t){
+  var d = depts[a.dept], x = d.x + a.dx, y = d.y + a.dy;
+  var bob = (animating && a.state==="working") ? Math.round(Math.sin(t/280 + a.dx)*2) : 0;
+  /* cubicle */
+  px(x-8,y+58,96,8,"#2c3846"); px(x-8,y-6,8,72,"#33414f"); px(x+80,y-6,8,72,"#33414f");
+  px(x-8,y-6,96,8,d.color);
+  /* desk + monitor */
+  px(x+6,y+44,68,8,"#4a3a2a"); px(x+10,y+52,6,14,"#3a2c1e"); px(x+64,y+52,6,14,"#3a2c1e");
+  px(x+22,y+16,36,26,"#10161f"); px(x+25,y+19,30,20, a.state==="idle" ? "#26303d" : "#123f3a");
+  if(a.state==="working"){
+    for(var i=0;i<3;i++){ var w = 8 + ((frame>>4)+i*7+a.dx)%18; px(x+28,y+23+i*6,w,3,"#8fd8cd"); }
+  }
+  px(x+36,y+42,8,4,"#26303d");
+  /* character */
+  var cx = x+30, cy = y+24+bob;
+  px(cx,cy+16,20,18,a.shirt);            /* torso */
+  px(cx+2,cy,16,16,a.skin);              /* head */
+  px(cx+2,cy,16,6,a.hair);               /* hair */
+  px(cx+5,cy+9,3,3,"#141a21"); px(cx+12,cy+9,3,3,"#141a21"); /* eyes */
+  var armY = cy+22 + ((animating && a.state==="working") ? ((frame>>3)%2)*3 : 0);
+  px(cx-5,armY,6,12,a.shirt); px(cx+19,armY,6,12,a.shirt);
+  /* name plate */
+  ctx.fillStyle = (a===selected) ? "#ffffff" : "#9fb0bf";
+  ctx.font = "600 13px 'IBM Plex Mono', monospace"; ctx.textAlign="center";
+  ctx.fillText(a.id, x+40, y+84);
+  if(a===selected){ ctx.strokeStyle="#ffffff"; ctx.lineWidth=2; ctx.strokeRect(x-12,y-12,104,104); }
+  if(a.state==="blocked"){
+    var by = y-34 + (animating ? Math.round(Math.sin(t/400+a.dx)*2) : 0);
+    px(x+52,by,26,20,"#ffffff"); px(x+58,by+20,6,6,"#ffffff");
+    ctx.fillStyle="#b33a2b"; ctx.font="800 15px Archivo, sans-serif";
+    ctx.fillText("?", x+65, by+15);
+  }
+  if(a.state==="idle"){
+    ctx.fillStyle="#9fb0bf"; ctx.font="600 13px 'IBM Plex Mono', monospace";
+    ctx.fillText("z z", x+66, y-8);
+  }
+  a._x=x; a._y=y;
+}
+function drawStudio(t){
+  ctx.fillStyle="#1b2430"; ctx.fillRect(0,0,960,520);
+  for(var gx=0;gx<960;gx+=32){ ctx.fillStyle = (gx/32)%2 ? "#1e2836" : "#1b2430"; ctx.fillRect(gx,0,32,520); }
+  depts.forEach(function(d){
+    ctx.strokeStyle=d.color; ctx.lineWidth=2; ctx.setLineDash([6,5]);
+    ctx.strokeRect(d.x-16,d.y-34,428,196); ctx.setLineDash([]);
+    ctx.fillStyle=d.color; ctx.font="800 17px Archivo, sans-serif"; ctx.textAlign="left";
+    ctx.fillText(d.name, d.x-8, d.y-14);
+  });
+  /* whiteboard: release train */
+  px(408,470,144,38,"#e8eef4"); px(408,470,144,6,"#2bb3a3");
+  ctx.fillStyle="#141a21"; ctx.font="700 12px 'IBM Plex Mono', monospace"; ctx.textAlign="center";
+  ctx.fillText("RELEASE v0.4.0",480,488); ctx.fillText("minor · proposed",480,502);
+  /* lounge plant + couch */
+  px(830,462,90,26,"#33414f"); px(830,448,90,16,"#3d4f63");
+  ctx.fillStyle="#9fb0bf"; ctx.font="600 11px 'IBM Plex Mono', monospace";
+  ctx.fillText("LOUNGE",875,478);
+  px(52,470,10,26,"#4a3a2a"); px(38,440,38,34,"#1d7a43"); px(46,430,22,16,"#2b9a57");
+  agents.forEach(function(a){ drawAgent(a,t||0); });
+}
+function seatHTML(a){
+  var d = depts[a.dept];
+  return "<h3>"+esc(a.id)+" <span class='mono' style='font-size:.8rem'>"+esc(d.name.toLowerCase())+" dept · "+esc(a.state)+"</span></h3>"+
+    "<p style='margin:.2rem 0'><strong>Card:</strong> "+esc(a.card)+"</p>"+
+    "<p style='margin:.2rem 0' class='mono'>"+esc(a.repo)+"</p>"+
+    "<p style='margin:.2rem 0'><strong>Newest artifact:</strong> "+esc(a.artifact)+"</p>"+
+    "<p class='small' style='color:#9fb0bf;margin:.4rem 0 0'>Seat = persistent agent identity. Clicking a character opens its card; the tooltip shows repo, branch, and newest artifact.</p>";
+}
+function selectAgent(a){ selected=a; $("#seatDetail").innerHTML=seatHTML(a); drawStudio(performance.now()); }
+canvas.addEventListener("click", function(ev){
+  var r = canvas.getBoundingClientRect();
+  var x = (ev.clientX-r.left) * (960/r.width), y = (ev.clientY-r.top) * (520/r.height);
+  var hit = null;
+  agents.forEach(function(a){ if(x>=a._x-14 && x<=a._x+94 && y>=a._y-16 && y<=a._y+96) hit=a; });
+  if(hit) selectAgent(hit);
+});
+var pauseBtn = $("#pauseBtn");
+function setPauseLabel(){ pauseBtn.textContent = animating ? "Pause animation" : "Resume animation"; }
+pauseBtn.addEventListener("click", function(){ animating=!animating; setPauseLabel(); if(!animating) drawStudio(0); });
+setPauseLabel();
+selectAgent(agents[0]);
+(function loop(t){ frame++; if(animating) drawStudio(t||0); requestAnimationFrame(loop); })(0);
+
+/* ---------- landscape data ---------- */
+var tools = [
+ {name:"Vibe Kanban", sub:"Bloop", cat:"orchestrator", does:"Kanban issues become workspaces (worktree + branch + terminal + dev server), 10+ agent CLIs, diff review and PR.", lic:"Apache-2.0", host:"Local npx; board needs self-hosted cloud stack", mcp:"Yes, local MCP server", status:"Sunsetting: Bloop shut down 10 Apr 2026, hosted board removed after 30 days, v0.1.44 replaced board with export-only; community releases to v0.1.46/47 Nov 2026, ~28.8k stars", gap:"Was closest on board plus execution; no policy layer, release train, pixel office, or proof receipts; board half now orphaned.", cite:"1,2,3"},
+ {name:"Cline Kanban", sub:"", cat:"orchestrator", does:"Local web board, card equals ephemeral worktree plus terminal, dependency chains, diff review; Cline / Claude / Codex / OpenCode.", lic:"Apache-2.0", host:"Local only, no account", mcp:"Via agents, not board-as-MCP-server", status:"Research preview; v0.1.70 Jul 2026, ~1.4k stars; had DNS-rebinding CVE-2026-62678, fixed 0.1.66", gap:"Execution board, not a durable tracker; no releases, policy, or office.", cite:"3"},
+ {name:"Conductor", sub:"Melty", cat:"orchestrator", does:"macOS app, parallel Claude / Codex / Cursor / OpenCode in worktrees, diff review, iOS and cloud.", lic:"Proprietary, free", host:"No (local Mac plus their cloud)", mcp:"No (consumes agents)", status:"Announced joining Meta 4 Nov 2026 plus wind-down; later reports say wind-down reversed 13 Nov, releases continued to v0.101.x late Nov. Sources conflict on end-state.", gap:"No board (workspace sidebar), Mac-only, closed.", cite:"4,5,6"},
+ {name:"Crystal → Nimbalyst", sub:"Stravu", cat:"orchestrator", does:"Parallel Claude/Codex sessions in worktrees, diff and compare; successor adds board, teams, mobile.", lic:"Crystal MIT; Nimbalyst MIT core plus paid Teams (~$20/user/mo reported)", host:"Local desktop", mcp:"Limited", status:"Crystal deprecated 26 Feb 2026 v0.3.5; Nimbalyst active v0.84.5 Nov 2026", gap:"Session manager first, tracker second; no policy, release, or office.", cite:"4,5,6"},
+ {name:"Sculptor", sub:"Imbue", cat:"orchestrator", does:"Parallel agents in Docker containers (stronger isolation than worktree), pairing mode.", lic:"MIT", host:"Local macOS/Linux", mcp:"No board MCP", status:"Active, v0.50.0 Nov 2026, small (~288 stars reported)", gap:"Isolation play; no kanban planning or policy.", cite:"4,5,6"},
+ {name:"Beads (bd)", sub:"Yegge → gastownhall", cat:"tracker", does:"Dependency-aware graph issue tracker as agent memory; hash IDs, bd ready/claim/close, gates, messaging; Dolt (versioned SQL, cell merge) plus JSONL export; bd init writes AGENTS.md.", lic:"MIT", host:"Yes, local/embedded or server", mcp:"Yes (beads-mcp) plus CLI", status:"Very active: v1.4.0 10 Dec 2026, ~29.5k stars reported", gap:"Closest on replacing markdown plans; no human kanban UI, no office, no release train, no policy generation; loses plain-text PR diffability.", cite:"7,8"},
+ {name:"Gas Town", sub:"", cat:"tracker", does:"Orchestrator on Beads: Mayor coordinator, polecat workers in tmux/worktrees, Witness/Refinery merge queue, scheduler capacity cap.", lic:"MIT", host:"Yes", mcp:"Indirect (via Beads/CLI)", status:"v1.2.1 Jun 2026, commits into autumn; Yegge's site says retired, successor Gas City. Treat as legacy.", gap:"Heavyweight, jargon-dense, tmux UI; not a tracker product for humans.", cite:"9,10"},
+ {name:"Backlog.md", sub:"", cat:"tracker", does:"One markdown file per task in repo, terminal plus local web kanban, 3 review checkpoints.", lic:"MIT", host:"Yes (files)", mcp:"Optional MCP (~24 tools)", status:"Active v1.57.4 Nov 2026", gap:"Preserves git diffability best; weak concurrency and leases, no office, releases, or policy.", cite:"11,12"},
+ {name:"Task Master AI", sub:"", cat:"tracker", does:"PRD becomes tasks.json with dependencies and subtasks via MCP/CLI.", lic:"MIT + Commons Clause (no hosted resale)", host:"Local; team mode is Hamster cloud $40/creator/mo", mcp:"Yes", status:"Repo quiet since ~Apr 2026, v0.43.1 Mar 2026; product moved to Hamster", gap:"Planning decomposition only; license warning; no board UI.", cite:"11,12"},
+ {name:"Claude Code native", sub:"", cat:"orchestrator", does:"Subagents, Agent Teams (experimental, shared task list plus mailbox in ~/.claude/), agent view (claude agents), /tasks.", lic:"Proprietary", host:"n/a", mcp:"Client", status:"Agent Teams still experimental and off by default Dec 2026; Claude-only, state dies with session/team", gap:"Single-vendor, ephemeral, no cross-agent (Codex/Gemini cannot join).", cite:"13"},
+ {name:"Codex / Gemini / Antigravity native", sub:"", cat:"orchestrator", does:"Codex TOML subagents, explicit spawn, concurrency caps; Gemini/Antigravity Agent Manager plus subagents.", lic:"Proprietary", host:"n/a", mcp:"Clients", status:"Codex subagents GA Mar 2026", gap:"Hub-and-spoke, no shared durable board across vendors.", cite:"13"},
+ {name:"Pixel Agents", sub:"pablodelucca → pixel-agents-hq", cat:"pixel", does:"Pixel office: each Claude terminal is a character walking, sitting, typing, reading, waiting; layout editor, areas, asset packs; VS Code extension plus standalone npx pixel-agents web CLI.", lic:"MIT", host:"Local", mcp:"No (watches JSONL transcripts/hooks)", status:"Active v1.6.0 Nov 2026, ~10.7k stars; Claude only, others on roadmap", gap:"Visualization only: no tasks, claims, history, or departments-as-data; heuristic status.", cite:"14,15,16"},
+ {name:"Pixel-office clones", sub:"15+ forks/ports", cat:"pixel", does:"JetBrains, Gemini/Codex/Cursor variants, Ctrl/Cubicles, Codemap, AgentMove, agent-town library, and more.", lic:"Mostly OSS; Ctrl source-available", host:"Local", mcp:"Rarely", status:"Saturated category per awesome-living-interfaces", gap:"Same: pretty status, no system of record.", cite:"16"},
+ {name:"MCP kanban servers", sub:"e.g. graywrk/agent-kanban, dzikrihilman/kanban-mcp, wdm0006/todolist-mcp", cat:"mcp-policy", does:"Board as passive MCP server: get_next_task / claim_task / post_progress / request_review / complete_task, live progress feed; or SQLite todo plus HTMX board.", lic:"MIT (examples)", host:"Yes (Docker/Postgres or SQLite)", mcp:"Yes, that is the point (streamable HTTP or stdio)", status:"Small and new (agent-kanban design Jul 2026); no traction data found", gap:"Closest architecture to your concept; none has a policy layer, releases, office, proof receipts, or adoption.", cite:"17"},
+ {name:"rulesync", sub:"dyoshikawa", cat:"mcp-policy", does:"One .rulesync/ source generates rules, MCP, commands, subagents, skills, and hooks for Claude, Cursor, Copilot, Codex, AGENTS.md, and dozens more; import/convert, --check.", lic:"MIT", host:"CLI, files committed", mcp:"Generates MCP configs", status:"Very active: v47.0.0 12 Dec 2026", gap:"Sync/compiler only: no decisions workflow, approvals, conflict semantics, or board.", cite:"18,19"},
+ {name:"agent-rules-sync", sub:"", cat:"mcp-policy", does:"Daemon syncing rule lines bidirectionally across 9+ agent config locations every 3s, with backups.", lic:"OSS (PyPI)", host:"Local daemon", mcp:"Syncs MCP configs too", status:"v1.x 2026", gap:"Line-level sync is fragile; no governance or provenance.", cite:"19"},
+ {name:"release-please", sub:"Google", cat:"release", does:"Conventional Commits become a maintained release PR; merge equals changelog, tag, GitHub release; no package publishing.", lic:"Apache-2.0", host:"CI/CLI", mcp:"No", status:"Mature", gap:"Release mechanics only; no board or planning.", cite:"20,21"},
+ {name:"semantic-release", sub:"", cat:"release", does:"CI on merge: commits become version, notes, publish via plugins; no human gate.", lic:"MIT", host:"CI", mcp:"No", status:"Mature", gap:"Fully automatic; wrong default when agents author commits.", cite:"20,21"},
+ {name:"Changesets", sub:"", cat:"release", does:"Per-PR markdown intent files (package plus bump plus summary) become a version PR and publish; monorepo-first.", lic:"MIT", host:"CLI/CI", mcp:"No", status:"Mature", gap:"The intent-file pattern is the one to steal; no board.", cite:"20,21"},
+ {name:"Plane / Linear", sub:"context", cat:"human", does:"Human PM kanban; Plane AGPL self-host plus cloud $6–13/seat; Linear SaaS $8–16/seat, adding agents.", lic:"AGPL / proprietary", host:"Plane yes", mcp:"APIs; Linear agent features emerging", status:"Thriving", gap:"Human-first; agents are guests, not claimants with leases and receipts.", cite:"22"}
+];
+var activeFilter = "all";
+function citeLinks(c){ return c.split(",").map(function(n){ return '<sup class="cite"><a href="#src'+n.trim()+'">['+n.trim()+']</a></sup>'; }).join(""); }
+function renderTools(){
+  var q = $("#toolSearch").value.trim().toLowerCase();
+  var shown = tools.filter(function(t){
+    if(activeFilter!=="all" && t.cat!==activeFilter) return false;
+    if(!q) return true;
+    return (t.name+" "+t.sub+" "+t.does+" "+t.lic+" "+t.status+" "+t.gap).toLowerCase().indexOf(q)>-1;
+  });
+  $("#toolList").innerHTML = shown.map(function(t){
+    return '<article class="tool-row">'+
+      '<div><h3>'+esc(t.name)+citeLinks(t.cite)+'</h3>'+(t.sub?'<div class="sub">'+esc(t.sub)+'</div>':'')+'</div>'+
+      '<div class="cell" data-label="What it does"><p>'+esc(t.does)+'</p></div>'+
+      '<div class="cell facts" data-label="License / hosting / MCP"><div><span class="pill">'+esc(t.lic)+'</span></div><div><strong>Self-host:</strong> '+esc(t.host)+'</div><div><strong>MCP:</strong> '+esc(t.mcp)+'</div></div>'+
+      '<div class="cell" data-label="Status, late 2026"><p>'+esc(t.status)+'</p></div>'+
+      '<div class="cell" data-label="Gap vs concept"><p>'+esc(t.gap)+'</p></div>'+
+    '</article>';
+  }).join("") || '<div class="card">No tools match that filter and search.</div>';
+  $("#toolCount").textContent = "Showing " + shown.length + " of " + tools.length + " surveyed tools.";
+}
+$$("#landscapeControls .fbtn").forEach(function(b){
+  b.addEventListener("click", function(){
+    activeFilter = b.dataset.filter;
+    $$("#landscapeControls .fbtn").forEach(function(x){ x.setAttribute("aria-pressed", x===b ? "true":"false"); });
+    renderTools();
+  });
+});
+$("#toolSearch").addEventListener("input", renderTools);
+renderTools();
+
+/* ---------- MCP tool explorer ---------- */
+var mcpTools = [
+ ["board_snapshot","Compact, token-budgeted snapshot of the board, scoped to what the asking agent needs. The board is external memory so context windows hold work, not the plan."],
+ ["next_task","Returns the next ready card: unblocked, unclaimed, policy-clear, matching the agent's capabilities and department. Ready is computed from the dependency DAG, not inferred from prose."],
+ ["claim_task","Atomic compare-and-swap claim with a lease and heartbeat deadline. The only path to In Progress; stale claims auto-release to Ready with an event."],
+ ["heartbeat","Extends the lease and can attach an artifact (screenshot, diffstat, test output). The live-wall lesson: newest artifact per agent, surfaced in the studio."],
+ ["post_progress","Progress update with artifact references, written to the actor-typed activity log."],
+ ["comment","Comment on a card, stamped with agent_id, session_id, and actor type by the server."],
+ ["request_review","Moves the card to Review with its evidence bundle attached, so review sees the receipt, not the agent's prose."],
+ ["complete_task","Requires a receipt: branch and commit SHAs, diffstat, test command with exit code and output tail, artifact images. Evidence before done, enforced at the MCP level."],
+ ["release_task","Voluntarily give up a claim; the card returns to Ready with an event in the log."],
+ ["create_task","Create a card with repo, branch, dependencies, release tag, and Changesets-style bump intent."],
+ ["propose_decision","Propose a policy decision with rationale and scope. Checked against active rules for same-scope contradictions; conflicts become blocking decision cards."],
+ ["get_policy","Returns the durable rules relevant to this card and repo, token-capped. The compiled AGENTS.md, served on demand."]
+];
+var mcpWrap = $("#mcpTools");
+mcpWrap.innerHTML = mcpTools.map(function(t,i){
+  return '<button type="button" class="mtool" data-i="'+i+'" aria-pressed="'+(i===2)+'">'+esc(t[0])+'</button>';
+}).join("");
+function showMcp(i){
+  $$(".mtool", mcpWrap).forEach(function(b){ b.setAttribute("aria-pressed", +b.dataset.i===i ? "true":"false"); });
+  $("#mcpDetail").innerHTML = "<strong class='mono'>"+esc(mcpTools[i][0])+"</strong><p style='margin:.3rem 0 0'>"+esc(mcpTools[i][1])+"</p>";
+}
+$$(".mtool", mcpWrap).forEach(function(b){ b.addEventListener("click", function(){ showMcp(+b.dataset.i); }); });
+showMcp(2);
+
+/* ---------- MVP steps ---------- */
+var steps = [
+ ["Core board + event log","SQLite, web UI: boards, columns, tags, cards with repo, branch, dependencies, and release fields, actor-typed activity log, drag-drop, themes as CSS variables only. Export and import JSON, TOML, and Markdown (per-card files) from day one."],
+ ["MCP server","Stdio plus streamable HTTP, roughly 12 tools, with claim leases, heartbeats, next_task, and receipts-required completion. This is the product; the UI is its window."],
+ ["Bootstrap on itself","Run the project's own development on it, per your notes, but only after step 2. A rudimentary board without MCP teaches you nothing about agent ergonomics."],
+ ["Decisions / policy v1","Decision cards compile to AGENTS.md plus CLAUDE.md and GEMINI.md shims, with hash-drift detection and manual approve only. Auto-approve tiers come after you have data on proposal quality."],
+ ["Studio view v1","Canvas office, departments as zones, a seat per agent identity, state from the event log, newest-artifact thumbnail per seat (the live-wall lesson). CC0 or original assets only. Decorations are a static catalog plus layout editor; unlocks later."],
+ ["Release train v1","Release entities, card-to-release tagging, semver proposal plus changelog from receipts, emit release-please or changesets config. Do not reimplement publishing."],
+ ["Later","Hosted Postgres plus sync, Antigravity MCP App view and store listing, VS Code webview shell, decoration packs marketplace, gamification unlocks."]
+];
+$("#steps").innerHTML = steps.map(function(s,i){
+  return '<button type="button" class="step" aria-expanded="'+(i===0)+'"><span class="n">'+(i+1)+'</span><span><strong>'+esc(s[0])+'</strong><span class="detail">'+esc(s[1])+'</span></span></button>';
+}).join("");
+$$(".step").forEach(function(b){
+  b.addEventListener("click", function(){
+    var open = b.getAttribute("aria-expanded")==="true";
+    $$(".step").forEach(function(x){ x.setAttribute("aria-expanded","false"); });
+    b.setAttribute("aria-expanded", open ? "false" : "true");
+  });
+});
+
+/* ---------- decisions picker ---------- */
+var decisions = [
+ {q:"Canonical store", why:"Determines the whole concurrency story.", opts:[
+   ["SQLite live board + deterministic per-card export (markdown/TOML/JSON)", true],
+   ["Files as truth, Backlog.md model (one markdown file per task)", false]]},
+ {q:"License", why:"Adoption versus hosted-revenue protection.", opts:[
+   ["MIT / Apache-2.0 for maximum adoption, accept hosted clones", false],
+   ["AGPL (Plane model) to protect hosted revenue, at some adoption cost", false]]},
+ {q:"Card-to-subagent strictness", why:"Your notes ask whether cards should equal subagents, at least encouraged.", opts:[
+   ["Soft encouragement: WIP limit 1 in-progress per agent, configurable per department", true],
+   ["Hard WIP = 1, no exceptions", false],
+   ["One card may have a lead plus helpers", false]]},
+ {q:"Auto-approve at launch", why:"Which recommendation categories, if any, start enabled.", opts:[
+   ["None until proposal quality is measured; manual approve only in v1", true],
+   ["Low-risk, reversible, narrow-scope only (formatting, naming, doc conventions) from trusted agents, with undo", false]]},
+ {q:"Does the tool ever spawn agents?", why:"Passive pull-based board versus competing with orchestrators.", opts:[
+   ["Stay passive and pull-based; integrate with orchestrators instead of competing", true],
+   ["Spawn agents too (worktrees, terminals), accepting vendor-absorption risk", false]]},
+ {q:"Pixel-art asset strategy", why:"itch.io tilesets typically forbid redistributing raw assets, which breaks an open-source repo and decoration packs.", opts:[
+   ["CC0 base (e.g. MetroCity characters) plus an original commissioned set licensed MIT/CC0", true],
+   ["Procedural / SVG-drawn furniture only", false],
+   ["Licensed tilesets for a closed-source build", false]]},
+ {q:"Name and branding", why:"Avoid “Astra” (now a model name) and check “studio/kanban” trademark crowding.", opts:[
+   ["Pick a fresh name, check trademark crowding before committing", true],
+   ["Keep a working title and decide after MVP", false]]},
+ {q:"Visual direction", why:"The dither-wave reference: signature effect, or plain and fast everywhere.", opts:[
+   ["Dark matte shell, own dither-wave transition at three moments only (done, approved, shipped), fringe toggleable", true],
+   ["Same shell, dither wave without RGB fringe or distortion", false],
+   ["No signature effect; instant state changes, spend the effort on density and the studio", false]]}
+];
+var form = $("#decisionForm");
+form.innerHTML = decisions.map(function(d,i){
+  return '<fieldset class="decision"><legend>'+(i+1)+'. '+esc(d.q)+'</legend>'+
+    '<p class="small muted" style="margin:2px 0 4px">'+esc(d.why)+'</p><div class="opts">'+
+    d.opts.map(function(o,j){
+      return '<label><input type="radio" name="d'+i+'" value="'+esc(o[0])+'"'+(j===0?' checked':'')+'><span>'+esc(o[0])+(o[1]?' <span class="rec">RECOMMENDED</span>':'')+'</span></label>';
+    }).join("")+'</div></fieldset>';
+}).join("");
+
+function buildBrief(){
+  var lines = [
+    "# Agent Kanban Studio: setup brief",
+    "",
+    "Concept: passive, pull-based kanban board agents claim work from via MCP, with proof-of-work receipts, an agent-vs-user activity log, a decisions/policy layer generating AGENTS.md + CLAUDE.md/GEMINI.md shims, release-train planning tied to cards, a pixel studio as status surface, and git-diffable export.",
+    "",
+    "## Decisions"
+  ];
+  decisions.forEach(function(d,i){
+    var sel = form.querySelector('input[name="d'+i+'"]:checked');
+    lines.push("- " + d.q + ": " + (sel ? sel.value : "(undecided)"));
+  });
+  lines.push("", "## MVP build order");
+  steps.forEach(function(s,i){ lines.push((i+1) + ". " + s[0] + ": " + s[1]); });
+  lines.push("", "## Non-negotiables from the research",
+    "- Do not build another agent spawner; execution UIs get absorbed by model vendors.",
+    "- Claim = atomic compare-and-swap with lease + heartbeat; completion requires a receipt.",
+    "- Every heartbeat/claim can attach an artifact; surface newest artifact per agent (xQc live-wall lesson).",
+    "- MCP surface near 12 tools; stdio + streamable HTTP from one core; token-auth and Origin/Host validation even on localhost.",
+    "- Export to per-card files in-repo from day one; the files are the escape hatch if the server dies.",
+    "- Studio is a view over valuable state, not the product; keep a non-game ops view one keystroke away.",
+    "- Decorations unlock from verified output, not raw activity.",
+    "- Visual: dark matte shell, department hues as the only saturated color, grotesk + mono-for-receipts. Own the dither-wave transition (Bayer ordered dithering, ~150 lines of GLSL or a canvas overlay); fire it only on done / decision approved / release shipped. Everything else instant to 180ms; reduced motion swaps instantly. UX Pilot is a mood board, not a dependency; Magic UI / Aceternity / React Bits stay on the landing page, Animate UI (Commons Clause caveat) for in-app primitives.",
+    "",
+    "Sources: December 2026 deep-research report (index-sourced, read 2026-12-13).");
+  return lines.join("\n");
+}
+function refreshBrief(){ $("#brief").value = buildBrief(); }
+form.addEventListener("change", refreshBrief);
+refreshBrief();
+$("#copyBtn").addEventListener("click", function(){
+  var ta = $("#brief");
+  function done(){ $("#copyFeedback").textContent = "Copied."; setTimeout(function(){ $("#copyFeedback").textContent=""; }, 2500); }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(ta.value).then(done, function(){ ta.select(); document.execCommand("copy"); done(); });
+  } else { ta.select(); document.execCommand("copy"); done(); }
+});
+$("#downloadBtn").addEventListener("click", function(){
+  var blob = new Blob([$("#brief").value], {type:"text/markdown"});
+  var a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "agent-kanban-studio-setup-brief.md";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+});
+
+/* ---------- dither wave demo (own implementation, Canvas 2D) ---------- */
+var ditherCards = [
+  {kicker:"Core dept · card", big:"48/48", hue:"#2bb3a3", palette:["#2bb3a3","#8fd8cd","#e8fff9"],
+   a:{state:"Claimed by core-1", sub:"MCP claim leases · heartbeat ok · lease 15m", btn:"Accept receipt"},
+   b:{state:"Done, receipt attached", sub:"3 commits · +312/-40 · tests 48/48, exit 0", btn:"Reopen card"}},
+  {kicker:"Policy · decision", big:"v12", hue:"#e0a63e", palette:["#e0a63e","#f2cd85","#fff6e0"],
+   a:{state:"Proposed: tests before done", sub:"scope: global · by agent · no conflicts", btn:"Approve decision"},
+   b:{state:"Active in AGENTS.md", sub:"compiled · CLAUDE.md / GEMINI.md shims updated", btn:"Retire rule"}},
+  {kicker:"Release train", big:"0.4.0", hue:"#a394e8", palette:["#a394e8","#c9bdf5","#f1ecff"],
+   a:{state:"Minor bump proposed", sub:"3 features · 2 fixes · 0 breaking", btn:"Ship release"},
+   b:{state:"Shipped and tagged", sub:"changelog drafted from receipts · v0.4.0", btn:"Propose next"}}
+];
+var BAYER = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+var fringeOn = true;
+var ditherGrid = $("#ditherGrid");
+ditherGrid.innerHTML = ditherCards.map(function(c,i){
+  return '<div class="dcard" style="--d-hue:'+c.hue+'"><canvas aria-hidden="true"></canvas>'+
+    '<div class="kicker">'+esc(c.kicker)+'</div><div class="big">'+esc(c.big)+'</div>'+
+    '<div class="state">'+esc(c.a.state)+'</div><div class="sub">'+esc(c.a.sub)+'</div>'+
+    '<div class="spacer"></div><button type="button" class="go" data-i="'+i+'">'+esc(c.a.btn)+'</button></div>';
+}).join("");
+function flipCard(i){
+  var c = ditherCards[i], el = ditherGrid.children[i];
+  c.on = !c.on;
+  var s = c.on ? c.b : c.a;
+  el.classList.toggle("done", !!c.on);
+  el.querySelector(".state").textContent = s.state;
+  el.querySelector(".sub").textContent = s.sub;
+  el.querySelector(".go").textContent = s.btn;
+}
+function runWave(i){
+  var c = ditherCards[i], el = ditherGrid.children[i], cv = el.querySelector("canvas");
+  if(reduced || c.busy){ if(!c.busy) flipCard(i); return; }
+  c.busy = true;
+  var w = el.clientWidth, h = el.clientHeight, dpr = Math.min(window.devicePixelRatio||1, 1.5);
+  cv.width = w*dpr; cv.height = h*dpr;
+  var g = cv.getContext("2d"); g.scale(dpr,dpr);
+  var cell = 7, flipped = false, start = performance.now(), dur = 900;
+  function frame(now){
+    var t = Math.min((now-start)/dur, 1);
+    var front = -0.25 + t*1.7;               /* wavefront position, diagonal */
+    g.clearRect(0,0,w,h);
+    for(var y=0;y<h;y+=cell){
+      for(var x=0;x<w;x+=cell){
+        var d = (x/w)*0.75 + (y/h)*0.45;     /* diagonal coordinate */
+        var dist = Math.abs(d-front);
+        var density = Math.max(0, 1 - dist/0.34);
+        if(density<=0) continue;
+        var thr = (BAYER[(y/cell|0)%4][(x/cell|0)%4]+0.5)/16;
+        if(density < thr) continue;
+        var band = density>0.72 ? 2 : (density>0.4 ? 1 : 0);
+        var s = cell*(0.45+density*0.55);
+        if(fringeOn && band===2){
+          g.fillStyle="rgba(255,70,70,.55)"; g.fillRect(x-3,y,s,s);
+          g.fillStyle="rgba(70,200,255,.55)"; g.fillRect(x+3,y,s,s);
+        }
+        g.fillStyle = c.palette[band];
+        g.fillRect(x+(cell-s)/2, y+(cell-s)/2, s, s);
+      }
+    }
+    if(!flipped && t>=0.45){ flipped = true; flipCard(i); }
+    if(t<1){ requestAnimationFrame(frame); }
+    else { g.clearRect(0,0,w,h); c.busy = false; }
+  }
+  requestAnimationFrame(frame);
+}
+$$(".go", ditherGrid).forEach(function(b){
+  b.addEventListener("click", function(){ runWave(+b.dataset.i); });
+});
+$("#ditherAll").addEventListener("click", function(){
+  ditherCards.forEach(function(c,i){ setTimeout(function(){ runWave(i); }, reduced ? 0 : i*220); });
+});
+$("#ditherFringe").addEventListener("click", function(){
+  fringeOn = !fringeOn;
+  this.setAttribute("aria-pressed", fringeOn ? "true" : "false");
+  this.textContent = "RGB fringe: " + (fringeOn ? "on" : "off");
+});
+
+/* ---------- sources ---------- */
+var sources = [
+ "https://github.com/BloopAI/vibe-kanban",
+ "https://kanbanee.com/kanban/tools/vibe-kanban/",
+ "https://codetycoon.dev/blog/vibe-kanban-alternatives (also https://www.plyloft.com/blog/ai-coding-agent-orchestrators , https://forkit-mcp.com/blog/vibe-kanban-alternatives )",
+ "https://omniscio.com/compare/ai-coding-agent-managers",
+ "https://agentsroom.dev/blog/best-multi-agent-coding-tools",
+ "https://www.plyloft.com/blog/ai-coding-agent-orchestrators",
+ "https://github.com/gastownhall/beads",
+ "https://sharedbrain.fyi/articles/review-beads-agent-task-graph",
+ "https://github.com/gastownhall/gastown",
+ "https://www.yegge.ai/gastown",
+ "https://metawhisp.com/blog/best-task-trackers-ai-coding-agents/ (also https://github.com/MrLesk/backlog.md )",
+ "https://www.usetrail.dev/blog/agent-native-issue-trackers-compared/",
+ "https://code.claude.com/docs/en/agents (also https://www.teleclod.com/blog/claude-code-agent-teams-vs-subagents-codex-gemini )",
+ "https://marketplace.visualstudio.com/items?itemName=pablodelucca.pixel-agents",
+ "https://reporadar.spreix.com/repos/pixel-agents-hq/pixel-agents",
+ "https://github.com/shahtab123/awesome-living-interfaces/blob/HEAD/README.md",
+ "https://github.com/graywrk/agent-kanban (also https://glama.ai/mcp/servers/0xdzik/kanban-mcp , https://github.com/wdm0006/todolist-mcp )",
+ "https://followagents.com/en/agents/rulesync",
+ "https://pypi.org/project/agent-rules-sync/",
+ "https://release-ripple-roadmap.lovable.app/guides/semantic-release-vs-release-please-vs-changesets",
+ "https://cloudparts.dev/concepts/release-automation/",
+ "https://ossalt.com/guides/plane-vs-linear-vs-github-projects-vs-jira-2026",
+ "https://www.dexerto.com/twitch/xqc-is-building-a-roblox-game-with-claude-and-his-ai-workers-already-took-a-break-to-play-it-3436077/",
+ "https://streamcentric.co/news/how-xqc-went-viral-bossing-around-ai-agents-while-building-a-roblox-game",
+ "https://theaispotlight.com/a/xqc-roblox-astra-claude-ai-game-dev-lessons/",
+ "https://www.instagram.com/reel/Dg5ROr4CAb1/ (also https://www.instagram.com/reel/Dg44J1tvCSg/ , https://www.threads.com/@wwaya/post/Dg5MrkVDVVQ )",
+ "https://virtualuncle.com/xqc-vibe-coding-roblox-claude/",
+ "http://altixcode.com/journal/local-first-sync-engines-crdts-sqlite",
+ "http://tesrac.dev/reports/sqlite_vs_postgresql_for_an_offline-first_collabor__economy/",
+ "https://github.com/Tektite-Tracker/tektite",
+ "https://modelcontextprotocol.io/specification/2025-06-18/basic/transports",
+ "https://dev.to/studiomeyer_io/mcp-transports-stdio-vs-http-and-what-just-changed-41fi (also https://mcp.zovo.one/guides/stdio-or-streamable-http )",
+ "https://tech-stack.codeamanilabs.org/guide/antigravity (also https://agentpedia.codes/blog/antigravity-mcp-tutorial , https://codelabs.developers.google.com/google-workspace-mcp-antigravity-ge )",
+ "https://imersastudios.itch.io/office-pixel-art",
+ "https://bubbabba.itch.io/office-building",
+ "https://jik-a-4.itch.io/metrocity-free-topdown-character-pack",
+ "https://futurecraft.pro/blog/agents-md-guide/",
+ "https://hub.cissychen.com/super-individual/agents-md-skill8.en.html",
+ "https://blog.binaryloader.io/en/development/ai/agentic-coding-assistant/claude-code/claude-code-agent-dashboard/",
+ "https://stringers.io/en/news/revenue-itsaplan.html",
+ "https://www.andrewjpyle.com/writing/database-as-a-projection-of-markdown",
+ "Additional: Cline Kanban https://kanbanee.com/kanban/tools/cline/ ; Sculptor/Conductor/Crystal comparison https://crystl.dev/blog/best-ai-agent-orchestration-tools/",
+ "https://x.com/_crisjav/status/2128203597745934750/video/1 (reference video, supplied by Dave)",
+ "https://uxpilot.ai/labs/pixel-art-ui/pixel-dither-waves",
+ "https://uxpilot.ai/ai-instructions (also https://uxpilot.ai/ )",
+ "https://snapcn.dev/best-shadcn-animation-libraries"
+];
+$("#sourceList").innerHTML = sources.map(function(s,i){
+  var linked = esc(s).replace(/(https?:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  return '<li id="src'+(i+1)+'">'+linked+'</li>';
+}).join("");
+</script>
+</body>
+</html>

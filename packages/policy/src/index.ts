@@ -1,0 +1,3 @@
+import { BUREAUHAUS_CORE_VERSION } from '@bureauhaus/core';
+
+export const BUREAUHAUS_POLICY_VERSION = BUREAUHAUS_CORE_VERSION;

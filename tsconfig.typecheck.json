@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@bureauhaus/core": ["./packages/core/src/index.ts"],
+      "@bureauhaus/export": ["./packages/export/src/index.ts"],
+      "@bureauhaus/policy": ["./packages/policy/src/index.ts"],
+      "@bureauhaus/release": ["./packages/release/src/index.ts"],
+      "@bureauhaus/mcp": ["./packages/mcp/src/index.ts"],
+      "@bureauhaus/server": ["./packages/server/src/index.ts"],
+      "@bureauhaus/web": ["./packages/web/src/index.ts"],
+      "@bureauhaus/cli": ["./packages/cli/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "vitest.config.ts"]
+}
