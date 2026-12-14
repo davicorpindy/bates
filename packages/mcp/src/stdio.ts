@@ -16,7 +16,7 @@ export interface StdioMcpServerHandle {
  * Starts a Bureauhaus MCP server over stdin/stdout using StdioServerTransport.
  */
 export async function startStdioMcpServer(
-  store: Store,
+  store: Store | undefined,
   options?: BureauhausMcpServerOptions,
 ): Promise<StdioMcpServerHandle> {
   const server = createBureauhausMcpServer(store, options);

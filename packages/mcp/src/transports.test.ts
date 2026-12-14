@@ -15,7 +15,11 @@ import {
   type EventRecord,
 } from '@bureauhaus/core';
 import { createBureauhausServer, type BureauhausServer } from '@bureauhaus/server';
-import { createStatelessHttpMcpHandler, startStdioMcpServer } from './index.js';
+import {
+  BUREAUHAUS_MCP_TOOL_NAMES,
+  createStatelessHttpMcpHandler,
+  startStdioMcpServer,
+} from './index.js';
 
 interface Cleanups {
   clients: Client[];
@@ -173,8 +177,9 @@ describe('@bureauhaus/mcp transports', () => {
     await client1.connect(transport1);
 
     const toolsList = await client1.listTools();
-    expect(toolsList.tools).toHaveLength(12);
-    expect(toolsList.tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(toolsList.tools).toHaveLength(15);
+    expect(toolsList.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(toolsList.tools.map((t) => t.name)).toEqual([...BUREAUHAUS_MCP_TOOL_NAMES]);
 
     const createResult = await client1.callTool({
       name: 'create_task',
@@ -274,5 +279,85 @@ describe('@bureauhaus/mcp transports', () => {
       },
       id: null,
     });
+  });
+
+  it('supports dynamic project registration, selection, and isolation over stateless HTTP MCP', async () => {
+    const store = createMemoryStore();
+    const rootDir = await createTempArtifactsDir();
+    const artifactsDir = path.join(rootDir, 'artifacts');
+    const registryPath = path.join(rootDir, 'projects.json');
+    const repoAlpha = path.join(rootDir, 'http-alpha');
+    const repoBeta = path.join(rootDir, 'http-beta');
+    await fs.mkdir(artifactsDir, { recursive: true });
+    await fs.mkdir(repoAlpha, { recursive: true });
+    await fs.mkdir(repoBeta, { recursive: true });
+
+    const mcpHandler = createStatelessHttpMcpHandler(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+    });
+
+    const httpServer = createBureauhausServer({
+      store,
+      artifactsDir,
+      host: '127.0.0.1',
+      port: 0,
+      bearerToken: 'http-router-token',
+      mcpHandler,
+    });
+    cleanups.servers.push(httpServer);
+
+    const address = await httpServer.start();
+    const mcpUrl = new URL(`${address.url}/mcp`);
+
+    const client1 = new Client({ name: 'http-proj-1', version: '0.1.0-dev' });
+    cleanups.clients.push(client1);
+    await client1.connect(
+      new StreamableHTTPClientTransport(mcpUrl, {
+        requestInit: { headers: { Authorization: `Bearer ${httpServer.getToken()}` } },
+      }),
+    );
+
+    await client1.callTool({
+      name: 'register_project',
+      arguments: { repo_path: repoAlpha, activate: true },
+    });
+    await client1.callTool({
+      name: 'register_project',
+      arguments: { repo_path: repoBeta, activate: false },
+    });
+    await client1.callTool({
+      name: 'create_task',
+      arguments: {
+        project: 'http-beta',
+        agent_id: 'http-agent',
+        session_id: 'sess-http-beta',
+        id: 't_http_beta',
+        title: 'Beta over HTTP',
+        column: 'ready',
+      },
+    });
+    await client1.callTool({
+      name: 'select_project',
+      arguments: { project_id: 'http-beta' },
+    });
+
+    const client2 = new Client({ name: 'http-proj-2', version: '0.1.0-dev' });
+    cleanups.clients.push(client2);
+    await client2.connect(
+      new StreamableHTTPClientTransport(mcpUrl, {
+        requestInit: { headers: { Authorization: `Bearer ${httpServer.getToken()}` } },
+      }),
+    );
+
+    const snap = JSON.parse(
+      (
+        (
+          await client2.callTool({ name: 'board_snapshot', arguments: {} })
+        ).content as Array<{ text: string }>
+      )[0]!.text,
+    ) as { cards: Array<{ id: string }>; _project?: { id: string } };
+    expect(snap._project?.id).toBe('http-beta');
+    expect(snap.cards.map((c) => c.id)).toEqual(['t_http_beta']);
   });
 });

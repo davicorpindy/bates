@@ -1,22 +1,123 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
+  DefaultDagEngine,
+  GitReceiptVerifier,
+  MCP_TOOL_NAMES,
   MCP_TOOL_SCHEMAS,
+  ProjectEntrySchema,
+  SqliteStore,
+  errors,
+  inferProjectName,
   isBureauhausError,
+  loadProjectsRegistry,
+  registerProject,
+  setActiveProject,
   type ActorContext,
   type AgentRole,
   type CommentCardInput,
   type CreateCardInput,
   type CreateTaskOutput,
   type EventRecord,
+  type ProjectEntry,
+  type ProjectsRegistry,
   type ProposeDecisionRecordInput,
   type Store,
 } from '@bureauhaus/core';
+import { DefaultPolicyEvaluator } from '@bureauhaus/policy';
+
+export const PROJECT_MCP_TOOL_NAMES = [
+  'list_projects',
+  'register_project',
+  'select_project',
+] as const;
+
+export const BUREAUHAUS_MCP_TOOL_NAMES = [
+  ...MCP_TOOL_NAMES,
+  ...PROJECT_MCP_TOOL_NAMES,
+] as const;
+
+export type McpProjectIdentity = {
+  id: string;
+  name: string;
+  repo_path: string;
+  db_path: string;
+};
+
+export interface ResolvedProjectStore {
+  store: Store;
+  project?: McpProjectIdentity | undefined;
+}
+
+export type ListProjectsToolOutput = {
+  active_project_id: string | null;
+  session_project: McpProjectIdentity | null;
+  projects: Array<
+    ProjectEntry & {
+      is_active: boolean;
+      is_session_bound: boolean;
+    }
+  >;
+};
+
+export interface RegisterProjectToolInput {
+  repo_path: string;
+  name?: string | undefined;
+  db_path?: string | undefined;
+  artifacts_dir?: string | undefined;
+  activate?: boolean | undefined;
+  auto_init?: boolean | undefined;
+}
+
+export type RegisterProjectToolOutput = {
+  project: ProjectEntry;
+  active_project_id: string | null;
+  session_project: McpProjectIdentity | null;
+  initialized_db: boolean;
+};
+
+export interface SelectProjectToolInput {
+  project_id?: string | undefined;
+  repo_path?: string | undefined;
+}
+
+export type SelectProjectToolOutput = {
+  active_project_id: string;
+  project: ProjectEntry;
+  session_project: McpProjectIdentity;
+};
+
+export interface BureauhausMcpProjectRouter {
+  resolveStore(projectSelector?: string): Promise<ResolvedProjectStore>;
+  listProjects(): Promise<ListProjectsToolOutput>;
+  registerProject(input: RegisterProjectToolInput): Promise<RegisterProjectToolOutput>;
+  selectProject(input: SelectProjectToolInput): Promise<SelectProjectToolOutput>;
+  bindWorkspaceRoots?(
+    rootUrisOrPaths: ReadonlyArray<string>,
+  ): Promise<McpProjectIdentity | null>;
+  getSessionProject?(): McpProjectIdentity | null;
+  setReadyGate?(promise: Promise<void>): void;
+  close?(): Promise<void>;
+}
+
+export type StoreResolverFn = (
+  projectSelector?: string,
+) => Promise<Store | ResolvedProjectStore> | Store | ResolvedProjectStore;
 
 export interface BureauhausMcpOptions {
   onEvent?: ((event: EventRecord) => void) | undefined;
   getDetectedHarness?: (() => string) | undefined;
+  projectRouter?: BureauhausMcpProjectRouter | undefined;
+  resolveStore?: StoreResolverFn | undefined;
+  projectsRegistryPath?: string | undefined;
+  workspaceRouting?: boolean | undefined;
+  lockProject?: boolean | undefined;
+  defaultProject?: McpProjectIdentity | undefined;
+  repoPath?: string | undefined;
 }
 
 interface ActorFields {
@@ -30,6 +131,724 @@ interface ActorFields {
 interface MutationOutcome<T> {
   output: T;
   event_seq: number;
+}
+
+const ROUTER_ACTOR: ActorContext = {
+  actor_type: 'agent',
+  actor_id: 'bureauhaus-mcp',
+};
+
+const McpProjectIdentitySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  repo_path: z.string().min(1),
+  db_path: z.string().min(1),
+});
+
+const BoardSnapshotToolOutputSchema = MCP_TOOL_SCHEMAS.board_snapshot.output.extend({
+  _project: McpProjectIdentitySchema.optional(),
+});
+
+const NextTaskToolOutputSchema = MCP_TOOL_SCHEMAS.next_task.output.extend({
+  _project: McpProjectIdentitySchema.optional(),
+});
+
+const ProjectListEntrySchema = ProjectEntrySchema.extend({
+  is_active: z.boolean(),
+  is_session_bound: z.boolean(),
+});
+
+export const ListProjectsInputSchema = z.object({});
+
+export const ListProjectsOutputSchema = z.object({
+  active_project_id: z.string().min(1).nullable(),
+  session_project: McpProjectIdentitySchema.nullable(),
+  projects: z.array(ProjectListEntrySchema),
+});
+
+export const RegisterProjectInputSchema = z.object({
+  repo_path: z.string().min(1),
+  name: z.string().min(1).optional(),
+  db_path: z.string().min(1).optional(),
+  artifacts_dir: z.string().min(1).optional(),
+  activate: z.boolean().optional(),
+  auto_init: z.boolean().optional(),
+});
+
+export const RegisterProjectOutputSchema = z.object({
+  project: ProjectEntrySchema,
+  active_project_id: z.string().min(1).nullable(),
+  session_project: McpProjectIdentitySchema.nullable(),
+  initialized_db: z.boolean(),
+});
+
+export const SelectProjectInputSchema = z.object({
+  project_id: z.string().min(1).optional(),
+  repo_path: z.string().min(1).optional(),
+});
+
+export const SelectProjectOutputSchema = z.object({
+  active_project_id: z.string().min(1),
+  project: ProjectEntrySchema,
+  session_project: McpProjectIdentitySchema,
+});
+
+const ProjectSelectorField = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    'Optional registered project id or repo_path to target for this call without changing the session default.',
+  );
+
+function withProjectSelector<T extends z.ZodRawShape>(
+  shape: T,
+): T & { project: typeof ProjectSelectorField } {
+  return {
+    ...shape,
+    project: ProjectSelectorField,
+  };
+}
+
+function normalizeOptionalString(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isWindowsStylePath(value: string): boolean {
+  return /^[A-Za-z]:(?:[\\/]|$)/.test(value) || value.startsWith('\\\\');
+}
+
+/**
+ * Converts a `file://` URI (POSIX or Windows `file:///C:/...`) or raw path to a filesystem path.
+ * Returns `null` for non-`file:` URIs.
+ */
+export function fileUriToFsPath(uriOrPath: string): string | null {
+  const trimmed = uriOrPath.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed) || isWindowsStylePath(trimmed)) {
+    return trimmed;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'file:') {
+    return null;
+  }
+
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    decodedPathname = parsed.pathname;
+  }
+
+  if (/^\/[A-Za-z]:(?:\/|$)/.test(decodedPathname)) {
+    const winPath = decodedPathname.slice(1);
+    return winPath.length === 2 ? `${winPath}/` : winPath;
+  }
+
+  if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+    return `//${parsed.hostname}${decodedPathname}`;
+  }
+
+  return decodedPathname.length > 0 ? decodedPathname : '/';
+}
+
+function normalizeComparablePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (isWindowsStylePath(trimmed)) {
+    const normalized = path.win32.normalize(trimmed).replace(/\\+/g, '/');
+    const withoutTrailing =
+      normalized.length > 3 && normalized.endsWith('/')
+        ? normalized.slice(0, -1)
+        : normalized;
+    return withoutTrailing.toLowerCase();
+  }
+
+  const resolved = path.posix.normalize(path.resolve(trimmed));
+  return resolved.length > 1 && resolved.endsWith('/')
+    ? resolved.slice(0, -1)
+    : resolved;
+}
+
+function canonicalComparablePaths(rawPath: string): string[] {
+  const normalized = normalizeComparablePath(rawPath);
+  const variants = new Set<string>([normalized]);
+  if (!isWindowsStylePath(rawPath) && fsSync.existsSync(rawPath)) {
+    try {
+      const real = fsSync.realpathSync.native(rawPath);
+      variants.add(normalizeComparablePath(real));
+    } catch {
+      // Ignore realpath failures on transient or virtual paths.
+    }
+  }
+  return [...variants];
+}
+
+function isNestedSubpath(parentNormalized: string, candidateNormalized: string): boolean {
+  if (parentNormalized === candidateNormalized) {
+    return true;
+  }
+  const prefix = parentNormalized.endsWith('/')
+    ? parentNormalized
+    : `${parentNormalized}/`;
+  return candidateNormalized.startsWith(prefix);
+}
+
+function matchProjectsForPath(
+  projects: ReadonlyArray<ProjectEntry>,
+  targetPath: string,
+): ProjectEntry[] {
+  const targetVariants = canonicalComparablePaths(targetPath);
+  const exactMatches: ProjectEntry[] = [];
+
+  for (const entry of projects) {
+    const entryVariants = canonicalComparablePaths(entry.repo_path);
+    if (entryVariants.some((ev) => targetVariants.includes(ev))) {
+      exactMatches.push(entry);
+    }
+  }
+
+  if (exactMatches.length > 0) {
+    return exactMatches;
+  }
+
+  let bestLength = -1;
+  let ancestorMatches: ProjectEntry[] = [];
+  for (const entry of projects) {
+    const entryVariants = canonicalComparablePaths(entry.repo_path);
+    for (const ev of entryVariants) {
+      if (targetVariants.some((tv) => isNestedSubpath(ev, tv))) {
+        if (ev.length > bestLength) {
+          bestLength = ev.length;
+          ancestorMatches = [entry];
+        } else if (ev.length === bestLength && !ancestorMatches.includes(entry)) {
+          ancestorMatches.push(entry);
+        }
+      }
+    }
+  }
+
+  return ancestorMatches;
+}
+
+function toProjectIdentity(entry: ProjectEntry): McpProjectIdentity {
+  return {
+    id: entry.id,
+    name: entry.name,
+    repo_path: entry.repo_path,
+    db_path: entry.db_path,
+  };
+}
+
+function summarizeRegisteredProjects(
+  registry: ProjectsRegistry,
+): Array<{ id: string; name: string; repo_path: string }> {
+  return registry.projects.map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    repo_path: entry.repo_path,
+  }));
+}
+
+function formatGuidanceSuffix(registry: ProjectsRegistry): string {
+  if (registry.projects.length === 0) {
+    return 'No projects are currently registered. Call `register_project` with `repo_path` to initialize and bind a board.';
+  }
+  const listing = registry.projects
+    .map((entry) => `${entry.id} (${entry.repo_path})`)
+    .join(', ');
+  return `Registered projects: [${listing}]. Call \`register_project\` for a new workspace or \`select_project\` (or pass \`project\`) to target an existing board.`;
+}
+
+function isResolvedProjectStore(
+  value: Store | ResolvedProjectStore,
+): value is ResolvedProjectStore {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'store' in value &&
+    typeof value.store === 'object' &&
+    value.store !== null
+  );
+}
+
+function openSqliteProjectStore(dbPath: string): SqliteStore {
+  return new SqliteStore(dbPath, {
+    dag_engine: new DefaultDagEngine(),
+    receipt_verifier: new GitReceiptVerifier(),
+    policy_evaluator: new DefaultPolicyEvaluator(),
+  });
+}
+
+/**
+ * Creates a session-aware project router backed by `projects.json` and cached child `SqliteStore`s.
+ */
+export function createRegistryProjectRouter(
+  defaultStore: Store | undefined,
+  options?: Pick<
+    BureauhausMcpOptions,
+    | 'resolveStore'
+    | 'projectsRegistryPath'
+    | 'workspaceRouting'
+    | 'lockProject'
+    | 'defaultProject'
+    | 'repoPath'
+  >,
+): BureauhausMcpProjectRouter {
+  const projectsRegistryPath = normalizeOptionalString(options?.projectsRegistryPath);
+  const customResolveStore = options?.resolveStore;
+  const lockProject = options?.lockProject === true;
+  const strictWorkspaceRouting =
+    defaultStore === undefined ||
+    options?.workspaceRouting === true ||
+    (options?.workspaceRouting !== false &&
+      projectsRegistryPath !== undefined &&
+      !lockProject);
+
+  const ownedStores = new Map<string, SqliteStore>();
+  let sessionProject: McpProjectIdentity | null = options?.defaultProject ?? null;
+  let unmatchedWorkspaceRoots: string[] = [];
+  let readyGate: Promise<void> | null = null;
+  let closed = false;
+
+  const waitForReady = async (): Promise<void> => {
+    if (readyGate !== null) {
+      await readyGate;
+    }
+  };
+
+  const matchesDefaultStore = (entry: ProjectEntry): boolean => {
+    if (!defaultStore) {
+      return false;
+    }
+    if (options?.defaultProject) {
+      if (options.defaultProject.id === entry.id) {
+        return true;
+      }
+      if (
+        normalizeComparablePath(options.defaultProject.db_path) ===
+        normalizeComparablePath(entry.db_path)
+      ) {
+        return true;
+      }
+    }
+    if (options?.repoPath) {
+      const entryVariants = canonicalComparablePaths(entry.repo_path);
+      const repoVariants = canonicalComparablePaths(options.repoPath);
+      if (entryVariants.some((ev) => repoVariants.includes(ev))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const getOrOpenStore = async (entry: ProjectEntry): Promise<Store> => {
+    if (defaultStore && matchesDefaultStore(entry)) {
+      return defaultStore;
+    }
+
+    const resolvedDbPath = path.resolve(entry.db_path);
+    const cached = ownedStores.get(resolvedDbPath);
+    if (cached) {
+      return cached;
+    }
+
+    if (closed) {
+      throw errors.validation('MCP project router is closed');
+    }
+
+    await fs.mkdir(path.dirname(resolvedDbPath), { recursive: true });
+    const childStore = openSqliteProjectStore(resolvedDbPath);
+    ownedStores.set(resolvedDbPath, childStore);
+    return childStore;
+  };
+
+  const findProjectBySelector = (
+    registry: ProjectsRegistry,
+    selector: string,
+  ): ProjectEntry | undefined => {
+    const byId = registry.projects.find((entry) => entry.id === selector);
+    if (byId) {
+      return byId;
+    }
+    const byPath = matchProjectsForPath(registry.projects, selector);
+    return byPath.length === 1 ? byPath[0] : undefined;
+  };
+
+  return {
+    setReadyGate(promise: Promise<void>): void {
+      readyGate = promise;
+    },
+
+    getSessionProject(): McpProjectIdentity | null {
+      return sessionProject;
+    },
+
+    async bindWorkspaceRoots(
+      rootUrisOrPaths: ReadonlyArray<string>,
+    ): Promise<McpProjectIdentity | null> {
+      if (lockProject) {
+        return sessionProject;
+      }
+
+      const rootPaths = rootUrisOrPaths
+        .map(fileUriToFsPath)
+        .filter((value): value is string => value !== null);
+
+      unmatchedWorkspaceRoots = [];
+      if (rootPaths.length === 0) {
+        return null;
+      }
+
+      const registry = await loadProjectsRegistry(projectsRegistryPath);
+      const matchedMap = new Map<string, ProjectEntry>();
+      for (const rootPath of rootPaths) {
+        for (const match of matchProjectsForPath(registry.projects, rootPath)) {
+          matchedMap.set(match.id, match);
+        }
+      }
+
+      const matched = [...matchedMap.values()];
+      if (matched.length === 1) {
+        sessionProject = toProjectIdentity(matched[0]!);
+        return sessionProject;
+      }
+
+      sessionProject = null;
+      unmatchedWorkspaceRoots = rootPaths;
+      return null;
+    },
+
+    async resolveStore(projectSelector?: string): Promise<ResolvedProjectStore> {
+      await waitForReady();
+
+      const explicitSelector = normalizeOptionalString(projectSelector);
+      if (projectSelector !== undefined && explicitSelector === undefined) {
+        throw errors.validation('Parameter "project" must be a non-empty string');
+      }
+
+      if (customResolveStore) {
+        const effectiveSelector = explicitSelector ?? sessionProject?.id;
+        const resolved = await customResolveStore(effectiveSelector);
+        if (isResolvedProjectStore(resolved)) {
+          return resolved;
+        }
+        return {
+          store: resolved,
+          project: sessionProject ?? options?.defaultProject,
+        };
+      }
+
+      const registry = await loadProjectsRegistry(projectsRegistryPath);
+
+      if (explicitSelector !== undefined) {
+        const entry = findProjectBySelector(registry, explicitSelector);
+        if (entry) {
+          return {
+            store: await getOrOpenStore(entry),
+            project: toProjectIdentity(entry),
+          };
+        }
+
+        if (
+          defaultStore &&
+          options?.defaultProject &&
+          (options.defaultProject.id === explicitSelector ||
+            canonicalComparablePaths(options.defaultProject.repo_path).some((p) =>
+              canonicalComparablePaths(explicitSelector).includes(p),
+            ))
+        ) {
+          return {
+            store: defaultStore,
+            project: options.defaultProject,
+          };
+        }
+
+        throw errors.notFound(
+          `Project "${explicitSelector}" is not registered. ${formatGuidanceSuffix(registry)}`,
+          {
+            project: explicitSelector,
+            registered_projects: summarizeRegisteredProjects(registry),
+          },
+        );
+      }
+
+      if (lockProject && defaultStore) {
+        return {
+          store: defaultStore,
+          project: sessionProject ?? options?.defaultProject,
+        };
+      }
+
+      if (sessionProject !== null) {
+        const entry = registry.projects.find((item) => item.id === sessionProject!.id);
+        if (entry) {
+          return {
+            store: await getOrOpenStore(entry),
+            project: toProjectIdentity(entry),
+          };
+        }
+        if (defaultStore && options?.defaultProject?.id === sessionProject.id) {
+          return {
+            store: defaultStore,
+            project: options.defaultProject,
+          };
+        }
+      }
+
+      if (unmatchedWorkspaceRoots.length > 0 && strictWorkspaceRouting) {
+        throw errors.notFound(
+          `No registered Bureauhaus project matches workspace root(s): ${unmatchedWorkspaceRoots.join(', ')}. ${formatGuidanceSuffix(registry)}`,
+          {
+            workspace_roots: unmatchedWorkspaceRoots,
+            registered_projects: summarizeRegisteredProjects(registry),
+          },
+        );
+      }
+
+      if (
+        (strictWorkspaceRouting || projectsRegistryPath !== undefined) &&
+        registry.active_project_id !== null
+      ) {
+        const activeEntry = registry.projects.find(
+          (item) => item.id === registry.active_project_id,
+        );
+        if (activeEntry) {
+          return {
+            store: await getOrOpenStore(activeEntry),
+            project: toProjectIdentity(activeEntry),
+          };
+        }
+      }
+
+      if (defaultStore && !strictWorkspaceRouting) {
+        return {
+          store: defaultStore,
+          project: options?.defaultProject,
+        };
+      }
+
+      if (
+        defaultStore &&
+        options?.workspaceRouting !== true &&
+        projectsRegistryPath !== undefined &&
+        unmatchedWorkspaceRoots.length === 0 &&
+        registry.projects.length === 0
+      ) {
+        return {
+          store: defaultStore,
+          project: options?.defaultProject,
+        };
+      }
+
+      throw errors.notFound(
+        `No active Bureauhaus project is bound to this session. ${formatGuidanceSuffix(registry)}`,
+        {
+          registered_projects: summarizeRegisteredProjects(registry),
+        },
+      );
+    },
+
+    async listProjects(): Promise<ListProjectsToolOutput> {
+      await waitForReady();
+      const registry = await loadProjectsRegistry(projectsRegistryPath);
+      return {
+        active_project_id: registry.active_project_id,
+        session_project: sessionProject,
+        projects: registry.projects.map((entry) => ({
+          ...entry,
+          is_active: entry.id === registry.active_project_id,
+          is_session_bound:
+            sessionProject !== null && entry.id === sessionProject.id,
+        })),
+      };
+    },
+
+    async registerProject(
+      input: RegisterProjectToolInput,
+    ): Promise<RegisterProjectToolOutput> {
+      await waitForReady();
+      const rawRepoPath = normalizeOptionalString(input.repo_path);
+      if (rawRepoPath === undefined) {
+        throw errors.validation('repo_path must be a non-empty path');
+      }
+
+      const resolvedRepoPath = path.resolve(rawRepoPath);
+      let repoStat: fsSync.Stats;
+      try {
+        repoStat = await fs.stat(resolvedRepoPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          throw errors.validation(
+            `Repository path does not exist: "${resolvedRepoPath}"`,
+            { repo_path: resolvedRepoPath },
+          );
+        }
+        throw err;
+      }
+
+      if (!repoStat.isDirectory()) {
+        throw errors.validation(
+          `Repository path is not a directory: "${resolvedRepoPath}"`,
+          { repo_path: resolvedRepoPath },
+        );
+      }
+
+      const explicitDbPath = normalizeOptionalString(input.db_path);
+      const explicitArtifactsDir = normalizeOptionalString(input.artifacts_dir);
+      const dbPath =
+        explicitDbPath !== undefined
+          ? path.resolve(explicitDbPath)
+          : path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
+      const artifactsDir =
+        explicitArtifactsDir !== undefined
+          ? path.resolve(explicitArtifactsDir)
+          : path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
+
+      const dbExists = fsSync.existsSync(dbPath);
+      if (!dbExists && input.auto_init === false) {
+        throw errors.validation(
+          `Bureauhaus database does not exist at "${dbPath}" and auto_init is false`,
+          { db_path: dbPath },
+        );
+      }
+
+      const explicitName = normalizeOptionalString(input.name);
+      const inferredName = explicitName ?? inferProjectName(resolvedRepoPath);
+      let initializedDb = false;
+
+      if (input.auto_init !== false) {
+        await fs.mkdir(path.dirname(dbPath), { recursive: true });
+        await fs.mkdir(artifactsDir, { recursive: true });
+
+        let targetStore = ownedStores.get(dbPath);
+        if (!targetStore) {
+          targetStore = openSqliteProjectStore(dbPath);
+          ownedStores.set(dbPath, targetStore);
+        }
+
+        const existingMeta = await targetStore.getBoardMeta();
+        if (existingMeta === null) {
+          await targetStore.upsertBoardMeta(
+            { id: 'default', name: inferredName },
+            ROUTER_ACTOR,
+          );
+          initializedDb = true;
+        } else if (!dbExists) {
+          initializedDb = true;
+        }
+      }
+
+      const { registry, project } = await registerProject(
+        {
+          repoPath: resolvedRepoPath,
+          name: explicitName,
+          dbPath,
+          artifactsDir,
+          activate: input.activate,
+        },
+        projectsRegistryPath,
+      );
+
+      const projectIdentity = toProjectIdentity(project);
+      const matchesUnmatchedRoot = unmatchedWorkspaceRoots.some((rootPath) =>
+        matchProjectsForPath([project], rootPath).length > 0,
+      );
+      if (
+        input.activate === true ||
+        (input.activate !== false &&
+          (sessionProject === null || registry.active_project_id === project.id)) ||
+        matchesUnmatchedRoot
+      ) {
+        sessionProject = projectIdentity;
+        unmatchedWorkspaceRoots = [];
+      }
+
+      return {
+        project,
+        active_project_id: registry.active_project_id,
+        session_project: sessionProject,
+        initialized_db: initializedDb,
+      };
+    },
+
+    async selectProject(
+      input: SelectProjectToolInput,
+    ): Promise<SelectProjectToolOutput> {
+      await waitForReady();
+      const projectId = normalizeOptionalString(input.project_id);
+      const repoPath = normalizeOptionalString(input.repo_path);
+
+      if (projectId === undefined && repoPath === undefined) {
+        throw errors.validation(
+          'Either project_id or repo_path must be provided to select_project',
+        );
+      }
+
+      const registry = await loadProjectsRegistry(projectsRegistryPath);
+      let matched: ProjectEntry | undefined;
+
+      if (projectId !== undefined) {
+        matched = registry.projects.find((entry) => entry.id === projectId);
+        if (
+          matched &&
+          repoPath !== undefined &&
+          matchProjectsForPath([matched], repoPath).length === 0
+        ) {
+          throw errors.validation(
+            `project_id "${projectId}" does not match repo_path "${repoPath}"`,
+            { project_id: projectId, repo_path: repoPath },
+          );
+        }
+      } else if (repoPath !== undefined) {
+        const matches = matchProjectsForPath(registry.projects, repoPath);
+        matched = matches.length === 1 ? matches[0] : undefined;
+      }
+
+      if (!matched) {
+        const target = projectId ?? repoPath!;
+        throw errors.notFound(
+          `Project "${target}" is not registered. ${formatGuidanceSuffix(registry)}`,
+          {
+            ...(projectId !== undefined ? { project_id: projectId } : {}),
+            ...(repoPath !== undefined ? { repo_path: repoPath } : {}),
+            registered_projects: summarizeRegisteredProjects(registry),
+          },
+        );
+      }
+
+      const { registry: nextRegistry, project } = await setActiveProject(
+        matched.id,
+        projectsRegistryPath,
+      );
+      const identity = toProjectIdentity(project);
+      sessionProject = identity;
+      unmatchedWorkspaceRoots = [];
+
+      return {
+        active_project_id: nextRegistry.active_project_id ?? project.id,
+        project,
+        session_project: identity,
+      };
+    },
+
+    async close(): Promise<void> {
+      closed = true;
+      const storesToClose = [...ownedStores.values()];
+      ownedStores.clear();
+      await Promise.allSettled(storesToClose.map((s) => s.close()));
+    },
+  };
 }
 
 function buildAgentActor(
@@ -119,7 +938,7 @@ function formatToolError(err: unknown): CallToolResult {
   };
 }
 
-async function runReadOnly<T extends Record<string, unknown>>(
+async function runTool<T extends Record<string, unknown>>(
   outputSchema: z.ZodType<T>,
   fn: () => Promise<T>,
 ): Promise<CallToolResult> {
@@ -148,15 +967,17 @@ async function emitNewEvents(
   }
 }
 
-async function runMutation<T extends Record<string, unknown>>(
-  store: Store,
+async function runRoutedMutation<T extends Record<string, unknown>>(
+  router: BureauhausMcpProjectRouter,
+  projectSelector: string | undefined,
   outputSchema: z.ZodType<T>,
   onEvent: ((event: EventRecord) => void) | undefined,
-  fn: () => Promise<MutationOutcome<T>>,
+  fn: (store: Store) => Promise<MutationOutcome<T>>,
 ): Promise<CallToolResult> {
   try {
+    const { store } = await router.resolveStore(projectSelector);
     const seqBefore = onEvent ? await store.getLatestEventSeq() : 0;
-    const { output, event_seq } = await fn();
+    const { output, event_seq } = await fn(store);
     await emitNewEvents(store, seqBefore, event_seq, onEvent);
     return formatToolSuccess(outputSchema, output);
   } catch (err) {
@@ -173,104 +994,137 @@ const MUTATION_ANNOTATIONS: ToolAnnotations = {
 };
 
 /**
- * Registers all 12 canonical Bureauhaus MCP tools on an McpServer instance.
+ * Registers the 12 canonical board/task MCP tools plus the 3 project-routing tools on an McpServer instance.
  */
 export function registerBureauhausTools(
   server: McpServer,
-  store: Store,
+  store: Store | undefined,
   options?: BureauhausMcpOptions,
 ): void {
   const onEvent = options?.onEvent;
   const getDetectedHarness = options?.getDetectedHarness;
+  const router =
+    options?.projectRouter ?? createRegistryProjectRouter(store, options);
 
   server.registerTool(
     'board_snapshot',
     {
       description:
-        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, and latest event sequence.',
-      inputSchema: MCP_TOOL_SCHEMAS.board_snapshot.input.shape,
-      outputSchema: MCP_TOOL_SCHEMAS.board_snapshot.output.shape,
+        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.board_snapshot.input.shape),
+      outputSchema: BoardSnapshotToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
     (args) =>
-      runReadOnly(MCP_TOOL_SCHEMAS.board_snapshot.output, () =>
-        store.getBoardSnapshot(args),
-      ),
+      runTool(BoardSnapshotToolOutputSchema, async () => {
+        const { project, ...toolArgs } = args;
+        const resolved = await router.resolveStore(project);
+        const snapshot = await resolved.store.getBoardSnapshot(toolArgs);
+        return resolved.project !== undefined
+          ? { ...snapshot, _project: resolved.project }
+          : snapshot;
+      }),
   );
 
   server.registerTool(
     'next_task',
     {
       description:
-        'Return unblocked, unclaimed ready cards in priority/rank order (boosting needs_agent_sync cards first) along with WIP status and pending_feedback_cards.',
-      inputSchema: MCP_TOOL_SCHEMAS.next_task.input.shape,
-      outputSchema: MCP_TOOL_SCHEMAS.next_task.output.shape,
+        'Return unblocked, unclaimed ready cards in priority/rank order (boosting needs_agent_sync cards first) along with WIP status, pending_feedback_cards, and pending_decisions.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.next_task.input.shape),
+      outputSchema: NextTaskToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
     (args) =>
-      runReadOnly(MCP_TOOL_SCHEMAS.next_task.output, () => store.nextTask(args)),
+      runTool(NextTaskToolOutputSchema, async () => {
+        const { project, ...toolArgs } = args;
+        const resolved = await router.resolveStore(project);
+        const result = await resolved.store.nextTask(toolArgs);
+        return resolved.project !== undefined
+          ? { ...result, _project: resolved.project }
+          : result;
+      }),
   );
 
   server.registerTool(
     'claim_task',
     {
       description:
-        'Atomically claim a ready/backlog card with CAS version checking and receive a monotonic fencing lease token.',
-      inputSchema: MCP_TOOL_SCHEMAS.claim_task.input.shape,
+        'Atomically claim a ready/backlog card with CAS version checking and receive a monotonic fencing lease token; rejects with DECISION_APPROVAL_REQUIRED when pending governance decisions require approval.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.claim_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.claim_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(store, MCP_TOOL_SCHEMAS.claim_task.output, onEvent, async () => {
-        const output = await store.claimCard(
-          args,
-          buildAgentActor(args, getDetectedHarness),
-        );
-        return { output, event_seq: output.event_seq };
-      }),
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
+        MCP_TOOL_SCHEMAS.claim_task.output,
+        onEvent,
+        async (targetStore) => {
+          const output = await targetStore.claimCard(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
+          );
+          return { output, event_seq: output.event_seq };
+        },
+      );
+    },
   );
 
   server.registerTool(
     'heartbeat',
     {
       description:
-        'Renew an active claim lease, check inbox for operator edits or unread human comments (using last_seen_seq), and acknowledge card edits via ack_card_version.',
-      inputSchema: MCP_TOOL_SCHEMAS.heartbeat.input.shape,
+        'Renew an active claim lease, update work_state (working | waiting_for_input), check inbox for operator edits or unread human comments (using last_seen_seq), and acknowledge card edits via ack_card_version.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.heartbeat.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.heartbeat.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(store, MCP_TOOL_SCHEMAS.heartbeat.output, onEvent, async () => {
-        const output = await store.heartbeatLease(
-          args,
-          buildAgentActor(args, getDetectedHarness),
-        );
-        return { output, event_seq: output.event_seq };
-      }),
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
+        MCP_TOOL_SCHEMAS.heartbeat.output,
+        onEvent,
+        async (targetStore) => {
+          const output = await targetStore.heartbeatLease(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
+          );
+          return { output, event_seq: output.event_seq };
+        },
+      );
+    },
   );
 
   server.registerTool(
     'post_progress',
     {
       description:
-        'Append a lease-fenced progress update, receive inbox feedback (unread human comments / card edits), and optionally acknowledge via ack_card_version.',
-      inputSchema: MCP_TOOL_SCHEMAS.post_progress.input.shape,
+        'Append a lease-fenced progress update with optional work_state (working | waiting_for_input), receive inbox feedback, and optionally acknowledge via ack_card_version.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.post_progress.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.post_progress.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(
-        store,
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
         MCP_TOOL_SCHEMAS.post_progress.output,
         onEvent,
-        async () => {
-          const output = await store.postProgress(
-            args,
-            buildAgentActor(args, getDetectedHarness),
+        async (targetStore) => {
+          const output = await targetStore.postProgress(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -278,77 +1132,91 @@ export function registerBureauhausTools(
     {
       description:
         'Append an agent comment (note, question, blocker, or review_note) to a card.',
-      inputSchema: MCP_TOOL_SCHEMAS.comment.input.shape,
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.comment.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.comment.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(store, MCP_TOOL_SCHEMAS.comment.output, onEvent, async () => {
-        const input: CommentCardInput = {
-          card_id: args.card_id,
-          body: args.body,
-          ...(args.kind !== undefined ? { kind: args.kind } : {}),
-          ...(args.artifact_ids !== undefined
-            ? { artifact_ids: args.artifact_ids }
-            : {}),
-          ...(args.idempotency_key !== undefined
-            ? { idempotency_key: args.idempotency_key }
-            : {}),
-        };
-        const output = await store.commentOnCard(
-          input,
-          buildAgentActor(args, getDetectedHarness),
-        );
-        return { output, event_seq: output.event_seq };
-      }),
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
+        MCP_TOOL_SCHEMAS.comment.output,
+        onEvent,
+        async (targetStore) => {
+          const input: CommentCardInput = {
+            card_id: toolArgs.card_id,
+            body: toolArgs.body,
+            ...(toolArgs.kind !== undefined ? { kind: toolArgs.kind } : {}),
+            ...(toolArgs.artifact_ids !== undefined
+              ? { artifact_ids: toolArgs.artifact_ids }
+              : {}),
+            ...(toolArgs.idempotency_key !== undefined
+              ? { idempotency_key: toolArgs.idempotency_key }
+              : {}),
+          };
+          const output = await targetStore.commentOnCard(
+            input,
+            buildAgentActor(toolArgs, getDetectedHarness),
+          );
+          return { output, event_seq: output.event_seq };
+        },
+      );
+    },
   );
 
   server.registerTool(
     'request_review',
     {
       description:
-        'Move a claimed card into review; fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
-      inputSchema: MCP_TOOL_SCHEMAS.request_review.input.shape,
+        'Move a claimed card into review (provide a concise summary to record completion_summary); fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.request_review.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.request_review.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(
-        store,
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
         MCP_TOOL_SCHEMAS.request_review.output,
         onEvent,
-        async () => {
-          const output = await store.requestReview(
-            args,
-            buildAgentActor(args, getDetectedHarness),
+        async (targetStore) => {
+          const output = await targetStore.requestReview(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
-      ),
+      );
+    },
   );
 
   server.registerTool(
     'complete_task',
     {
       description:
-        'Complete a claimed card with a proof-of-work receipt; fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
-      inputSchema: MCP_TOOL_SCHEMAS.complete_task.input.shape,
+        'Complete a claimed card with a proof-of-work receipt and concise summary (persisted as completion_summary); fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.complete_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.complete_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(
-        store,
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
         MCP_TOOL_SCHEMAS.complete_task.output,
         onEvent,
-        async () => {
-          const output = await store.completeCard(
-            args,
-            buildAgentActor(args, getDetectedHarness),
+        async (targetStore) => {
+          const output = await targetStore.completeCard(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -356,23 +1224,26 @@ export function registerBureauhausTools(
     {
       description:
         'Voluntarily release an active claim lease and return the card to ready, backlog, or blocked.',
-      inputSchema: MCP_TOOL_SCHEMAS.release_task.input.shape,
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.release_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.release_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(
-        store,
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
         MCP_TOOL_SCHEMAS.release_task.output,
         onEvent,
-        async () => {
-          const output = await store.releaseCard(
-            args,
-            buildAgentActor(args, getDetectedHarness),
+        async (targetStore) => {
+          const output = await targetStore.releaseCard(
+            toolArgs,
+            buildAgentActor(toolArgs, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -380,55 +1251,67 @@ export function registerBureauhausTools(
     {
       description:
         'Create a new card with optional DAG dependencies (cycle-checked), department, repo, and target release.',
-      inputSchema: MCP_TOOL_SCHEMAS.create_task.input.shape,
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.create_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.create_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(store, MCP_TOOL_SCHEMAS.create_task.output, onEvent, async () => {
-        const input: CreateCardInput = {
-          title: args.title,
-          ...(args.id !== undefined ? { id: args.id } : {}),
-          ...(args.description !== undefined
-            ? { description: args.description }
-            : {}),
-          ...(args.column !== undefined ? { column: args.column } : {}),
-          ...(args.priority !== undefined ? { priority: args.priority } : {}),
-          ...(args.department !== undefined ? { department: args.department } : {}),
-          ...(args.repo !== undefined ? { repo: args.repo } : {}),
-          ...(args.branch !== undefined ? { branch: args.branch } : {}),
-          ...(args.worktree_path !== undefined
-            ? { worktree_path: args.worktree_path }
-            : {}),
-          ...(args.target_release !== undefined
-            ? { target_release: args.target_release }
-            : {}),
-          ...(args.semver_bump !== undefined
-            ? { semver_bump: args.semver_bump }
-            : {}),
-          ...(args.depends_on !== undefined ? { depends_on: args.depends_on } : {}),
-          ...(args.tags !== undefined ? { tags: args.tags } : {}),
-          ...(args.max_reclaims !== undefined
-            ? { max_reclaims: args.max_reclaims }
-            : {}),
-          ...(args.metadata !== undefined
-            ? { metadata_json: JSON.stringify(args.metadata) }
-            : {}),
-          ...(args.idempotency_key !== undefined
-            ? { idempotency_key: args.idempotency_key }
-            : {}),
-        };
-        const created = await store.createCard(
-          input,
-          buildAgentActor(args, getDetectedHarness),
-        );
-        const output: CreateTaskOutput = {
-          card: created.card,
-          depends_on: created.depends_on,
-          event_seq: created.event.seq,
-        };
-        return { output, event_seq: output.event_seq };
-      }),
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
+        MCP_TOOL_SCHEMAS.create_task.output,
+        onEvent,
+        async (targetStore) => {
+          const input: CreateCardInput = {
+            title: toolArgs.title,
+            ...(toolArgs.id !== undefined ? { id: toolArgs.id } : {}),
+            ...(toolArgs.description !== undefined
+              ? { description: toolArgs.description }
+              : {}),
+            ...(toolArgs.column !== undefined ? { column: toolArgs.column } : {}),
+            ...(toolArgs.priority !== undefined ? { priority: toolArgs.priority } : {}),
+            ...(toolArgs.department !== undefined
+              ? { department: toolArgs.department }
+              : {}),
+            ...(toolArgs.repo !== undefined ? { repo: toolArgs.repo } : {}),
+            ...(toolArgs.branch !== undefined ? { branch: toolArgs.branch } : {}),
+            ...(toolArgs.worktree_path !== undefined
+              ? { worktree_path: toolArgs.worktree_path }
+              : {}),
+            ...(toolArgs.target_release !== undefined
+              ? { target_release: toolArgs.target_release }
+              : {}),
+            ...(toolArgs.semver_bump !== undefined
+              ? { semver_bump: toolArgs.semver_bump }
+              : {}),
+            ...(toolArgs.depends_on !== undefined
+              ? { depends_on: toolArgs.depends_on }
+              : {}),
+            ...(toolArgs.tags !== undefined ? { tags: toolArgs.tags } : {}),
+            ...(toolArgs.max_reclaims !== undefined
+              ? { max_reclaims: toolArgs.max_reclaims }
+              : {}),
+            ...(toolArgs.metadata !== undefined
+              ? { metadata_json: JSON.stringify(toolArgs.metadata) }
+              : {}),
+            ...(toolArgs.idempotency_key !== undefined
+              ? { idempotency_key: toolArgs.idempotency_key }
+              : {}),
+          };
+          const created = await targetStore.createCard(
+            input,
+            buildAgentActor(toolArgs, getDetectedHarness),
+          );
+          const output: CreateTaskOutput = {
+            card: created.card,
+            depends_on: created.depends_on,
+            event_seq: created.event.seq,
+          };
+          return { output, event_seq: output.event_seq };
+        },
+      );
+    },
   );
 
   server.registerTool(
@@ -436,40 +1319,43 @@ export function registerBureauhausTools(
     {
       description:
         'Propose a scoped policy rule; detects contradictions against active rules and opens a blocking conflict card when needed.',
-      inputSchema: MCP_TOOL_SCHEMAS.propose_decision.input.shape,
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.propose_decision.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.propose_decision.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
-    (args) =>
-      runMutation(
-        store,
+    (args) => {
+      const { project, ...toolArgs } = args;
+      return runRoutedMutation(
+        router,
+        project,
         MCP_TOOL_SCHEMAS.propose_decision.output,
         onEvent,
-        async () => {
+        async (targetStore) => {
           const input: ProposeDecisionRecordInput = {
-            title: args.title,
-            rationale: args.rationale,
-            scope: args.scope,
-            rule_kind: args.rule_kind,
-            rule_key: args.rule_key,
-            rule_value: args.rule_value,
-            ...(args.scope_target !== undefined
-              ? { scope_target: args.scope_target }
+            title: toolArgs.title,
+            rationale: toolArgs.rationale,
+            scope: toolArgs.scope,
+            rule_kind: toolArgs.rule_kind,
+            rule_key: toolArgs.rule_key,
+            rule_value: toolArgs.rule_value,
+            ...(toolArgs.scope_target !== undefined
+              ? { scope_target: toolArgs.scope_target }
               : {}),
-            ...(args.review_after !== undefined
-              ? { review_after: args.review_after }
+            ...(toolArgs.review_after !== undefined
+              ? { review_after: toolArgs.review_after }
               : {}),
-            ...(args.idempotency_key !== undefined
-              ? { idempotency_key: args.idempotency_key }
+            ...(toolArgs.idempotency_key !== undefined
+              ? { idempotency_key: toolArgs.idempotency_key }
               : {}),
           };
-          const output = await store.proposeDecision(
+          const output = await targetStore.proposeDecision(
             input,
-            buildAgentActor(args, getDetectedHarness),
+            buildAgentActor(toolArgs, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -477,11 +1363,51 @@ export function registerBureauhausTools(
     {
       description:
         'Return token-budgeted active policy rules applicable to the calling agent, department, repo, model, or card.',
-      inputSchema: MCP_TOOL_SCHEMAS.get_policy.input.shape,
+      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.get_policy.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.get_policy.output.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
     (args) =>
-      runReadOnly(MCP_TOOL_SCHEMAS.get_policy.output, () => store.getPolicy(args)),
+      runTool(MCP_TOOL_SCHEMAS.get_policy.output, async () => {
+        const { project, ...toolArgs } = args;
+        const resolved = await router.resolveStore(project);
+        return resolved.store.getPolicy(toolArgs);
+      }),
+  );
+
+  server.registerTool(
+    'list_projects',
+    {
+      description:
+        'List registered Bureauhaus projects from projects.json with active_project_id, is_active, and the current MCP session bound project.',
+      inputSchema: ListProjectsInputSchema.shape,
+      outputSchema: ListProjectsOutputSchema.shape,
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    () => runTool(ListProjectsOutputSchema, () => router.listProjects()),
+  );
+
+  server.registerTool(
+    'register_project',
+    {
+      description:
+        'Register a project directory in projects.json (inferring name from package.json/directory if omitted), optionally auto-initializing .bureauhaus/bureauhaus.db and binding the active session.',
+      inputSchema: RegisterProjectInputSchema.shape,
+      outputSchema: RegisterProjectOutputSchema.shape,
+      annotations: MUTATION_ANNOTATIONS,
+    },
+    (args) => runTool(RegisterProjectOutputSchema, () => router.registerProject(args)),
+  );
+
+  server.registerTool(
+    'select_project',
+    {
+      description:
+        'Switch the active project in projects.json and bind this MCP session to the selected project by project_id or repo_path (fails closed with NOT_FOUND if unregistered).',
+      inputSchema: SelectProjectInputSchema.shape,
+      outputSchema: SelectProjectOutputSchema.shape,
+      annotations: MUTATION_ANNOTATIONS,
+    },
+    (args) => runTool(SelectProjectOutputSchema, () => router.selectProject(args)),
   );
 }

@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   BoardSnapshotOutputSchema,
   DefaultDagEngine,
@@ -8,12 +12,15 @@ import {
   GitReceiptVerifier,
   MCP_TOOL_NAMES,
   SqliteStore,
+  registerProject,
+  saveProjectsRegistry,
   type ActorContext,
   type EventRecord,
   type PolicyEvaluator,
   type StoreDependencies,
 } from '@bureauhaus/core';
 import { createBureauhausMcpServer } from './server-factory.js';
+import { BUREAUHAUS_MCP_TOOL_NAMES, fileUriToFsPath } from './tools.js';
 
 interface TestHarness {
   store: SqliteStore;
@@ -93,6 +100,13 @@ function readResourceText(
 }
 
 const activeHarnesses: TestHarness[] = [];
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix = 'bureauhaus-mcp-tools-'): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 afterEach(async () => {
   while (activeHarnesses.length > 0) {
@@ -101,18 +115,25 @@ afterEach(async () => {
       await harness.close();
     }
   }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
 });
 
-describe('@bureauhaus/mcp 12-tool core & resources', () => {
-  it('lists strictly the 12 canonical Bureauhaus tools and executes the full lifecycle end-to-end', async () => {
+describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
+  it('lists all 15 Bureauhaus tools (12 core + 3 project tools) and executes the full lifecycle end-to-end', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store, events } = harness;
 
-    // 1. Verify strictly 12 canonical tools are registered
+    // 1. Verify all 15 tools (12 canonical core + 3 project tools) are registered
     const listedTools = await client.listTools();
-    expect(listedTools.tools).toHaveLength(12);
-    expect(listedTools.tools.map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(listedTools.tools).toHaveLength(15);
+    expect(listedTools.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
+    expect(listedTools.tools.map((t) => t.name)).toEqual([...BUREAUHAUS_MCP_TOOL_NAMES]);
 
     // 2. create_task (prerequisite + dependent + releasable card)
     const depCreateRes = await client.callTool({
@@ -813,5 +834,633 @@ describe('@bureauhaus/mcp 12-tool core & resources', () => {
       },
     });
     expect(validHeartbeat.isError).not.toBe(true);
+  });
+
+  it('converts POSIX and Windows file:// URIs cleanly via fileUriToFsPath', () => {
+    expect(fileUriToFsPath('file:///Users/walter/Projects/clovis')).toBe(
+      '/Users/walter/Projects/clovis',
+    );
+    expect(fileUriToFsPath('file:///Users/walter/My%20Repo/')).toBe(
+      '/Users/walter/My Repo/',
+    );
+    expect(fileUriToFsPath('file:///C:/Users/walter/Projects/clovis')).toBe(
+      'C:/Users/walter/Projects/clovis',
+    );
+    expect(fileUriToFsPath('file:///c%3A/Users/walter/Projects/clovis')).toBe(
+      'c:/Users/walter/Projects/clovis',
+    );
+    expect(fileUriToFsPath('file://localhost/Users/walter/repo')).toBe(
+      '/Users/walter/repo',
+    );
+    expect(fileUriToFsPath('file://fileserver/share/repo')).toBe(
+      '//fileserver/share/repo',
+    );
+    expect(fileUriToFsPath('https://example.com/repo')).toBeNull();
+  });
+
+  it('supports list_projects, register_project, select_project, per-call project routing, and child store cleanup', async () => {
+    const rootDir = await makeTempDir('bureauhaus-mcp-proj-');
+    const registryPath = path.join(rootDir, 'projects.json');
+    const repoA = path.join(rootDir, 'repo-alpha');
+    const repoB = path.join(rootDir, 'repo-beta');
+    await fs.mkdir(repoA, { recursive: true });
+    await fs.mkdir(repoB, { recursive: true });
+    await fs.writeFile(
+      path.join(repoA, 'package.json'),
+      JSON.stringify({ name: '@clovis/pcb-studio' }),
+      'utf8',
+    );
+
+    const server = createBureauhausMcpServer(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+    });
+    const client = new Client({
+      name: 'project-tools-client',
+      version: '0.1.0-dev',
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    let closedServer = false;
+    activeHarnesses.push({
+      store: new SqliteStore(':memory:'),
+      client,
+      events: [],
+      close: async () => {
+        await client.close().catch(() => {});
+        if (!closedServer) {
+          await server.close().catch(() => {});
+        }
+      },
+    });
+
+    // Empty registry initially
+    const initialList = parseToolJson<{
+      active_project_id: string | null;
+      session_project: unknown;
+      projects: unknown[];
+    }>(await client.callTool({ name: 'list_projects', arguments: {} }));
+    expect(initialList).toEqual({
+      active_project_id: null,
+      session_project: null,
+      projects: [],
+    });
+
+    // Register repoA (auto_init=true, name inferred from scoped package.json -> 'pcb-studio')
+    const regARes = await client.callTool({
+      name: 'register_project',
+      arguments: { repo_path: repoA },
+    });
+    expect(regARes.isError).not.toBe(true);
+    const regA = parseToolJson<{
+      project: { id: string; name: string; repo_path: string; db_path: string };
+      active_project_id: string | null;
+      session_project: { id: string; name: string; repo_path: string; db_path: string } | null;
+      initialized_db: boolean;
+    }>(regARes);
+    expect(regA.project.name).toBe('pcb-studio');
+    expect(regA.initialized_db).toBe(true);
+    expect(regA.active_project_id).toBe(regA.project.id);
+    expect(regA.session_project?.id).toBe(regA.project.id);
+
+    // Verify BoardMeta in repoA's initialized DB received inferred name
+    const inspectA = new SqliteStore(regA.project.db_path);
+    const metaA = await inspectA.getBoardMeta();
+    await inspectA.close();
+    expect(metaA?.name).toBe('pcb-studio');
+
+    // Register repoB with activate=false
+    const regBRes = await client.callTool({
+      name: 'register_project',
+      arguments: { repo_path: repoB, activate: false },
+    });
+    expect(regBRes.isError).not.toBe(true);
+    const regB = parseToolJson<{
+      project: { id: string; name: string; repo_path: string; db_path: string };
+      active_project_id: string | null;
+      initialized_db: boolean;
+    }>(regBRes);
+    expect(regB.project.name).toBe('repo-beta');
+    expect(regB.active_project_id).toBe(regA.project.id);
+    expect(regB.initialized_db).toBe(true);
+
+    // Create card on bound session (repoA) and another card on repoB via per-call `project`
+    const createA = await client.callTool({
+      name: 'create_task',
+      arguments: {
+        agent_id: 'pm-1',
+        session_id: 'sess-1',
+        id: 't_alpha_1',
+        title: 'Alpha task',
+        column: 'ready',
+      },
+    });
+    expect(createA.isError).not.toBe(true);
+
+    const createB = await client.callTool({
+      name: 'create_task',
+      arguments: {
+        project: regB.project.id,
+        agent_id: 'pm-1',
+        session_id: 'sess-1',
+        id: 't_beta_1',
+        title: 'Beta task',
+        column: 'ready',
+      },
+    });
+    expect(createB.isError).not.toBe(true);
+
+    // Snapshot on session (A) vs explicit project=repoB (by repo_path!)
+    const snapA = parseToolJson<{
+      cards: Array<{ id: string }>;
+      _project?: { id: string; name: string; repo_path: string; db_path: string };
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapA.cards.map((c) => c.id)).toEqual(['t_alpha_1']);
+    expect(snapA._project).toMatchObject({ id: regA.project.id, name: 'pcb-studio' });
+
+    const snapBByPath = parseToolJson<{
+      cards: Array<{ id: string }>;
+      _project?: { id: string; name: string };
+    }>(
+      await client.callTool({
+        name: 'board_snapshot',
+        arguments: { project: repoB },
+      }),
+    );
+    expect(snapBByPath.cards.map((c) => c.id)).toEqual(['t_beta_1']);
+    expect(snapBByPath._project).toMatchObject({ id: regB.project.id, name: 'repo-beta' });
+
+    // select_project by repo_path switches active_project_id and session binding
+    const selB = parseToolJson<{
+      active_project_id: string;
+      session_project: { id: string };
+    }>(
+      await client.callTool({
+        name: 'select_project',
+        arguments: { repo_path: repoB },
+      }),
+    );
+    expect(selB.active_project_id).toBe(regB.project.id);
+    expect(selB.session_project.id).toBe(regB.project.id);
+
+    const snapSessionAfterSelect = parseToolJson<{
+      cards: Array<{ id: string }>;
+      _project?: { id: string };
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapSessionAfterSelect.cards.map((c) => c.id)).toEqual(['t_beta_1']);
+    expect(snapSessionAfterSelect._project?.id).toBe(regB.project.id);
+
+    // list_projects shows active + session bound flags
+    const listed = parseToolJson<{
+      active_project_id: string | null;
+      session_project: { id: string } | null;
+      projects: Array<{ id: string; is_active: boolean; is_session_bound: boolean }>;
+    }>(await client.callTool({ name: 'list_projects', arguments: {} }));
+    expect(listed.active_project_id).toBe(regB.project.id);
+    expect(listed.session_project?.id).toBe(regB.project.id);
+    expect(listed.projects.find((p) => p.id === regB.project.id)).toMatchObject({
+      is_active: true,
+      is_session_bound: true,
+    });
+    expect(listed.projects.find((p) => p.id === regA.project.id)).toMatchObject({
+      is_active: false,
+      is_session_bound: false,
+    });
+
+    // select_project fails closed with NOT_FOUND on unknown project
+    const missingSelect = await client.callTool({
+      name: 'select_project',
+      arguments: { project_id: 'nonexistent-project' },
+    });
+    expect(missingSelect.isError).toBe(true);
+    expect(
+      parseToolJson<{ error: { code: string; statusCode: number } }>(missingSelect),
+    ).toMatchObject({
+      error: { code: 'NOT_FOUND', statusCode: 404 },
+    });
+
+    // Closing server cleanly closes all owned child SqliteStore instances
+    await server.close();
+    closedServer = true;
+  });
+
+  it('auto-binds session from MCP roots/list, respects lockProject, handles roots/list_changed, and fails closed on unmatched workspace', async () => {
+    const rootDir = await makeTempDir('bureauhaus-mcp-roots-');
+    const registryPath = path.join(rootDir, 'projects.json');
+    const repoOne = path.join(rootDir, 'workspace-one');
+    const repoOneSubdir = path.join(repoOne, '.worktrees', 't_999');
+    const repoTwo = path.join(rootDir, 'workspace-two');
+    const unregisteredRepo = path.join(rootDir, 'unregistered-repo');
+    await fs.mkdir(repoOneSubdir, { recursive: true });
+    await fs.mkdir(repoTwo, { recursive: true });
+    await fs.mkdir(unregisteredRepo, { recursive: true });
+
+    const { project: p1 } = await registerProject(
+      { repoPath: repoOne, name: 'Workspace One', activate: true },
+      registryPath,
+    );
+    const { project: p2 } = await registerProject(
+      { repoPath: repoTwo, name: 'Workspace Two', activate: false },
+      registryPath,
+    );
+
+    const store1 = new SqliteStore(p1.db_path, { dag_engine: new DefaultDagEngine() });
+    await fs.mkdir(path.dirname(p2.db_path), { recursive: true });
+    const store2 = new SqliteStore(p2.db_path, { dag_engine: new DefaultDagEngine() });
+    await store1.createCard(
+      { id: 'c_w1', title: 'Worktree 1 card', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+    await store2.createCard(
+      { id: 'c_w2', title: 'Worktree 2 card', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+    await store1.close();
+    await store2.close();
+
+    // 1. Client whose root is a subdirectory/worktree inside repoTwo (even though p1 is active!)
+    let currentRoots = [{ uri: `file://${repoTwo}`, name: 'repo-two' }];
+    const server = createBureauhausMcpServer(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+    });
+    const client = new Client(
+      { name: 'roots-client', version: '0.1.0' },
+      { capabilities: { roots: { listChanged: true } } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: currentRoots,
+    }));
+
+    const [ct1, st1] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st1), client.connect(ct1)]);
+
+    activeHarnesses.push({
+      store: new SqliteStore(':memory:'),
+      client,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([client.close(), server.close()]);
+      },
+    });
+
+    const snap2 = parseToolJson<{
+      cards: Array<{ id: string }>;
+      _project?: { id: string };
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snap2._project?.id).toBe(p2.id);
+    expect(snap2.cards.map((c) => c.id)).toEqual(['c_w2']);
+
+    // 2. Dynamic roots/list_changed pointing to worktree subdir inside repoOne
+    currentRoots = [{ uri: `file://${repoOneSubdir}`, name: 'worktree' }];
+    await client.sendRootsListChanged();
+
+    await vi.waitFor(async () => {
+      const snap1 = parseToolJson<{
+        cards: Array<{ id: string }>;
+        _project?: { id: string };
+      }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+      expect(snap1._project?.id).toBe(p1.id);
+      expect(snap1.cards.map((c) => c.id)).toEqual(['c_w1']);
+    });
+
+    // 3. Unregistered workspace root fails closed with guidance (never invents $HOME DB or leaks p1)
+    const serverUnmatched = createBureauhausMcpServer(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+    });
+    const clientUnmatched = new Client(
+      { name: 'unmatched-client', version: '0.1.0' },
+      { capabilities: { roots: {} } },
+    );
+    clientUnmatched.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [{ uri: `file://${unregisteredRepo}` }],
+    }));
+    const [ct2, st2] = InMemoryTransport.createLinkedPair();
+    await Promise.all([serverUnmatched.connect(st2), clientUnmatched.connect(ct2)]);
+
+    activeHarnesses.push({
+      store: new SqliteStore(':memory:'),
+      client: clientUnmatched,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([clientUnmatched.close(), serverUnmatched.close()]);
+      },
+    });
+
+    const unmatchedErrRes = await clientUnmatched.callTool({
+      name: 'board_snapshot',
+      arguments: {},
+    });
+    expect(unmatchedErrRes.isError).toBe(true);
+    const unmatchedErr = parseToolJson<{
+      error: { code: string; statusCode: number; message: string };
+    }>(unmatchedErrRes);
+    expect(unmatchedErr.error.code).toBe('NOT_FOUND');
+    expect(unmatchedErr.error.message).toContain('register_project');
+    expect(unmatchedErr.error.message).toContain(p1.id);
+
+    // Calling register_project on the unmatched workspace immediately binds & unblocks the session
+    const regNewRes = await clientUnmatched.callTool({
+      name: 'register_project',
+      arguments: { repo_path: unregisteredRepo, activate: false },
+    });
+    expect(regNewRes.isError).not.toBe(true);
+    const snapUnblocked = parseToolJson<{
+      counts: { ready: number };
+      _project?: { repo_path: string };
+    }>(await clientUnmatched.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapUnblocked.counts.ready).toBe(0);
+    expect(snapUnblocked._project?.repo_path).toBe(unregisteredRepo);
+
+    // 4. lockProject=true prevents roots/list from overriding locked store
+    const lockedStore = new SqliteStore(':memory:', {
+      dag_engine: new DefaultDagEngine(),
+    });
+    await lockedStore.createCard(
+      { id: 'c_locked', title: 'Locked board card', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+    const lockedServer = createBureauhausMcpServer(lockedStore, {
+      projectsRegistryPath: registryPath,
+      lockProject: true,
+      defaultProject: {
+        id: 'locked-board',
+        name: 'Locked Board',
+        repo_path: rootDir,
+        db_path: ':memory:',
+      },
+    });
+    const lockedClient = new Client(
+      { name: 'locked-client', version: '0.1.0' },
+      { capabilities: { roots: {} } },
+    );
+    lockedClient.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [{ uri: `file://${repoTwo}` }],
+    }));
+    const [ct3, st3] = InMemoryTransport.createLinkedPair();
+    await Promise.all([lockedServer.connect(st3), lockedClient.connect(ct3)]);
+    activeHarnesses.push({
+      store: lockedStore,
+      client: lockedClient,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([lockedClient.close(), lockedServer.close()]);
+        await lockedStore.close();
+      },
+    });
+
+    const lockedSnap = parseToolJson<{
+      cards: Array<{ id: string }>;
+      _project?: { id: string };
+    }>(await lockedClient.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(lockedSnap._project?.id).toBe('locked-board');
+    expect(lockedSnap.cards.map((c) => c.id)).toEqual(['c_locked']);
+
+    // 5. Windows file:///C:/... URI matching against Windows repo_path in projects.json
+    const winRegistryPath = path.join(rootDir, 'win-projects.json');
+    await saveProjectsRegistry(
+      {
+        version: 1,
+        active_project_id: null,
+        projects: [
+          {
+            id: 'win-clovis',
+            name: 'Clovis Windows',
+            repo_path: 'C:\\Users\\walter\\Projects\\clovis',
+            db_path: path.join(rootDir, 'win-clovis.db'),
+            artifacts_dir: path.join(rootDir, 'win-artifacts'),
+            created_at: new Date().toISOString(),
+            last_opened_at: new Date().toISOString(),
+          },
+        ],
+      },
+      winRegistryPath,
+    );
+    const winServer = createBureauhausMcpServer(undefined, {
+      projectsRegistryPath: winRegistryPath,
+      workspaceRouting: true,
+    });
+    const winClient = new Client(
+      { name: 'win-roots-client', version: '0.1.0' },
+      { capabilities: { roots: {} } },
+    );
+    winClient.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [{ uri: 'file:///C:/Users/walter/Projects/clovis' }],
+    }));
+    const [ct4, st4] = InMemoryTransport.createLinkedPair();
+    await Promise.all([winServer.connect(st4), winClient.connect(ct4)]);
+    activeHarnesses.push({
+      store: new SqliteStore(':memory:'),
+      client: winClient,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([winClient.close(), winServer.close()]);
+      },
+    });
+
+    const winListed = parseToolJson<{
+      session_project: { id: string; name: string } | null;
+    }>(await winClient.callTool({ name: 'list_projects', arguments: {} }));
+    expect(winListed.session_project).toMatchObject({
+      id: 'win-clovis',
+      name: 'Clovis Windows',
+    });
+  });
+
+  it('wires work_state metrics, completion_summary, pending_decisions, and DECISION_APPROVAL_REQUIRED gate end-to-end', async () => {
+    let nowMs = Date.parse('2026-12-14T10:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+      now: () => new Date(nowMs),
+    });
+
+    const server = createBureauhausMcpServer(store, {
+      resolveStore: () => ({
+        store,
+        project: {
+          id: 'metrics-board',
+          name: 'Metrics Board',
+          repo_path: '/tmp/metrics',
+          db_path: ':memory:',
+        },
+      }),
+    });
+    const client = new Client({
+      name: 'metrics-gate-client',
+      version: '0.1.0',
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+
+    activeHarnesses.push({
+      store,
+      client,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([client.close(), server.close()]);
+        await store.close();
+      },
+    });
+
+    await store.createCard(
+      {
+        id: 't_gate_1',
+        title: 'Gate and metrics card',
+        column: 'ready',
+        priority: 'P0',
+        repo: 'bureauhaus',
+      },
+      OPERATOR_ACTOR,
+    );
+
+    // Propose a global decision -> surfaces in pending_decisions and blocks claim_task
+    const proposed = await store.proposeDecision(
+      {
+        title: 'Require approval before claiming',
+        rationale: 'Verify pre-work governance gate over MCP',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'mcp_gate_test',
+        rule_value: 'true',
+      },
+      OPERATOR_ACTOR,
+    );
+
+    const snapPending = parseToolJson<{
+      pending_decisions?: Array<{ id: string; status: string }>;
+      _project?: { id: string };
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapPending._project?.id).toBe('metrics-board');
+    expect(snapPending.pending_decisions?.map((d) => d.id)).toEqual([
+      proposed.decision.id,
+    ]);
+
+    const nextPending = parseToolJson<{
+      pending_decisions?: Array<{ id: string }>;
+    }>(
+      await client.callTool({
+        name: 'next_task',
+        arguments: { agent_id: 'worker_metrics' },
+      }),
+    );
+    expect(nextPending.pending_decisions?.map((d) => d.id)).toEqual([
+      proposed.decision.id,
+    ]);
+
+    const blockedClaim = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 't_gate_1',
+        agent_id: 'worker_metrics',
+        session_id: 'sess_metrics',
+      },
+    });
+    expect(blockedClaim.isError).toBe(true);
+    expect(
+      parseToolJson<{ error: { code: string; statusCode: number } }>(blockedClaim),
+    ).toMatchObject({
+      error: {
+        code: 'DECISION_APPROVAL_REQUIRED',
+        statusCode: 412,
+      },
+    });
+
+    // Approve decision -> claim_task now succeeds
+    await store.updateDecision(
+      {
+        id: proposed.decision.id,
+        expected_version: proposed.decision.version,
+        status: 'active',
+        approved_by: OPERATOR_ACTOR.actor_id,
+        approved_at: new Date(nowMs).toISOString(),
+      },
+      OPERATOR_ACTOR,
+    );
+
+    const claimed = parseToolJson<{ lease_token: number }>(
+      await client.callTool({
+        name: 'claim_task',
+        arguments: {
+          card_id: 't_gate_1',
+          agent_id: 'worker_metrics',
+          session_id: 'sess_metrics',
+        },
+      }),
+    );
+
+    // +10s working -> heartbeat waiting_for_input
+    nowMs += 10_000;
+    const hbWait = await client.callTool({
+      name: 'heartbeat',
+      arguments: {
+        card_id: 't_gate_1',
+        agent_id: 'worker_metrics',
+        session_id: 'sess_metrics',
+        lease_token: claimed.lease_token,
+        work_state: 'waiting_for_input',
+        progress_note: 'Awaiting operator clarification',
+      },
+    });
+    expect(hbWait.isError).not.toBe(true);
+
+    // +5s waiting_input -> post_progress resumes working
+    nowMs += 5_000;
+    const progWork = await client.callTool({
+      name: 'post_progress',
+      arguments: {
+        card_id: 't_gate_1',
+        agent_id: 'worker_metrics',
+        session_id: 'sess_metrics',
+        lease_token: claimed.lease_token,
+        work_state: 'working',
+        summary: 'Resumed implementation',
+      },
+    });
+    expect(progWork.isError).not.toBe(true);
+
+    // +15s working -> request_review + complete_task with concise summary
+    nowMs += 15_000;
+    const reviewRes = await client.callTool({
+      name: 'request_review',
+      arguments: {
+        card_id: 't_gate_1',
+        agent_id: 'worker_metrics',
+        session_id: 'sess_metrics',
+        lease_token: claimed.lease_token,
+        summary: 'Metrics & gate verified',
+      },
+    });
+    expect(reviewRes.isError).not.toBe(true);
+
+    nowMs += 4_000;
+    const completeRes = await client.callTool({
+      name: 'complete_task',
+      arguments: {
+        card_id: 't_gate_1',
+        agent_id: 'worker_metrics',
+        session_id: 'sess_metrics',
+        lease_token: claimed.lease_token,
+        summary: 'Completed with concise summary',
+        receipt: {
+          branch: 'feat/t053-test',
+          commit_shas: ['abcdef1234567'],
+          test_command: 'npm run test:run',
+          test_exit_code: 0,
+        },
+      },
+    });
+    expect(completeRes.isError).not.toBe(true);
+
+    const cardAfter = await store.getCard('t_gate_1');
+    expect(cardAfter?.completion_summary).toBe('Completed with concise summary');
+    expect(cardAfter?.active_work_ms).toBe(25_000);
+    expect(cardAfter?.waiting_ms).toBe(9_000);
+    expect(cardAfter?.elapsed_ms).toBe(34_000);
   });
 });
