@@ -9,6 +9,7 @@ import type {
 } from '@bureauhaus/core';
 import {
   Clock,
+  Crown,
   FileCode2,
   GitBranch,
   Image as ImageIcon,
@@ -176,9 +177,10 @@ export function PixelStudio({
   onSelectCardId,
   onReturnToBoard,
 }: PixelStudioProps) {
+  const [showDemoCrew, setShowDemoCrew] = useState<boolean>(false);
   const simulationRef = useRef<StudioSimulation | null>(null);
   if (simulationRef.current === null) {
-    simulationRef.current = new StudioSimulation();
+    simulationRef.current = new StudioSimulation({ showDemoCrew });
   }
   const simulation = simulationRef.current;
 
@@ -210,7 +212,6 @@ export function PixelStudio({
   } | null>(null);
   const suppressNextClickRef = useRef<boolean>(false);
 
-  const [showDemoCrew, setShowDemoCrew] = useState<boolean>(false);
   const [lightingMode, setLightingMode] = useState<'manual' | 'live'>('manual');
   const [manualHour, setManualHour] = useState<number>(initialHour);
   const [internalNowMs, setInternalNowMs] = useState<number>(() => Date.now());
@@ -314,10 +315,7 @@ export function PixelStudio({
 
   // Sync simulation state whenever live board inputs or Demo Crew toggle change
   useEffect(() => {
-    const maybeSetDemoCrew: unknown = Reflect.get(simulation, 'setShowDemoCrew');
-    if (typeof maybeSetDemoCrew === 'function') {
-      Reflect.apply(maybeSetDemoCrew, simulation, [showDemoCrew]);
-    }
+    simulation.setShowDemoCrew(showDemoCrew);
     simulation.sync({
       snapshot,
       agents,
@@ -985,6 +983,9 @@ export function PixelStudio({
                     className="h-1.5 w-1.5 rounded-full"
                     style={{ backgroundColor: hue }}
                   />
+                  {actor.role === 'pm' && (
+                    <Crown className="h-3 w-3 text-[#ffd382]" aria-label="PM" />
+                  )}
                   <span>{actor.displayName}</span>
                   <span className="text-[10px] uppercase text-[var(--bh-text-muted)]">
                     {actor.state}
@@ -992,6 +993,11 @@ export function PixelStudio({
                 </button>
               );
             })}
+            {actors.length === 0 && (
+              <span className="text-[10px] text-[var(--bh-text-muted)]">
+                Office idle — waiting for active PM or subagents (toggle Demo Crew to preview)
+              </span>
+            )}
             {reducedMotion && (
               <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--bh-text-muted)]">
                 reduced-motion
@@ -1083,6 +1089,25 @@ export function PixelStudio({
                       <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 uppercase text-[var(--bh-text-secondary)]">
                         {inspectedActor.state}
                       </span>
+
+                      {inspectedActor.role && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 uppercase ${
+                            inspectedActor.role === 'pm'
+                              ? 'border-[rgba(255,211,130,0.45)] bg-[rgba(255,211,130,0.14)] text-[#ffd382]'
+                              : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)]'
+                          }`}
+                        >
+                          {inspectedActor.role === 'pm' && <Crown className="h-2.5 w-2.5" />}
+                          {inspectedActor.role}
+                        </span>
+                      )}
+
+                      {inspectedActor.harness && (
+                        <span className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-2 py-0.5 text-[#7de2d6]">
+                          {inspectedActor.harness}
+                        </span>
+                      )}
                     </div>
 
                     <div

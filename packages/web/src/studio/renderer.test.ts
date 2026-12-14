@@ -17,7 +17,12 @@ import {
   gridToIso,
   isoToGrid,
 } from './iso-math.js';
-import { ISO_PROP_CATALOG } from './iso-props.js';
+import {
+  ISO_PROP_CATALOG,
+  getIsoPropDepthKeys,
+  getIsoSeatAnchor,
+} from './iso-props.js';
+import { STUDIO_PALETTE } from './palette.js';
 import { createDefaultIsoStudioLayout } from './iso-room.js';
 import {
   buildIsoWalkableGrid,
@@ -346,8 +351,28 @@ describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability,
 });
 
 describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-testing', () => {
-  it('spawns multi-department default crew and renders all 4 isometric passes cleanly within bounds', () => {
+  it('keeps office empty by default when active_agents is empty and toggles Demo Crew on/off', () => {
     const sim = new StudioSimulation();
+    expect(sim.getShowDemoCrew()).toBe(false);
+    sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
+    expect(sim.getActors()).toHaveLength(0);
+
+    const emptyMetrics = sim.getMetrics({ scale: 1 });
+    const emptyCanvas = createAuditedIsoCanvas(emptyMetrics.canvasWidth, emptyMetrics.canvasHeight);
+    sim.render(emptyCanvas.ctx, { scale: 1, hourOfDay: 18.25, showNameplates: true });
+    emptyCanvas.assertAllInBounds();
+
+    sim.setShowDemoCrew(true);
+    expect(sim.getShowDemoCrew()).toBe(true);
+    expect(sim.getActors()).toHaveLength(5);
+
+    sim.setShowDemoCrew(false);
+    expect(sim.getShowDemoCrew()).toBe(false);
+    expect(sim.getActors()).toHaveLength(0);
+  });
+
+  it('spawns multi-department default crew when showDemoCrew is enabled and renders all 4 isometric passes cleanly within bounds', () => {
+    const sim = new StudioSimulation({ showDemoCrew: true });
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
 
     const actors = sim.getActors();
@@ -363,8 +388,8 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
 
     for (const scale of [1, 2] as const) {
       const metrics = sim.getMetrics({ scale });
-      expect(metrics.canvasWidth).toBe(960 * scale);
-      expect(metrics.canvasHeight).toBe(592 * scale);
+      expect(metrics.canvasWidth).toBe(528 * scale);
+      expect(metrics.canvasHeight).toBe(366 * scale);
       const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
       sim.render(audited.ctx, { scale, hourOfDay: 18.25, showNameplates: true });
       audited.assertAllInBounds();
@@ -374,7 +399,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
   });
 
   it('executes back-to-front Painter Sort ordering across partitions, props, and avatars', () => {
-    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    const sim = new StudioSimulation({ walkTilesPerTick: 1, showDemoCrew: true });
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
     sim.step(30);
 
@@ -666,7 +691,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
   });
 
   it('supports randomizeAllAvatars and exact isoToGrid + depth-sorted hitTestAtPoint at 1x, 2x, and 3x zoom', () => {
-    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    const sim = new StudioSimulation({ walkTilesPerTick: 1, showDemoCrew: true });
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
     sim.step(30);
 
@@ -692,7 +717,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       const actorFoot = gridToIso(
         (firstActor.tileX + 0.5) * scale,
         (firstActor.tileY + 0.5) * scale,
-        0,
+        firstActor.zOffsetPx * scale,
         metrics.originX,
         metrics.originY,
       );
@@ -726,5 +751,206 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       // Empty outer void returns null
       expect(sim.hitTestAtPoint(2, 2, { scale })).toBeNull();
     }
+  });
+
+  it('dynamically allocates PM + N subagent roster with role/harness metadata and PM crown nameplate', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    const emptySnapshot = createEmptySnapshot();
+
+    // 1 active PM from snapshot.active_agents -> 1 actor, prioritized onto core-desk-1
+    sim.sync({
+      snapshot: {
+        ...emptySnapshot,
+        active_agents: [
+          {
+            id: 'pm-coord',
+            display_name: 'Clovis PM',
+            department_id: 'release',
+            status: 'working',
+            current_card_id: null,
+            role: 'pm',
+            harness: 'antigravity',
+          },
+        ],
+      },
+    });
+    expect(sim.getActors()).toHaveLength(1);
+    const pmOnly = sim.getActor('pm-coord')!;
+    expect(pmOnly.role).toBe('pm');
+    expect(pmOnly.harness).toBe('antigravity');
+    expect(pmOnly.seatId).toBe('core-desk-1');
+
+    // Scale dynamically to PM + 3 subagents = 4 actors with distinct seats
+    sim.sync({
+      snapshot: {
+        ...emptySnapshot,
+        active_agents: [
+          {
+            id: 'sub-core',
+            display_name: 'Core Engineer',
+            department_id: 'core',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'claude',
+          },
+          {
+            id: 'sub-qa',
+            display_name: 'QA Verifier',
+            department_id: 'qa',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'codex',
+          },
+          {
+            id: 'pm-coord',
+            display_name: 'Clovis PM',
+            department_id: 'release',
+            status: 'working',
+            current_card_id: null,
+            role: 'pm',
+            harness: 'antigravity',
+          },
+          {
+            id: 'sub-art',
+            display_name: 'Iso Artist',
+            department_id: 'art',
+            status: 'idle',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'gemini',
+          },
+        ],
+      },
+    });
+
+    const fourActors = sim.getActors();
+    expect(fourActors).toHaveLength(4);
+    expect(sim.getActor('pm-coord')?.seatId).toBe('core-desk-1');
+    expect(sim.getActor('sub-core')?.seatId).toBe('core-desk-2');
+    expect(sim.getActor('sub-qa')?.seatId).toBe('qa-desk-1');
+    expect(sim.getActor('sub-art')?.seatId).toBe('art-desk-1');
+    expect(sim.getActor('sub-core')?.role).toBe('subagent');
+    expect(sim.getActor('sub-core')?.harness).toBe('claude');
+    expect(sim.getActor('sub-qa')?.harness).toBe('codex');
+    expect(sim.getActor('sub-art')?.harness).toBe('gemini');
+
+    sim.step(16);
+    const metrics = sim.getMetrics({ scale: 1 });
+    const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    sim.render(audited.ctx, { scale: 1, hourOfDay: 18.25, showNameplates: true });
+    audited.assertAllInBounds();
+    // PM nameplate renders gold crown/bar pixels (#ffd382)
+    expect(audited.fillRectCalls.some((c) => c.fillStyle === '#ffd382')).toBe(true);
+  });
+
+  it('sandwiches seated working avatar between workstation_dual back and front in Painter Sort order', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    const coreDesk = sim.layout.props.find((p) => p.id === 'core-desk-1')!;
+    const expectedAnchor = getIsoSeatAnchor('workstation_dual', coreDesk.tileX, coreDesk.tileY)!;
+    const keys = getIsoPropDepthKeys('workstation_dual', coreDesk.tileX, coreDesk.tileY);
+
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [
+          {
+            id: 'seated-dev',
+            display_name: 'Ada Core',
+            department_id: 'core',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'antigravity',
+          },
+        ],
+      },
+    });
+    sim.step(12);
+
+    const seatedActor = sim.getActor('seated-dev')!;
+    expect(seatedActor.seated).toBe(true);
+    expect(seatedActor.zOffsetPx).toBe(expectedAnchor.zOffsetPx);
+    expect(seatedActor.tileX).toBeCloseTo(expectedAnchor.tileX, 6);
+    expect(seatedActor.tileY).toBeCloseTo(expectedAnchor.tileY, 6);
+    expect(seatedActor.depthKey).toBeGreaterThan(keys.backDepth);
+    expect(seatedActor.depthKey).toBeLessThan(keys.frontDepth);
+
+    // Verify exact Canvas 2D draw sequence at core-desk-1: back -> avatar -> front
+    const metrics = sim.getMetrics({ scale: 1 });
+    const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    const baseCtx = audited.ctx;
+    const sequence: string[] = [];
+
+    const seatFoot = gridToIso(
+      seatedActor.tileX + 0.5,
+      seatedActor.tileY + 0.5,
+      seatedActor.zOffsetPx,
+      metrics.originX,
+      metrics.originY,
+    );
+    const deskMonitorPt = gridToIso(
+      coreDesk.tileX + 0.5,
+      coreDesk.tileY + 0.25,
+      20,
+      metrics.originX,
+      metrics.originY,
+    );
+    const chairBackRimPt = gridToIso(
+      coreDesk.tileX + 0.9,
+      coreDesk.tileY + 1.53,
+      12,
+      metrics.originX,
+      metrics.originY,
+    );
+
+    const instrumentedCtx: IsoCanvasContext = Object.create(baseCtx);
+    let lastPolyFirstPt: { x: number; y: number } | null = null;
+    instrumentedCtx.moveTo = (x, y) => {
+      lastPolyFirstPt = { x, y };
+      baseCtx.moveTo?.(x, y);
+    };
+    instrumentedCtx.fillRect = (x, y, w, h) => {
+      baseCtx.fillRect(x, y, w, h);
+      if (
+        Math.abs(x - seatFoot.sx) <= 10 &&
+        y >= seatFoot.sy - ISO_AVATAR_HEIGHT &&
+        y <= seatFoot.sy + 2
+      ) {
+        sequence.push('avatar');
+      }
+    };
+    instrumentedCtx.fill = () => {
+      baseCtx.fill?.();
+      if (
+        baseCtx.fillStyle === STUDIO_PALETTE.screen.bg &&
+        lastPolyFirstPt &&
+        Math.hypot(lastPolyFirstPt.x - deskMonitorPt.sx, lastPolyFirstPt.y - deskMonitorPt.sy) < 16
+      ) {
+        sequence.push('prop_back');
+      }
+    };
+    instrumentedCtx.stroke = () => {
+      baseCtx.stroke?.();
+      if (
+        baseCtx.strokeStyle === STUDIO_PALETTE.steel.highlight &&
+        lastPolyFirstPt &&
+        Math.hypot(lastPolyFirstPt.x - chairBackRimPt.sx, lastPolyFirstPt.y - chairBackRimPt.sy) < 8
+      ) {
+        sequence.push('prop_front');
+      }
+    };
+
+    sim.render(instrumentedCtx, { scale: 1, hourOfDay: 13 });
+    audited.assertAllInBounds();
+
+    const backIdx = sequence.indexOf('prop_back');
+    const firstAvatarIdx = sequence.indexOf('avatar');
+    const lastAvatarIdx = sequence.lastIndexOf('avatar');
+    const frontIdx = sequence.indexOf('prop_front');
+    expect(backIdx).toBeGreaterThanOrEqual(0);
+    expect(firstAvatarIdx).toBeGreaterThan(backIdx);
+    expect(frontIdx).toBeGreaterThan(lastAvatarIdx);
   });
 });

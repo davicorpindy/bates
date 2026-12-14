@@ -10,6 +10,7 @@
 
 import type {
   AgentIdentity,
+  AgentRole,
   AgentStatus,
   Artifact,
   BoardSnapshotAgentSummary,
@@ -44,7 +45,10 @@ import {
 } from './iso-math.js';
 import {
   ISO_PROP_CATALOG,
-  renderIsoProp,
+  getIsoPropDepthKeys,
+  getIsoSeatAnchor,
+  renderIsoPropBack,
+  renderIsoPropFront,
   renderIsoPropShadow,
 } from './iso-props.js';
 import {
@@ -65,6 +69,7 @@ import {
   STUDIO_PALETTE,
   type StudioDepartmentId,
   type TimeOfDayLighting,
+  drawPixelBitmap,
   drawPixelRect,
   getDepartmentRamp,
   getTimeOfDayLighting,
@@ -112,6 +117,11 @@ export interface StudioActorState {
   readonly direction: AvatarDirection;
   readonly tileX: number;
   readonly tileY: number;
+  readonly zOffsetPx: number;
+  readonly seated: boolean;
+  readonly depthKey: number;
+  readonly role?: AgentRole | undefined;
+  readonly harness?: string | undefined;
   readonly dockTile: GridPoint;
   readonly path: readonly GridPoint[];
   readonly pathProgress: number;
@@ -151,6 +161,7 @@ export interface StudioSimulationOptions {
   readonly walkTilesPerTick?: number | undefined;
   readonly loungeDwellTicks?: number | undefined;
   readonly celebrateDurationTicks?: number | undefined;
+  readonly showDemoCrew?: boolean | undefined;
 }
 
 interface MutableActorRecord {
@@ -164,6 +175,11 @@ interface MutableActorRecord {
   direction: AvatarDirection;
   tileX: number;
   tileY: number;
+  zOffsetPx: number;
+  seated: boolean;
+  depthKey: number;
+  role?: AgentRole | undefined;
+  harness?: string | undefined;
   dockTile: GridPoint;
   path: GridPoint[];
   pathProgress: number;
@@ -617,6 +633,8 @@ function snapshotSummaryToIdentity(summary: BoardSnapshotAgentSummary): AgentIde
     current_card_id: summary.current_card_id,
     latest_artifact_id: null,
     last_seen_at: new Date().toISOString(),
+    ...(summary.role !== undefined ? { role: summary.role } : {}),
+    ...(summary.harness !== undefined ? { harness: summary.harness } : {}),
   };
 }
 
@@ -653,7 +671,7 @@ function getRoomDoorSpawnTile(
 }
 
 function getActorFootScreenPoint(
-  actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>,
+  actor: Pick<MutableActorRecord, 'tileX' | 'tileY' | 'zOffsetPx'>,
   originX: number,
   originY: number,
   scale: number,
@@ -661,14 +679,14 @@ function getActorFootScreenPoint(
   return gridToIso(
     (actor.tileX + 0.5) * scale,
     (actor.tileY + 0.5) * scale,
-    0,
+    actor.zOffsetPx * scale,
     originX,
     originY,
   );
 }
 
 function computeIsoActorScreenBox(
-  actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>,
+  actor: Pick<MutableActorRecord, 'tileX' | 'tileY' | 'zOffsetPx'>,
   originX: number,
   originY: number,
   scale: number,
@@ -714,19 +732,11 @@ function isPointInBox(x: number, y: number, box: ScreenBox): boolean {
   return x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY;
 }
 
-function getActorDepthKey(actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>): number {
-  return computeIsoDepthKey(actor.tileX + 0.5, actor.tileY + 0.5, 0, 0, 0, 1);
-}
+const PM_CROWN_BITMAP = ['G.G.G', 'GGGGG', 'BBBBB'] as const;
+const PM_CROWN_PALETTE = { G: '#ffd382', B: '#e0a63e' } as const;
 
 function getPropDepthKey(prop: StudioPropPlacement): number {
-  const spec = ISO_PROP_CATALOG[prop.propType];
-  return computeIsoDepthKey(
-    prop.tileX,
-    prop.tileY,
-    spec.footprintW,
-    spec.footprintD,
-    spec.zOffsetPx,
-  );
+  return getIsoPropDepthKeys(prop.propType, prop.tileX, prop.tileY).frontDepth;
 }
 
 function hasLayoutProps(
@@ -751,9 +761,12 @@ export class StudioSimulation {
   private readonly processedEventIds = new Set<string>();
 
   private frameTick = 0;
+  private showDemoCrew: boolean;
+  private lastSyncInput: StudioSyncInput | null = null;
   private lastTransform: { originX: number; originY: number; scale: number };
 
   constructor(options: StudioSimulationOptions = {}) {
+    this.showDemoCrew = options.showDemoCrew === true;
     const baseLayout = options.layout ?? createDefaultIsoStudioSceneLayout();
     const existingProps = hasLayoutProps(baseLayout) ? baseLayout.props : undefined;
     const resolvedProps: readonly StudioPropPlacement[] =
@@ -807,6 +820,21 @@ export class StudioSimulation {
     return this.frameTick;
   }
 
+  getShowDemoCrew(): boolean {
+    return this.showDemoCrew;
+  }
+
+  setShowDemoCrew(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.showDemoCrew === next) {
+      return;
+    }
+    this.showDemoCrew = next;
+    if (this.lastSyncInput !== null) {
+      this.sync(this.lastSyncInput);
+    }
+  }
+
   getMetrics(
     options: Pick<
       StudioCompositorOptions,
@@ -816,37 +844,32 @@ export class StudioSimulation {
     return getDefaultIsoRoomMetrics(this.layout, options);
   }
 
-  getActors(): StudioActorState[] {
-    return Array.from(this.actors.values()).map((actor) => ({
-      agentId: actor.agentId,
-      displayName: actor.displayName,
-      departmentId: actor.departmentId,
-      seatId: actor.seatId,
-      avatar: actor.avatar,
-      status: actor.status,
-      state: actor.state,
-      direction: actor.direction,
-      tileX: actor.tileX,
-      tileY: actor.tileY,
-      dockTile: actor.dockTile,
-      path: actor.path,
-      pathProgress: actor.pathProgress,
-      targetPropId: actor.targetPropId,
-      currentCard: actor.currentCard,
-      activeLease: actor.activeLease,
-      latestArtifact: actor.latestArtifact,
-      celebrateTicksRemaining: actor.celebrateTicksRemaining,
-      loungeDwellTicksRemaining: actor.loungeDwellTicksRemaining,
-      loungeCycleIndex: actor.loungeCycleIndex,
-      isDefaultCrew: actor.isDefaultCrew,
-    }));
+  private computeActorDepthKey(
+    actor: Pick<MutableActorRecord, 'tileX' | 'tileY' | 'seated' | 'targetPropId' | 'state'>,
+  ): number {
+    if (
+      actor.seated &&
+      actor.targetPropId !== null &&
+      actor.state !== 'walk' &&
+      actor.state !== 'celebrate' &&
+      actor.state !== 'blocked'
+    ) {
+      const targetProp = this.propsById.get(actor.targetPropId);
+      if (targetProp) {
+        const anchor = getIsoSeatAnchor(
+          targetProp.propType,
+          targetProp.tileX,
+          targetProp.tileY,
+        );
+        if (anchor) {
+          return anchor.depthKey;
+        }
+      }
+    }
+    return computeIsoDepthKey(actor.tileX, actor.tileY, 0.5, 0.5, 0, 1);
   }
 
-  getActor(agentId: string): StudioActorState | null {
-    const actor = this.actors.get(agentId);
-    if (!actor) {
-      return null;
-    }
+  private toActorState(actor: MutableActorRecord): StudioActorState {
     return {
       agentId: actor.agentId,
       displayName: actor.displayName,
@@ -858,6 +881,11 @@ export class StudioSimulation {
       direction: actor.direction,
       tileX: actor.tileX,
       tileY: actor.tileY,
+      zOffsetPx: actor.zOffsetPx,
+      seated: actor.seated,
+      depthKey: this.computeActorDepthKey(actor),
+      role: actor.role,
+      harness: actor.harness,
       dockTile: actor.dockTile,
       path: actor.path,
       pathProgress: actor.pathProgress,
@@ -870,6 +898,18 @@ export class StudioSimulation {
       loungeCycleIndex: actor.loungeCycleIndex,
       isDefaultCrew: actor.isDefaultCrew,
     };
+  }
+
+  getActors(): StudioActorState[] {
+    return Array.from(this.actors.values()).map((actor) => this.toActorState(actor));
+  }
+
+  getActor(agentId: string): StudioActorState | null {
+    const actor = this.actors.get(agentId);
+    if (!actor) {
+      return null;
+    }
+    return this.toActorState(actor);
   }
 
   getActorForProp(propId: string): StudioActorState | null {
@@ -935,6 +975,11 @@ export class StudioSimulation {
     actor.direction = 'down';
     actor.path = [];
     actor.pathProgress = 0;
+    actor.seated = false;
+    actor.zOffsetPx = 0;
+    actor.tileX = actor.dockTile.x;
+    actor.tileY = actor.dockTile.y;
+    actor.depthKey = this.computeActorDepthKey(actor);
     return true;
   }
 
@@ -947,6 +992,7 @@ export class StudioSimulation {
   }
 
   sync(input: StudioSyncInput): void {
+    this.lastSyncInput = input;
     const cardsById = new Map<string, StudioCardLike>();
     const leaseAgentByCardId = new Map<string, string>();
     for (const card of input.snapshot.cards) {
@@ -1003,11 +1049,13 @@ export class StudioSimulation {
           status: summary.status,
           current_card_id: summary.current_card_id ?? existing.current_card_id,
           department_id: summary.department_id ?? existing.department_id,
+          role: summary.role ?? existing.role,
+          harness: summary.harness ?? existing.harness,
         });
       }
     }
 
-    const useDefaultCrew = mergedIdentities.size === 0;
+    const useDefaultCrew = mergedIdentities.size === 0 && this.showDemoCrew;
     const previousCardByAgent = new Map<string, string | null>();
     for (const [id, actor] of this.actors.entries()) {
       previousCardByAgent.set(id, actor.currentCard?.id ?? null);
@@ -1015,11 +1063,13 @@ export class StudioSimulation {
 
     const activeIds = new Set<string>();
     const claimedSeatIds = new Set<string>();
+    const seatOccupancy = new Map<string, number>();
 
     if (useDefaultCrew) {
       for (const member of DEFAULT_CREW_ROSTER) {
         activeIds.add(member.id);
         claimedSeatIds.add(member.seatId);
+        seatOccupancy.set(member.seatId, (seatOccupancy.get(member.seatId) ?? 0) + 1);
         const avatar =
           this.avatarOverrides.get(member.id) ??
           composeAvatarConfig(member.seed, { departmentId: member.departmentId });
@@ -1035,10 +1085,16 @@ export class StudioSimulation {
           activeLease: null,
           latestArtifact: null,
           isDefaultCrew: true,
+          role: undefined,
+          harness: undefined,
         });
       }
-    } else {
-      const identities = Array.from(mergedIdentities.values());
+    } else if (mergedIdentities.size > 0) {
+      const identities = Array.from(mergedIdentities.values()).sort((a, b) => {
+        const aRank = a.role === 'pm' ? 0 : 1;
+        const bRank = b.role === 'pm' ? 0 : 1;
+        return aRank - bRank;
+      });
       for (const identity of identities) {
         if (identity.seat_id && this.propsById.has(identity.seat_id)) {
           claimedSeatIds.add(identity.seat_id);
@@ -1048,8 +1104,22 @@ export class StudioSimulation {
       for (const identity of identities) {
         activeIds.add(identity.id);
         const dept = normalizeDepartmentId(identity.department_id);
-        const seatId = this.allocateSeatId(identity.seat_id, dept, claimedSeatIds);
+        const requestedOrPmSeat =
+          identity.seat_id && this.propsById.has(identity.seat_id)
+            ? identity.seat_id
+            : identity.role === 'pm' &&
+                this.propsById.has('core-desk-1') &&
+                !claimedSeatIds.has('core-desk-1')
+              ? 'core-desk-1'
+              : null;
+        const seatId = this.allocateSeatId(
+          requestedOrPmSeat,
+          dept,
+          claimedSeatIds,
+          seatOccupancy,
+        );
         claimedSeatIds.add(seatId);
+        seatOccupancy.set(seatId, (seatOccupancy.get(seatId) ?? 0) + 1);
 
         const lease =
           activeLeasesByAgent.get(identity.id) ??
@@ -1102,6 +1172,8 @@ export class StudioSimulation {
           activeLease: lease,
           latestArtifact,
           isDefaultCrew: false,
+          role: identity.role,
+          harness: identity.harness,
         });
       }
     }
@@ -1151,6 +1223,7 @@ export class StudioSimulation {
     requestedSeatId: string | null,
     departmentId: StudioDepartmentId,
     claimedSeatIds: ReadonlySet<string>,
+    seatOccupancy: ReadonlyMap<string, number>,
   ): string {
     if (requestedSeatId && this.propsById.has(requestedSeatId)) {
       return requestedSeatId;
@@ -1168,12 +1241,23 @@ export class StudioSimulation {
       return unclaimedAny.id;
     }
 
-    const fallbackInRoom = sameRoomWorkstations[0];
-    if (fallbackInRoom) {
-      return fallbackInRoom.id;
+    // Scale smoothly beyond workstation count by choosing the least-occupied desk
+    const candidates =
+      this.workstationProps.length > 0 ? this.workstationProps : sameRoomWorkstations;
+    let bestProp: StudioPropPlacement | undefined;
+    let bestCount = Number.POSITIVE_INFINITY;
+    for (const candidate of candidates) {
+      const count = seatOccupancy.get(candidate.id) ?? 0;
+      if (count < bestCount) {
+        bestCount = count;
+        bestProp = candidate;
+      }
+    }
+    if (bestProp) {
+      return bestProp.id;
     }
 
-    return this.workstationProps[0]?.id ?? 'core-desk-1';
+    return 'core-desk-1';
   }
 
   private upsertActor(params: {
@@ -1187,6 +1271,8 @@ export class StudioSimulation {
     activeLease: Lease | null;
     latestArtifact: Artifact | null;
     isDefaultCrew: boolean;
+    role: AgentRole | undefined;
+    harness: string | undefined;
   }): void {
     const existing = this.actors.get(params.agentId);
     if (!existing) {
@@ -1209,6 +1295,11 @@ export class StudioSimulation {
         direction: 'down',
         tileX: spawnTile.x,
         tileY: spawnTile.y,
+        zOffsetPx: 0,
+        seated: false,
+        depthKey: 0,
+        role: params.role,
+        harness: params.harness,
         dockTile: spawnTile,
         path: [],
         pathProgress: 0,
@@ -1222,6 +1313,7 @@ export class StudioSimulation {
         isDefaultCrew: params.isDefaultCrew,
         workTick: actorIndex * 19,
       };
+      created.depthKey = this.computeActorDepthKey(created);
       this.actors.set(params.agentId, created);
       this.reconcileActorGoal(created);
       return;
@@ -1239,6 +1331,8 @@ export class StudioSimulation {
     existing.activeLease = params.activeLease;
     existing.latestArtifact = params.latestArtifact;
     existing.isDefaultCrew = params.isDefaultCrew;
+    existing.role = params.role;
+    existing.harness = params.harness;
 
     if (seatChanged || statusChanged) {
       this.reconcileActorGoal(existing);
@@ -1248,6 +1342,9 @@ export class StudioSimulation {
   private reconcileActorGoal(actor: MutableActorRecord): void {
     if (actor.celebrateTicksRemaining > 0) {
       actor.state = 'celebrate';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
 
@@ -1256,6 +1353,11 @@ export class StudioSimulation {
       actor.pathProgress = 0;
       actor.state = 'blocked';
       actor.direction = 'down';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.tileX = actor.dockTile.x;
+      actor.tileY = actor.dockTile.y;
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
 
@@ -1263,11 +1365,15 @@ export class StudioSimulation {
       const seatProp = this.propsById.get(actor.seatId);
       if (!seatProp) {
         actor.state = 'type';
+        actor.seated = false;
+        actor.zOffsetPx = 0;
+        actor.depthKey = this.computeActorDepthKey(actor);
         return;
       }
       if (actor.targetPropId === seatProp.id && actor.path.length === 0) {
         this.applyPropAnchor(actor, seatProp);
         actor.state = PROP_CATALOG[seatProp.propType].interactionSlot.pose;
+        actor.depthKey = this.computeActorDepthKey(actor);
         return;
       }
       this.routeActorToProp(actor, seatProp);
@@ -1289,6 +1395,9 @@ export class StudioSimulation {
       actor.targetPropId = null;
       actor.path = [];
       actor.state = 'idle';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
     const nextIndex = actor.loungeCycleIndex % this.loungeTargetProps.length;
@@ -1306,6 +1415,9 @@ export class StudioSimulation {
       actor.targetPropId = targetProp.id;
       actor.path = [];
       actor.pathProgress = 0;
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
 
@@ -1320,9 +1432,12 @@ export class StudioSimulation {
 
     actor.tileX = actor.dockTile.x;
     actor.tileY = actor.dockTile.y;
+    actor.zOffsetPx = 0;
+    actor.seated = false;
     actor.path = fullPath.slice(1);
     actor.pathProgress = 0;
     actor.state = 'walk';
+    actor.depthKey = this.computeActorDepthKey(actor);
     const nextStep = actor.path[0];
     if (nextStep) {
       actor.direction = computeDirection(actor.dockTile, nextStep, actor.direction);
@@ -1330,17 +1445,23 @@ export class StudioSimulation {
   }
 
   private applyPropAnchor(actor: MutableActorRecord, prop: StudioPropPlacement): void {
-    if (prop.propType === 'workstation_dual') {
-      // Align avatar foot-center directly inside the isometric ergonomic swivel chair (dx=0.9, dy=1.35)
-      actor.tileX = prop.tileX + 0.4;
-      actor.tileY = prop.tileY + 0.85;
-      actor.direction = 'up';
+    const anchor = getIsoSeatAnchor(prop.propType, prop.tileX, prop.tileY);
+    if (anchor) {
+      actor.tileX = anchor.tileX;
+      actor.tileY = anchor.tileY;
+      actor.zOffsetPx = anchor.zOffsetPx;
+      actor.direction = anchor.direction;
+      actor.seated = anchor.seated;
+      actor.depthKey = anchor.depthKey;
       return;
     }
     const def = PROP_CATALOG[prop.propType];
     actor.tileX = actor.dockTile.x;
     actor.tileY = actor.dockTile.y;
+    actor.zOffsetPx = 0;
+    actor.seated = false;
     actor.direction = def.interactionSlot.facing;
+    actor.depthKey = this.computeActorDepthKey(actor);
   }
 
   private applyArrivalAtProp(
@@ -1354,11 +1475,18 @@ export class StudioSimulation {
 
     if (actor.status === 'blocked') {
       actor.state = 'blocked';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.tileX = actor.dockTile.x;
+      actor.tileY = actor.dockTile.y;
+      actor.depthKey = this.computeActorDepthKey(actor);
     } else if (actor.status === 'working') {
       actor.state = def.interactionSlot.pose;
+      actor.depthKey = this.computeActorDepthKey(actor);
     } else {
       actor.state = def.interactionSlot.pose;
       actor.loungeDwellTicksRemaining = this.loungeDwellTicks;
+      actor.depthKey = this.computeActorDepthKey(actor);
     }
   }
 
@@ -1379,6 +1507,9 @@ export class StudioSimulation {
       actor.celebrateTicksRemaining -= 1;
       actor.state = 'celebrate';
       actor.direction = 'down';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.depthKey = this.computeActorDepthKey(actor);
       if (actor.celebrateTicksRemaining === 0) {
         this.reconcileActorGoal(actor);
       }
@@ -1388,11 +1519,16 @@ export class StudioSimulation {
     if (actor.status === 'blocked') {
       actor.state = 'blocked';
       actor.direction = 'down';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
 
     if (actor.path.length > 0) {
       actor.state = 'walk';
+      actor.seated = false;
+      actor.zOffsetPx = 0;
       let remainingMove = this.walkTilesPerTick;
 
       while (remainingMove > 0 && actor.path.length > 0) {
@@ -1418,12 +1554,14 @@ export class StudioSimulation {
               this.applyArrivalAtProp(actor, targetProp, nextTile);
             } else {
               actor.state = actor.status === 'working' ? 'type' : 'idle';
+              actor.depthKey = this.computeActorDepthKey(actor);
             }
           } else {
             const upcoming = actor.path[0];
             if (upcoming) {
               actor.direction = computeDirection(actor.dockTile, upcoming, actor.direction);
             }
+            actor.depthKey = this.computeActorDepthKey(actor);
           }
         } else {
           actor.pathProgress += remainingMove;
@@ -1439,6 +1577,7 @@ export class StudioSimulation {
           actor.tileX = interp.tileX;
           actor.tileY = interp.tileY;
           actor.direction = interp.direction;
+          actor.depthKey = this.computeActorDepthKey(actor);
         }
       }
       return;
@@ -1450,6 +1589,7 @@ export class StudioSimulation {
         return;
       }
       actor.state = actor.workTick % 128 >= 96 ? 'read' : 'type';
+      actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
 
@@ -1512,9 +1652,15 @@ export class StudioSimulation {
     }
 
     for (const actor of this.actors.values()) {
-      const foot = getActorFootScreenPoint(actor, originX, originY, scale);
+      const floorShadowPt = gridToIso(
+        (actor.tileX + 0.5) * scale,
+        (actor.tileY + 0.5) * scale,
+        0,
+        originX,
+        originY,
+      );
       const celebrateHop = actor.state === 'celebrate' && Math.floor(this.frameTick / 4) % 4 >= 1;
-      renderIsoAvatarShadow(isoCtx, foot.sx, foot.sy, scale, {
+      renderIsoAvatarShadow(isoCtx, floorShadowPt.sx, floorShadowPt.sy, scale, {
         bounds,
         airborne: celebrateHop,
       });
@@ -1543,7 +1689,7 @@ export class StudioSimulation {
       }
     }
 
-    // Pass 3: Unified Back-to-Front Painter's Sort (partitions + props + 3/4 avatars)
+    // Pass 3: Unified Back-to-Front Painter's Sort (partitions + split props + 3/4 avatars)
     type IsoRenderItem =
       | {
           readonly kind: 'partition';
@@ -1552,7 +1698,13 @@ export class StudioSimulation {
           readonly partition: IsoPartitionSegment;
         }
       | {
-          readonly kind: 'prop';
+          readonly kind: 'prop_back';
+          readonly depthKey: number;
+          readonly order: number;
+          readonly prop: StudioPropPlacement;
+        }
+      | {
+          readonly kind: 'prop_front';
           readonly depthKey: number;
           readonly order: number;
           readonly prop: StudioPropPlacement;
@@ -1574,17 +1726,28 @@ export class StudioSimulation {
       });
     }
     for (const prop of this.layout.props) {
+      const keys = getIsoPropDepthKeys(prop.propType, prop.tileX, prop.tileY);
       queue.push({
-        kind: 'prop',
-        depthKey: getPropDepthKey(prop),
+        kind: 'prop_back',
+        depthKey: keys.backDepth,
         order: 1,
         prop,
       });
+      if (keys.frontDepth > keys.backDepth) {
+        queue.push({
+          kind: 'prop_front',
+          depthKey: keys.frontDepth,
+          order: 3,
+          prop,
+        });
+      }
     }
     for (const actor of this.actors.values()) {
+      const depthKey = this.computeActorDepthKey(actor);
+      actor.depthKey = depthKey;
       queue.push({
         kind: 'actor',
-        depthKey: getActorDepthKey(actor),
+        depthKey,
         order: 2,
         actor,
       });
@@ -1613,7 +1776,7 @@ export class StudioSimulation {
         continue;
       }
 
-      if (item.kind === 'prop') {
+      if (item.kind === 'prop_back') {
         const prop = item.prop;
         const doorOpen = openFridgeIds.has(prop.id) || prop.options?.doorOpen === true;
         const active = activePropIds.has(prop.id);
@@ -1638,7 +1801,7 @@ export class StudioSimulation {
           );
         }
 
-        renderIsoProp(
+        renderIsoPropBack(
           isoCtx,
           prop.propType,
           prop.tileX,
@@ -1679,10 +1842,40 @@ export class StudioSimulation {
         continue;
       }
 
+      if (item.kind === 'prop_front') {
+        const prop = item.prop;
+        const doorOpen = openFridgeIds.has(prop.id) || prop.options?.doorOpen === true;
+        const active = activePropIds.has(prop.id);
+        renderIsoPropFront(
+          isoCtx,
+          prop.propType,
+          prop.tileX,
+          prop.tileY,
+          originX,
+          originY,
+          this.frameTick,
+          {
+            ...prop.options,
+            doorOpen,
+            active,
+            scale,
+            bounds,
+            lighting,
+            drawShadow: false,
+          },
+        );
+        continue;
+      }
+
       const actor = item.actor;
       const foot = getActorFootScreenPoint(actor, originX, originY, scale);
       const deptRamp = getDepartmentRamp(actor.departmentId);
       const isoDir = cardinalToIsoDirection(actor.direction);
+      const isSeated =
+        actor.seated &&
+        actor.state !== 'walk' &&
+        actor.state !== 'celebrate' &&
+        actor.state !== 'blocked';
 
       renderIsoAvatarFrame(
         isoCtx,
@@ -1697,6 +1890,7 @@ export class StudioSimulation {
           bounds,
           drawShadow: false,
           monitorGlowColor: deptRamp.base,
+          seated: isSeated,
         },
       );
     }
@@ -1717,7 +1911,10 @@ export class StudioSimulation {
       const rawTag = actor.displayName.split(' ')[0] ?? actor.agentId;
       const cleanTag = rawTag.slice(0, 8).toUpperCase();
       const textW = measurePixelTextWidth(cleanTag);
-      const pillW = (textW + 4) * scale;
+      const isPm = actor.role === 'pm';
+      const pmCrownW = isPm ? 6 : 0;
+      const pmTagW = isPm ? measurePixelTextWidth('PM ') + 1 : 0;
+      const pillW = (pmCrownW + pmTagW + textW + 4) * scale;
       const pillH = 7 * scale;
       const pillX = Math.max(
         bounds.minX,
@@ -1737,11 +1934,39 @@ export class StudioSimulation {
         hexWithAlpha(STUDIO_PALETTE.shell.dark, 0.88),
         bounds,
       );
-      drawPixelRect(isoCtx, pillX, pillY, scale, pillH, deptRamp.base, bounds);
+      drawPixelRect(
+        isoCtx,
+        pillX,
+        pillY,
+        scale,
+        pillH,
+        isPm ? '#ffd382' : deptRamp.base,
+        bounds,
+      );
+      if (isPm) {
+        drawPixelBitmap(
+          isoCtx,
+          pillX + 2 * scale,
+          pillY + 2 * scale,
+          scale,
+          PM_CROWN_BITMAP,
+          PM_CROWN_PALETTE,
+          bounds,
+        );
+        renderPixelText(
+          isoCtx,
+          'PM',
+          pillX + 8 * scale,
+          pillY + scale,
+          scale,
+          '#ffd382',
+          bounds,
+        );
+      }
       renderPixelText(
         isoCtx,
         cleanTag,
-        pillX + 2 * scale,
+        pillX + (2 + pmCrownW + pmTagW) * scale,
         pillY + scale,
         scale,
         isSelected ? deptRamp.highlight : STUDIO_PALETTE.cream.bright,
@@ -1797,7 +2022,7 @@ export class StudioSimulation {
     const actorsByFront = Array.from(this.actors.values())
       .map((actor) => ({
         actor,
-        depthKey: getActorDepthKey(actor),
+        depthKey: this.computeActorDepthKey(actor),
         box: computeIsoActorScreenBox(actor, originX, originY, scale),
       }))
       .sort((a, b) => b.depthKey - a.depthKey);

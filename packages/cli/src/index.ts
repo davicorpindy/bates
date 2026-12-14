@@ -427,6 +427,12 @@ async function runMcp(
   );
   const explicitDb = hasExplicitDb ? values.db : undefined;
   const dbPath = await resolveMcpDbPath(cwd, explicitDb, values.repo);
+  const dbParent = path.dirname(dbPath);
+  const repoPath = values.repo
+    ? path.resolve(cwd, values.repo)
+    : path.basename(dbParent) === '.bureauhaus'
+      ? path.dirname(dbParent)
+      : cwd;
 
   if (!values['no-ui']) {
     void ensureUiServerRunning({
@@ -438,7 +444,10 @@ async function runMcp(
   }
 
   const store = openStore(dbPath);
-  const handle = await startStdioMcpServer(store);
+  const handle = await startStdioMcpServer(store, {
+    repoPath,
+    autoSyncInstructions: process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test',
+  });
 
   try {
     await waitForShutdownSignal(signal, (trigger) => {
