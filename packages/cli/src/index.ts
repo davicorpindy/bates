@@ -176,6 +176,24 @@ async function runInit(
   }
 }
 
+function resolveAutoStaticDir(cwd: string): string | undefined {
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(selfDir, '..', '..', 'web', 'dist-web'),
+    path.resolve(cwd, 'packages', 'web', 'dist-web'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fsSync.statSync(candidate).isDirectory()) {
+        return candidate;
+      }
+    } catch {
+      // Ignore missing auto-detect candidate
+    }
+  }
+  return undefined;
+}
+
 async function runServe(
   args: string[],
   cwd: string,
@@ -191,6 +209,7 @@ async function runServe(
       host: { type: 'string', default: DEFAULT_SERVER_HOST },
       db: { type: 'string', default: DEFAULT_DB_REL },
       artifacts: { type: 'string', default: DEFAULT_ARTIFACTS_REL },
+      'static-dir': { type: 'string' },
       token: { type: 'string' },
       quiet: { type: 'boolean', short: 'q', default: false },
     },
@@ -203,6 +222,9 @@ async function runServe(
   const port = parsePort(values.port);
   const dbPath = path.resolve(cwd, values.db);
   const artifactsDir = path.resolve(cwd, values.artifacts);
+  const staticDir = values['static-dir']
+    ? path.resolve(cwd, values['static-dir'])
+    : resolveAutoStaticDir(cwd);
 
   await fs.mkdir(artifactsDir, { recursive: true });
   const store = openStore(dbPath);
@@ -221,12 +243,16 @@ async function runServe(
     port,
     bearerToken: values.token,
     mcpHandler,
+    staticDir,
   });
 
   try {
     const address = await server.start();
     if (!values.quiet) {
       stdout(`Bureauhaus server listening on ${address.url}`);
+      if (staticDir) {
+        stdout(`  ui: ${address.url}/ (${staticDir})`);
+      }
       stdout(`  mcp: ${address.url}/mcp`);
       stdout(`  events: ${address.url}/api/events`);
       stdout(`  token: ${server.getToken()}`);

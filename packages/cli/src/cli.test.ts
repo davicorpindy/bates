@@ -203,6 +203,69 @@ describe('@bureauhaus/cli', () => {
     expect(serveRes.stdout).toEqual([]);
   });
 
+  it('serves static SPA directory when --static-dir is passed to serve', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, 'serve-ui.db');
+    const artifactsDir = path.join(workDir, 'artifacts');
+    const staticDir = path.join(workDir, 'dist-web');
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>CLI Served UI</body></html>',
+      'utf8',
+    );
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const controller = new AbortController();
+    let resolveListening!: (url: string) => void;
+    const listeningPromise = new Promise<string>((resolve) => {
+      resolveListening = resolve;
+    });
+
+    const servePromise = runCli(
+      [
+        'serve',
+        '--port',
+        '0',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--static-dir',
+        staticDir,
+        '--token',
+        'cli-ui-token',
+      ],
+      {
+        cwd: workDir,
+        stdout: (line) => {
+          stdout.push(line);
+          const match = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(line);
+          if (match?.[1]) {
+            resolveListening(match[1]);
+          }
+        },
+        stderr: (line) => stderr.push(line),
+        signal: controller.signal,
+      },
+    );
+
+    const baseUrl = await listeningPromise;
+    const uiRes = await fetch(`${baseUrl}/`);
+    expect(uiRes.status).toBe(200);
+    expect(await uiRes.text()).toContain('CLI Served UI');
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+
+    controller.abort();
+    const code = await servePromise;
+    expect(code).toBe(0);
+    expect(stderr).toEqual([]);
+    expect(stdout.join('\n')).toContain(`ui: ${baseUrl}/ (${staticDir})`);
+  });
+
   it('handles help, version, and invalid arguments cleanly', async () => {
     const workDir = await makeTempDir();
 

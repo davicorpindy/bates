@@ -1,9 +1,11 @@
+import fs from 'node:fs/promises';
 import http, {
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { z } from 'zod';
 import {
   ActorContextSchema,
@@ -55,6 +57,7 @@ export interface BureauhausServerOptions {
   version?: string | undefined;
   defaultActor?: ActorContext | undefined;
   mcpHandler?: McpHttpHandler | undefined;
+  staticDir?: string | undefined;
 }
 
 export interface BureauhausServerAddress {
@@ -294,6 +297,141 @@ function formatZodIssues(err: z.ZodError): Record<string, unknown> {
       message: issue.message,
     })),
   };
+}
+
+const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.wasm': 'application/wasm',
+};
+
+function getStaticMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+}
+
+function isWithinOrSameDir(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(rootDir, targetPath);
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+}
+
+async function tryServeStaticSpa(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: 'GET' | 'HEAD',
+  staticDir: string,
+): Promise<boolean> {
+  if (staticDir.trim().length === 0) {
+    return false;
+  }
+
+  let realRoot: string;
+  try {
+    realRoot = await fs.realpath(path.resolve(staticDir));
+    const rootStat = await fs.stat(realRoot);
+    if (!rootStat.isDirectory()) {
+      return false;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return false;
+    }
+    throw error;
+  }
+
+  const rawTarget = req.url ?? '/';
+  const queryIdx = rawTarget.indexOf('?');
+  const rawPath = queryIdx === -1 ? rawTarget : rawTarget.slice(0, queryIdx);
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    throw errors.validation('Invalid URL-encoded static path');
+  }
+
+  if (decodedPath.includes('\0')) {
+    throw errors.forbiddenOrigin('Invalid null byte in static path');
+  }
+
+  if (
+    rawPath.split(/[/\\]/).some((seg) => seg === '..') ||
+    decodedPath.split(/[/\\]/).some((seg) => seg === '..')
+  ) {
+    throw errors.forbiddenOrigin('Path traversal outside staticDir is forbidden');
+  }
+
+  const relPath = decodedPath.replace(/^[/\\]+/, '');
+
+  const serveFileIfValid = async (candidatePath: string): Promise<boolean> => {
+    if (!isWithinOrSameDir(realRoot, candidatePath)) {
+      throw errors.forbiddenOrigin('Static path escapes staticDir');
+    }
+
+    let realTarget: string;
+    try {
+      realTarget = await fs.realpath(candidatePath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return false;
+      }
+      throw error;
+    }
+
+    if (!isWithinOrSameDir(realRoot, realTarget) || realTarget === realRoot) {
+      throw errors.forbiddenOrigin('Static file resolves outside staticDir');
+    }
+
+    const stat = await fs.stat(realTarget);
+    if (!stat.isFile()) {
+      return false;
+    }
+
+    const data = await fs.readFile(realTarget);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', getStaticMimeType(realTarget));
+    res.setHeader('Content-Length', String(data.byteLength));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(data);
+    }
+    return true;
+  };
+
+  if (relPath.length > 0) {
+    const directCandidate = path.resolve(realRoot, relPath);
+    if (await serveFileIfValid(directCandidate)) {
+      return true;
+    }
+    if (path.extname(relPath) !== '') {
+      return false;
+    }
+  }
+
+  const indexCandidate = path.resolve(realRoot, 'index.html');
+  return serveFileIfValid(indexCandidate);
 }
 
 /**
@@ -540,6 +678,20 @@ export function createBureauhausServer(
         },
       });
       return;
+    }
+
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      pathname !== '/api' &&
+      !pathname.startsWith('/api/') &&
+      pathname !== '/mcp' &&
+      !pathname.startsWith('/mcp/') &&
+      options.staticDir !== undefined
+    ) {
+      const served = await tryServeStaticSpa(req, res, method, options.staticDir);
+      if (served) {
+        return;
+      }
     }
 
     throw errors.notFound(`Route not found: ${method} ${pathname}`, {

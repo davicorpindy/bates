@@ -815,6 +815,7 @@ describe('@bureauhaus/server', () => {
     bearerToken?: string;
     maxArtifactBytes?: number;
     keepaliveIntervalMs?: number;
+    staticDir?: string;
     mcpHandler?: (
       req: http.IncomingMessage,
       res: http.ServerResponse,
@@ -838,6 +839,7 @@ describe('@bureauhaus/server', () => {
       maxArtifactBytes: overrides?.maxArtifactBytes,
       keepaliveIntervalMs: overrides?.keepaliveIntervalMs ?? 5000,
       mcpHandler: overrides?.mcpHandler,
+      staticDir: overrides?.staticDir,
     });
     servers.push(srv);
     const addr = await srv.start();
@@ -1379,6 +1381,115 @@ describe('@bureauhaus/server', () => {
 
       abort3.abort();
       await reader3.cancel().catch(() => undefined);
+    });
+  });
+
+  describe('Static SPA serving (staticDir)', () => {
+    it('preserves 404 NOT_FOUND JSON when staticDir is not configured', async () => {
+      const { port } = await createTestServer();
+      const res = await fetch(`http://127.0.0.1:${String(port)}/`);
+      expect(res.status).toBe(404);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code).toBe('NOT_FOUND');
+    });
+
+    it('serves index.html, assets/*, SPA route fallback, and rejects ../ & symlink traversal', async () => {
+      const parentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-spa-'));
+      tempDirs.push(parentDir);
+
+      const secretFile = path.join(parentDir, 'secret.txt');
+      await fs.writeFile(secretFile, 'TOP_SECRET_OUTSIDE_STATIC_DIR', 'utf8');
+
+      const staticDir = path.join(parentDir, 'dist-web');
+      const assetsDir = path.join(staticDir, 'assets');
+      await fs.mkdir(assetsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><body>Bureauhaus UI</body></html>',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(assetsDir, 'app.js'),
+        'console.log("bureauhaus");',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(assetsDir, 'style.css'),
+        'body { background: #0c0d10; }',
+        'utf8',
+      );
+      await fs.symlink(secretFile, path.join(staticDir, 'escape-link.txt'));
+
+      const { port } = await createTestServer({ staticDir });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+      // GET / -> index.html
+      const rootRes = await fetch(`${baseUrl}/`);
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(rootRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await rootRes.text()).toContain('Bureauhaus UI');
+
+      // GET /assets/app.js & /assets/style.css
+      const jsRes = await fetch(`${baseUrl}/assets/app.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+      expect(jsRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await jsRes.text()).toBe('console.log("bureauhaus");');
+
+      const cssRes = await fetch(`${baseUrl}/assets/style.css`);
+      expect(cssRes.status).toBe(200);
+      expect(cssRes.headers.get('content-type')).toBe('text/css; charset=utf-8');
+      expect(await cssRes.text()).toBe('body { background: #0c0d10; }');
+
+      // HEAD /assets/app.js
+      const headRes = await fetch(`${baseUrl}/assets/app.js`, { method: 'HEAD' });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+      expect(headRes.headers.get('content-length')).toBe(
+        String(Buffer.byteLength('console.log("bureauhaus");', 'utf8')),
+      );
+      expect(await headRes.text()).toBe('');
+
+      // SPA client-side route without extension -> index.html fallback
+      const spaRes = await fetch(`${baseUrl}/cards/t_007`);
+      expect(spaRes.status).toBe(200);
+      expect(spaRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(await spaRes.text()).toContain('Bureauhaus UI');
+
+      // Missing asset with extension -> 404 NOT_FOUND JSON (not index.html)
+      const missingAssetRes = await fetch(`${baseUrl}/assets/missing.js`);
+      expect(missingAssetRes.status).toBe(404);
+      expect((await missingAssetRes.json() as { error: { code: string } }).error.code).toBe(
+        'NOT_FOUND',
+      );
+
+      // Unknown /api/* route must still return 404 JSON, never index.html
+      const unknownApiRes = await fetch(`${baseUrl}/api/nonexistent`);
+      expect(unknownApiRes.status).toBe(404);
+      expect((await unknownApiRes.json() as { error: { code: string } }).error.code).toBe(
+        'NOT_FOUND',
+      );
+
+      // Raw ../ traversal, encoded %2e%2e traversal, and symlink escape -> 403 FORBIDDEN_ORIGIN
+      for (const badPath of [
+        '/../secret.txt',
+        '/assets/../../secret.txt',
+        '/%2e%2e/secret.txt',
+        '/escape-link.txt',
+      ]) {
+        const travRes = await sendRawRequest({
+          port,
+          method: 'GET',
+          path: badPath,
+          headers: { Host: `127.0.0.1:${String(port)}` },
+        });
+        expect(travRes.statusCode).toBe(403);
+        const travErr = JSON.parse(travRes.body.toString('utf8')) as {
+          error: { code: string };
+        };
+        expect(travErr.error.code).toBe('FORBIDDEN_ORIGIN');
+      }
     });
   });
 });

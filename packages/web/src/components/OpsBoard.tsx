@@ -24,12 +24,14 @@ import {
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
 } from '../api/client.js';
+import { DitherTransition } from './DitherTransition.js';
 
 export interface OpsBoardProps {
   cards: ReadonlyArray<BoardCardView>;
   agents: ReadonlyArray<AgentIdentity>;
   nowMs: number;
   movingCardId: string | null;
+  rgbFringe?: boolean | undefined;
   onSelectCard: (card: BoardCardView) => void;
   onMoveCard: (params: {
     card: BoardCardView;
@@ -75,6 +77,7 @@ export function OpsBoard({
   agents,
   nowMs,
   movingCardId,
+  rgbFringe = true,
   onSelectCard,
   onMoveCard,
   onOpenNewCard,
@@ -253,6 +256,7 @@ export function OpsBoard({
                           : null
                       }
                       nowMs={nowMs}
+                      rgbFringe={rgbFringe}
                       isDragging={draggedCardId === card.id}
                       isMoving={movingCardId === card.id}
                       isDropBefore={dropTargetCardId === card.id && draggedCardId !== card.id}
@@ -283,6 +287,7 @@ function OpsCardSurface({
   column,
   agent,
   nowMs,
+  rgbFringe,
   isDragging,
   isMoving,
   isDropBefore,
@@ -296,6 +301,7 @@ function OpsCardSurface({
   column: OpsBoardColumn;
   agent: AgentIdentity | null;
   nowMs: number;
+  rgbFringe: boolean;
   isDragging: boolean;
   isMoving: boolean;
   isDropBefore: boolean;
@@ -333,12 +339,23 @@ function OpsCardSurface({
       tabIndex={0}
       role="button"
       aria-label={`${card.id}: ${card.title}`}
-      className={`group relative cursor-pointer rounded border bg-[var(--bh-bg-elevated)] p-3 text-left transition-all outline-none focus-visible:ring-1 focus-visible:ring-[var(--bh-dept-core)] ${
+      className={`group relative cursor-pointer rounded border bg-[var(--bh-bg-elevated)] text-left transition-all outline-none focus-visible:ring-1 focus-visible:ring-[var(--bh-dept-core)] ${
         isDropBefore
           ? 'border-t-2 border-[var(--bh-dept-core)]'
           : 'border-[var(--bh-border-hairline)] hover:border-[var(--bh-text-muted)]'
       } ${isDragging || isMoving ? 'opacity-50' : 'opacity-100'}`}
     >
+      <DitherTransition
+        trigger={card.column === 'done' ? 'card_done' : null}
+        activeKey={
+          card.column === 'done'
+            ? `${card.id}:done:${String(card.version)}`
+            : card.id
+        }
+        department={card.department ?? undefined}
+        fringe={rgbFringe}
+        className="rounded p-3"
+      >
       <div
         className="absolute inset-y-2 left-0 w-0.5 rounded-r"
         style={{ backgroundColor: deptHue }}
@@ -573,6 +590,7 @@ function OpsCardSurface({
           </span>
         </div>
       )}
+      </DitherTransition>
     </article>
   );
 }

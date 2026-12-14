@@ -684,6 +684,7 @@ export function App() {
               agents={boardState.agents}
               nowMs={nowMs}
               movingCardId={movingCardId}
+              rgbFringe={rgbFringe}
               onSelectCard={handleSelectCard}
               onMoveCard={(params) => void handleMoveCard(params)}
               onOpenNewCard={() => {

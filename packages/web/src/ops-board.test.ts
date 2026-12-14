@@ -1,5 +1,8 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
+import { OpsBoard } from './components/OpsBoard.js';
 import {
   applySseEventToSnapshot,
   buildOccMovePayload,
@@ -309,5 +312,31 @@ describe('Ops Board pure state & projection helpers', () => {
       summary: 'card.moved · t_007',
       transition: null,
     });
+  });
+
+  it('wires DitherTransition onto OpsBoard cards with card_done trigger only on done cards', () => {
+    const state = createDemoBoardData(1_700_000_000_000);
+    const doneCardsCount = state.cards.filter((c) => c.column === 'done').length;
+    const totalVisibleCount = state.cards.filter(
+      (c) => c.column !== 'backlog' && c.column !== 'archived',
+    ).length;
+
+    const markup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: state.cards,
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+
+    const cardDoneMatches = markup.match(/data-dither-trigger="card_done"/g) ?? [];
+    const noneMatches = markup.match(/data-dither-trigger="none"/g) ?? [];
+    expect(doneCardsCount).toBeGreaterThan(0);
+    expect(cardDoneMatches).toHaveLength(doneCardsCount);
+    expect(noneMatches).toHaveLength(totalVisibleCount - doneCardsCount);
   });
 });
