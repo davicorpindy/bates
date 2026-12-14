@@ -14,6 +14,8 @@ import {
   DEFAULT_CODEX_BUDGET_BYTES,
   compileHarnessContractMarkdown,
   compilePolicyFiles,
+  detectAgentInstructionTargets,
+  resolveProjectRootFromInput,
   sha256Hex,
   syncHarnessInstructionFiles,
 } from './compiler.js';
@@ -391,6 +393,197 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(thrown).toBeInstanceOf(BureauhausError);
     expect((thrown as BureauhausError).code).toBe('POLICY_DENIED');
     expect(await fs.readFile(path.join(userDir, 'AGENTS.md'), 'utf8')).toBe(hugeUserContent);
+  });
+
+  it('resolves project root from a nested file path and detects root + dot-folder instruction targets', async () => {
+    const repoDir = await makeTempDir();
+    await fs.mkdir(path.join(repoDir, '.git'));
+    await fs.mkdir(path.join(repoDir, '.claude'));
+    await fs.mkdir(path.join(repoDir, '.cursor'));
+    await fs.writeFile(path.join(repoDir, '.codex'), 'not-a-directory', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'CODEX.md'), '# Existing CODEX\n', 'utf8');
+    await fs.writeFile(
+      path.join(repoDir, '.claude', 'CLAUDE.md'),
+      `${BUREAUHAUS_BLOCK_BEGIN}\nmanaged\n${BUREAUHAUS_BLOCK_END}\n`,
+      'utf8',
+    );
+
+    const nestedDir = path.join(repoDir, 'packages', 'core', 'src');
+    await fs.mkdir(nestedDir, { recursive: true });
+    const nestedFile = path.join(nestedDir, 'index.ts');
+    await fs.writeFile(nestedFile, 'export const ok = true;\n', 'utf8');
+
+    expect(resolveProjectRootFromInput(repoDir)).toEqual({
+      rootDir: repoDir,
+      inputWasFile: false,
+    });
+    expect(resolveProjectRootFromInput(nestedFile)).toEqual({
+      rootDir: repoDir,
+      inputWasFile: true,
+    });
+
+    // Without markers within 8 levels, falls back to parent directory of the file
+    const isolatedRoot = await makeTempDir();
+    let deepDir = isolatedRoot;
+    for (let i = 0; i < 10; i += 1) {
+      deepDir = path.join(deepDir, `d${i}`);
+    }
+    await fs.mkdir(deepDir, { recursive: true });
+    const deepFile = path.join(deepDir, 'note.txt');
+    await fs.writeFile(deepFile, 'hi', 'utf8');
+    await fs.writeFile(path.join(isolatedRoot, 'package.json'), '{}', 'utf8');
+    expect(resolveProjectRootFromInput(deepFile)).toEqual({
+      rootDir: deepDir,
+      inputWasFile: true,
+    });
+
+    const detected = detectAgentInstructionTargets(nestedFile);
+    expect(detected.rootDir).toBe(repoDir);
+    expect(detected.inputWasFile).toBe(true);
+    expect(detected.detectedDotFolders).toEqual(['.claude', '.cursor']);
+    expect(detected.existingFiles).toEqual(['CODEX.md']);
+    expect(detected.targets).toEqual([
+      {
+        dotFolder: '.claude',
+        relPath: '.claude/CLAUDE.md',
+        absPath: path.join(repoDir, '.claude', 'CLAUDE.md'),
+        kind: 'shim',
+        exists: true,
+        hasManagedBlock: true,
+      },
+      {
+        dotFolder: '.cursor',
+        relPath: '.cursor/rules/bureauhaus.mdc',
+        absPath: path.join(repoDir, '.cursor', 'rules', 'bureauhaus.mdc'),
+        kind: 'cursor_mdc',
+        exists: false,
+        hasManagedBlock: false,
+      },
+    ]);
+  });
+
+  it('syncs existing CODEX.md and detected dot-folder targets (.claude, .gemini, .codex, .cursor, .agents) idempotently', async () => {
+    const repoDir = await makeTempDir();
+    await fs.mkdir(path.join(repoDir, '.bureauhaus'));
+    await fs.mkdir(path.join(repoDir, '.claude'));
+    await fs.mkdir(path.join(repoDir, '.gemini'));
+    await fs.mkdir(path.join(repoDir, '.codex'));
+    await fs.mkdir(path.join(repoDir, '.cursor'));
+    await fs.mkdir(path.join(repoDir, '.agents'));
+    await fs.writeFile(path.join(repoDir, 'CODEX.md'), '# Codex Notes\nKeep this.\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, '.claude', 'CLAUDE.md'), '# Local Claude\n', 'utf8');
+
+    const triggerFile = path.join(repoDir, 'src', 'app.ts');
+    await fs.mkdir(path.dirname(triggerFile), { recursive: true });
+    await fs.writeFile(triggerFile, 'export {};\n', 'utf8');
+
+    const decisions: Decision[] = [
+      makeDecision({
+        id: 'dec_g1',
+        title: 'Cheap tier default',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'cheap_tier',
+        rule_value: 'flash',
+      }),
+      makeDecision({
+        id: 'dec_r1',
+        title: 'Strict typecheck',
+        scope: 'repo',
+        scope_target: 'bureauhaus',
+        rule_kind: 'require',
+        rule_key: 'typecheck',
+        rule_value: 'strict',
+      }),
+    ];
+
+    const first = syncHarnessInstructionFiles(triggerFile, decisions, { harness: 'cursor' });
+    expect(first.rootDir).toBe(repoDir);
+    expect(first.detectedDotFolders).toEqual([
+      '.claude',
+      '.gemini',
+      '.codex',
+      '.cursor',
+      '.agents',
+    ]);
+    expect(first.detectedFiles).toEqual(['CODEX.md']);
+    expect(first.updatedFiles).toEqual([
+      'AGENTS.md',
+      'CLAUDE.md',
+      'GEMINI.md',
+      'CODEX.md',
+      '.claude/CLAUDE.md',
+      '.gemini/GEMINI.md',
+      '.codex/AGENTS.md',
+      '.cursor/rules/bureauhaus.mdc',
+      '.agents/AGENTS.md',
+    ]);
+
+    // Full targets include repo-scoped rules; shims + cursor_mdc include global invariants only
+    for (const fullRel of ['CODEX.md', '.codex/AGENTS.md', '.agents/AGENTS.md']) {
+      const content = await fs.readFile(path.join(repoDir, ...fullRel.split('/')), 'utf8');
+      expect(content).toContain('### Active Policy Decisions');
+      expect(content).toContain('cheap_tier');
+      expect(content).toContain('`typecheck`');
+      expect(first.bytesByFile[fullRel]).toBe(Buffer.byteLength(content, 'utf8'));
+    }
+    expect(await fs.readFile(path.join(repoDir, 'CODEX.md'), 'utf8')).toContain('# Codex Notes');
+
+    const claudeDot = await fs.readFile(path.join(repoDir, '.claude', 'CLAUDE.md'), 'utf8');
+    expect(claudeDot.startsWith('# Local Claude\n')).toBe(true);
+    expect(claudeDot).toContain('### Active Global Invariants');
+    expect(claudeDot).toContain('cheap_tier');
+    expect(claudeDot).not.toContain('`typecheck`');
+
+    const geminiDot = await fs.readFile(path.join(repoDir, '.gemini', 'GEMINI.md'), 'utf8');
+    expect(geminiDot).toContain('### Active Global Invariants');
+    expect(geminiDot).not.toContain('`typecheck`');
+
+    const cursorMdcPath = path.join(repoDir, '.cursor', 'rules', 'bureauhaus.mdc');
+    const cursorMdc = await fs.readFile(cursorMdcPath, 'utf8');
+    expect(cursorMdc.startsWith('---\ndescription: Bureauhaus Agent Operating Contract & Active Policy\nalwaysApply: true\n---\n\n')).toBe(true);
+    expect(cursorMdc).toContain(BUREAUHAUS_BLOCK_BEGIN);
+    expect(cursorMdc).toContain('### Active Global Invariants');
+    expect(cursorMdc).not.toContain('`typecheck`');
+
+    // Second run is strictly idempotent and preserves user-edited frontmatter/footer in .mdc
+    const second = syncHarnessInstructionFiles(triggerFile, decisions, { harness: 'cursor' });
+    expect(second.updatedFiles).toEqual([]);
+
+    const customCursorMdc = `${cursorMdc.replace('alwaysApply: true', 'alwaysApply: false')}\n# User Cursor Rule\n`;
+    await fs.writeFile(cursorMdcPath, customCursorMdc, 'utf8');
+    const third = syncHarnessInstructionFiles(repoDir, decisions, { harness: 'codex' });
+    expect(third.updatedFiles).toContain('.cursor/rules/bureauhaus.mdc');
+    const updatedCursorMdc = await fs.readFile(cursorMdcPath, 'utf8');
+    expect(updatedCursorMdc).toContain('alwaysApply: false');
+    expect(updatedCursorMdc).toContain('# User Cursor Rule');
+    expect(updatedCursorMdc).toContain('Active Harness:** `codex`');
+
+    // Absent dot-folders & absent CODEX.md are never created
+    const bareDir = await makeTempDir();
+    const bare = syncHarnessInstructionFiles(bareDir, decisions);
+    expect(bare.updatedFiles).toEqual(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
+    await expect(fs.stat(path.join(bareDir, 'CODEX.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(path.join(bareDir, '.cursor'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('enforces the 32 KiB cap on dot-folder instruction files as well as root files', async () => {
+    const repoDir = await makeTempDir();
+    await fs.mkdir(path.join(repoDir, '.codex'));
+    const hugeUserContent = 'y'.repeat(DEFAULT_CODEX_BUDGET_BYTES - 100);
+    await fs.writeFile(path.join(repoDir, '.codex', 'AGENTS.md'), hugeUserContent, 'utf8');
+
+    let thrown: unknown;
+    try {
+      syncHarnessInstructionFiles(repoDir, [], { harness: 'codex' });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(BureauhausError);
+    expect((thrown as BureauhausError).code).toBe('POLICY_DENIED');
+    expect(await fs.readFile(path.join(repoDir, '.codex', 'AGENTS.md'), 'utf8')).toBe(
+      hugeUserContent,
+    );
   });
 });
 
