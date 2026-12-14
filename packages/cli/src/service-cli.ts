@@ -1,0 +1,783 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+export const MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
+export const LINUX_SERVICE_UNIT = 'bureauhaus.service';
+
+const DEFAULT_SERVER_HOST = '127.0.0.1';
+const DEFAULT_SERVER_PORT = 8767;
+const HEALTH_PROBE_TIMEOUT_MS = 300;
+const DEFAULT_PATH_ENV = '/usr/local/bin:/usr/bin:/bin';
+
+export type SupportedServicePlatform = 'darwin' | 'linux';
+
+export interface ServicePaths {
+  unitPath: string;
+  logPath: string;
+  errLogPath: string;
+  stateDir: string;
+}
+
+export interface ResolveServicePathsOptions {
+  platform?: NodeJS.Platform | string | undefined;
+  homeDir?: string | undefined;
+}
+
+export interface RenderLaunchdPlistOptions {
+  cliEntryPath: string;
+  nodeExecPath: string;
+  port: number;
+  host: string;
+  dbPath: string;
+  artifactsDir: string;
+  staticDir?: string | undefined;
+  logPath: string;
+  errLogPath: string;
+  pathEnv?: string | undefined;
+  workingDirectory?: string | undefined;
+}
+
+export interface RenderSystemdUnitOptions {
+  cliEntryPath: string;
+  nodeExecPath: string;
+  port: number;
+  host: string;
+  dbPath: string;
+  artifactsDir: string;
+  staticDir?: string | undefined;
+  logPath: string;
+  pathEnv?: string | undefined;
+  workingDirectory?: string | undefined;
+}
+
+export interface ServiceExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export type ServiceExecRunner = (
+  command: string,
+  args: string[],
+  options?: { cwd?: string | undefined; env?: NodeJS.ProcessEnv | undefined },
+) => Promise<ServiceExecResult>;
+
+export interface ServiceCliOptions {
+  cwd?: string | undefined;
+  stdout?: ((line: string) => void) | undefined;
+  stderr?: ((line: string) => void) | undefined;
+  platform?: NodeJS.Platform | string | undefined;
+  homeDir?: string | undefined;
+  uid?: number | undefined;
+  cliEntryPath?: string | undefined;
+  nodeExecPath?: string | undefined;
+  pathEnv?: string | undefined;
+  execRunner?: ServiceExecRunner | undefined;
+  fetchFn?: typeof fetch | undefined;
+}
+
+export interface ServiceStatusReport {
+  platform: SupportedServicePlatform;
+  unitPath: string;
+  installed: boolean;
+  loaded: boolean;
+  healthy: boolean;
+  healthUrl: string;
+  logPath: string;
+}
+
+const SERVICE_HELP = [
+  'Usage: bureauhaus service <subcommand> [options]',
+  '',
+  'Subcommands:',
+  '  install    Install and start the Bureauhaus background OS service',
+  '  uninstall  Stop, disable, and remove the Bureauhaus OS service',
+  '  status     Check service installation, manager state, and /api/health',
+  '',
+  'Install options:',
+  `  --port <n>          HTTP server port (default: ${String(DEFAULT_SERVER_PORT)})`,
+  `  --host <host>       HTTP bind host (default: ${DEFAULT_SERVER_HOST})`,
+  '  --db <path>         SQLite DB path (default: ~/.bureauhaus/bureauhaus.db)',
+  '  --artifacts <path>  Artifacts directory (default: ~/.bureauhaus/artifacts)',
+  '  --static-dir <path> Static web UI directory passed to serve',
+  '  --dry-run           Print target path and rendered service definition only',
+  '',
+  'Uninstall options:',
+  '  --dry-run           Print actions without modifying disk or service manager',
+  '',
+  'Status options:',
+  '  --json              Emit machine-readable status JSON',
+  `  --port <n>          Port to probe on 127.0.0.1 (default: ${String(DEFAULT_SERVER_PORT)})`,
+].join('\n');
+
+function assertSupportedPlatform(platform: string): SupportedServicePlatform {
+  if (platform === 'darwin' || platform === 'linux') {
+    return platform;
+  }
+  throw new Error(
+    `Unsupported platform "${platform}" for Bureauhaus OS service (supported: darwin, linux)`,
+  );
+}
+
+function assertSingleLine(value: string, fieldName: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Invalid ${fieldName}: control characters or newlines are not permitted`);
+  }
+  return value;
+}
+
+function parseServicePort(rawPort: string): number {
+  const trimmed = rawPort.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid port "${rawPort}": must be an integer between 1 and 65535`);
+  }
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port "${rawPort}": must be between 1 and 65535`);
+  }
+  return port;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+function escapeSystemdSpecifiers(value: string): string {
+  return value.replaceAll('%', '%%');
+}
+
+function quoteSystemdArg(value: string): string {
+  assertSingleLine(value, 'systemd argument');
+  const escapedSpecifiers = escapeSystemdSpecifiers(value);
+  if (escapedSpecifiers.length > 0 && /^[A-Za-z0-9_./:@=+-]+$/.test(escapedSpecifiers)) {
+    return escapedSpecifiers;
+  }
+  const escapedQuotes = escapedSpecifiers
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '$$');
+  return `"${escapedQuotes}"`;
+}
+
+function buildServeArguments(options: {
+  nodeExecPath: string;
+  cliEntryPath: string;
+  port: number;
+  host: string;
+  dbPath: string;
+  artifactsDir: string;
+  staticDir?: string | undefined;
+}): string[] {
+  const args = [
+    options.nodeExecPath,
+    options.cliEntryPath,
+    'serve',
+    '--port',
+    String(options.port),
+    '--host',
+    options.host,
+    '--db',
+    options.dbPath,
+    '--artifacts',
+    options.artifactsDir,
+  ];
+  if (options.staticDir) {
+    args.push('--static-dir', options.staticDir);
+  }
+  return args;
+}
+
+/**
+ * Resolves OS-specific service unit, log, and state paths for macOS (`launchd`)
+ * and Linux (`systemd --user`).
+ */
+export function resolveServicePaths(options: ResolveServicePathsOptions = {}): ServicePaths {
+  const platform = assertSupportedPlatform(options.platform ?? process.platform);
+  const rawHomeDir = options.homeDir ?? os.homedir();
+  if (!rawHomeDir || rawHomeDir.trim().length === 0) {
+    throw new Error('Unable to resolve user home directory for Bureauhaus service');
+  }
+  const homeDir = path.resolve(rawHomeDir);
+  const stateDir = path.join(homeDir, '.bureauhaus');
+  const logDir = path.join(stateDir, 'logs');
+  const logPath = path.join(logDir, 'bureauhaus.log');
+  const errLogPath = path.join(logDir, 'bureauhaus.err.log');
+
+  if (platform === 'darwin') {
+    return {
+      unitPath: path.join(homeDir, 'Library', 'LaunchAgents', `${MACOS_SERVICE_LABEL}.plist`),
+      logPath,
+      errLogPath,
+      stateDir,
+    };
+  }
+
+  return {
+    unitPath: path.join(homeDir, '.config', 'systemd', 'user', LINUX_SERVICE_UNIT),
+    logPath,
+    errLogPath,
+    stateDir,
+  };
+}
+
+/**
+ * Renders a macOS `launchd` property list (`.plist`) running `bureauhaus serve`.
+ */
+export function renderLaunchdPlist(options: RenderLaunchdPlistOptions): string {
+  const programArguments = buildServeArguments({
+    nodeExecPath: options.nodeExecPath,
+    cliEntryPath: options.cliEntryPath,
+    port: options.port,
+    host: options.host,
+    dbPath: options.dbPath,
+    artifactsDir: options.artifactsDir,
+    staticDir: options.staticDir,
+  });
+  const workingDir = options.workingDirectory ?? path.dirname(options.dbPath);
+  const pathEnv = options.pathEnv ?? process.env.PATH ?? DEFAULT_PATH_ENV;
+
+  const argLines = programArguments
+    .map((arg) => `    <string>${escapeXml(arg)}</string>`)
+    .join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    `  <string>${escapeXml(MACOS_SERVICE_LABEL)}</string>`,
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    argLines,
+    '  </array>',
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
+    '  <key>KeepAlive</key>',
+    '  <true/>',
+    '  <key>WorkingDirectory</key>',
+    `  <string>${escapeXml(workingDir)}</string>`,
+    '  <key>StandardOutPath</key>',
+    `  <string>${escapeXml(options.logPath)}</string>`,
+    '  <key>StandardErrorPath</key>',
+    `  <string>${escapeXml(options.errLogPath)}</string>`,
+    '  <key>EnvironmentVariables</key>',
+    '  <dict>',
+    '    <key>PATH</key>',
+    `    <string>${escapeXml(pathEnv)}</string>`,
+    '  </dict>',
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Renders a Linux `systemd --user` service unit running `bureauhaus serve`.
+ */
+export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
+  const programArguments = buildServeArguments({
+    nodeExecPath: options.nodeExecPath,
+    cliEntryPath: options.cliEntryPath,
+    port: options.port,
+    host: options.host,
+    dbPath: options.dbPath,
+    artifactsDir: options.artifactsDir,
+    staticDir: options.staticDir,
+  });
+  const workingDir = assertSingleLine(
+    options.workingDirectory ?? path.dirname(options.dbPath),
+    'WorkingDirectory',
+  );
+  const logPath = assertSingleLine(options.logPath, 'logPath');
+  const pathEnv = assertSingleLine(
+    options.pathEnv ?? process.env.PATH ?? DEFAULT_PATH_ENV,
+    'PATH',
+  );
+
+  const execStart = programArguments.map(quoteSystemdArg).join(' ');
+
+  return [
+    '[Unit]',
+    'Description=Bureauhaus Local Control Plane Server',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `WorkingDirectory=${escapeSystemdSpecifiers(workingDir)}`,
+    `ExecStart=${execStart}`,
+    'Restart=always',
+    'RestartSec=2',
+    `StandardOutput=append:${escapeSystemdSpecifiers(logPath)}`,
+    `StandardError=append:${escapeSystemdSpecifiers(logPath)}`,
+    `Environment=${quoteSystemdArg(`PATH=${pathEnv}`)}`,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n');
+}
+
+const defaultExecRunner: ServiceExecRunner = (command, args, options) => {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      {
+        cwd: options?.cwd,
+        env: options?.env,
+        encoding: 'utf8',
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ exitCode: 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+          return;
+        }
+        const errWithCode = error as NodeJS.ErrnoException & { code?: number | string };
+        if (typeof errWithCode.code === 'number') {
+          resolve({
+            exitCode: errWithCode.code,
+            stdout: stdout ?? '',
+            stderr: stderr ?? '',
+          });
+          return;
+        }
+        reject(error);
+      },
+    );
+  });
+};
+
+async function resolveDefaultCliEntryPath(): Promise<string> {
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const sameDirEntry = path.join(selfDir, 'index.js');
+  try {
+    await fs.stat(sameDirEntry);
+    return sameDirEntry;
+  } catch {
+    const distEntry = path.resolve(selfDir, '..', 'dist', 'index.js');
+    try {
+      await fs.stat(distEntry);
+      return distEntry;
+    } catch {
+      return sameDirEntry;
+    }
+  }
+}
+
+async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+  const dir = path.dirname(targetPath);
+  const base = path.basename(targetPath);
+  const tmpPath = path.join(dir, `.${base}.tmp-${String(process.pid)}-${crypto.randomUUID()}`);
+  await fs.writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
+  try {
+    await fs.rename(tmpPath, targetPath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function fileExists(targetPath: string): Promise<boolean> {
+  try {
+    await fs.stat(targetPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function resolveUserUid(explicitUid: number | undefined): number {
+  if (explicitUid !== undefined) {
+    if (!Number.isInteger(explicitUid) || explicitUid < 0) {
+      throw new Error(`Invalid uid "${String(explicitUid)}": must be a non-negative integer`);
+    }
+    return explicitUid;
+  }
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    throw new Error('Unable to determine numeric user ID (uid) for launchctl');
+  }
+  return uid;
+}
+
+function formatExecError(command: string, args: string[], result: ServiceExecResult): string {
+  const detail = result.stderr.trim() || result.stdout.trim() || 'no output';
+  return `${command} ${args.join(' ')} failed (exit ${String(result.exitCode)}): ${detail}`;
+}
+
+async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, HEALTH_PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetchFn(healthUrl, { signal: controller.signal });
+    if (!response.ok) {
+      return false;
+    }
+    try {
+      const payload = (await response.json()) as unknown;
+      if (payload !== null && typeof payload === 'object' && 'ok' in payload) {
+        return (payload as { ok: unknown }).ok === true;
+      }
+    } catch {
+      // Allow 200 OK responses without JSON body in tests
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runServiceInstall(
+  args: string[],
+  context: {
+    cwd: string;
+    platform: SupportedServicePlatform;
+    paths: ServicePaths;
+    uid?: number | undefined;
+    cliEntryPath: string;
+    nodeExecPath: string;
+    pathEnv: string;
+    execRunner: ServiceExecRunner;
+    stdout: (line: string) => void;
+  },
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
+      host: { type: 'string', default: DEFAULT_SERVER_HOST },
+      db: { type: 'string' },
+      artifacts: { type: 'string' },
+      'static-dir': { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for service install: ${positionals.join(' ')}`,
+    );
+  }
+
+  const port = parseServicePort(values.port);
+  const host = values.host.trim();
+  if (host.length === 0) {
+    throw new Error('Invalid --host: value cannot be empty');
+  }
+
+  const dbPath = values.db
+    ? path.resolve(context.cwd, values.db)
+    : path.join(context.paths.stateDir, 'bureauhaus.db');
+  const artifactsDir = values.artifacts
+    ? path.resolve(context.cwd, values.artifacts)
+    : path.join(context.paths.stateDir, 'artifacts');
+  const staticDir = values['static-dir']
+    ? path.resolve(context.cwd, values['static-dir'])
+    : undefined;
+
+  const rendered =
+    context.platform === 'darwin'
+      ? renderLaunchdPlist({
+          cliEntryPath: context.cliEntryPath,
+          nodeExecPath: context.nodeExecPath,
+          port,
+          host,
+          dbPath,
+          artifactsDir,
+          staticDir,
+          logPath: context.paths.logPath,
+          errLogPath: context.paths.errLogPath,
+          pathEnv: context.pathEnv,
+        })
+      : renderSystemdUnit({
+          cliEntryPath: context.cliEntryPath,
+          nodeExecPath: context.nodeExecPath,
+          port,
+          host,
+          dbPath,
+          artifactsDir,
+          staticDir,
+          logPath: context.paths.logPath,
+          pathEnv: context.pathEnv,
+        });
+
+  if (values['dry-run']) {
+    context.stdout(`Dry run: would write ${context.paths.unitPath}`);
+    context.stdout('---');
+    context.stdout(rendered.trimEnd());
+    return 0;
+  }
+
+  await fs.mkdir(path.dirname(context.paths.unitPath), { recursive: true });
+  await fs.mkdir(context.paths.stateDir, { recursive: true });
+  await fs.mkdir(path.dirname(context.paths.logPath), { recursive: true });
+  await fs.mkdir(path.dirname(context.paths.errLogPath), { recursive: true });
+  await fs.mkdir(path.dirname(dbPath), { recursive: true });
+  await fs.mkdir(artifactsDir, { recursive: true });
+
+  await writeFileAtomic(context.paths.unitPath, rendered);
+
+  if (context.platform === 'darwin') {
+    const uid = resolveUserUid(context.uid);
+    const domain = `gui/${String(uid)}`;
+    const serviceTarget = `${domain}/${MACOS_SERVICE_LABEL}`;
+    // Ignore non-zero when no prior service instance is loaded.
+    await context.execRunner('launchctl', ['bootout', serviceTarget], { cwd: context.cwd });
+    const bootstrapArgs = ['bootstrap', domain, context.paths.unitPath];
+    const bootstrapResult = await context.execRunner('launchctl', bootstrapArgs, {
+      cwd: context.cwd,
+    });
+    if (bootstrapResult.exitCode !== 0) {
+      throw new Error(formatExecError('launchctl', bootstrapArgs, bootstrapResult));
+    }
+  } else {
+    const reloadArgs = ['--user', 'daemon-reload'];
+    const reloadResult = await context.execRunner('systemctl', reloadArgs, {
+      cwd: context.cwd,
+    });
+    if (reloadResult.exitCode !== 0) {
+      throw new Error(formatExecError('systemctl', reloadArgs, reloadResult));
+    }
+
+    const enableArgs = ['--user', 'enable', '--now', LINUX_SERVICE_UNIT];
+    const enableResult = await context.execRunner('systemctl', enableArgs, {
+      cwd: context.cwd,
+    });
+    if (enableResult.exitCode !== 0) {
+      throw new Error(formatExecError('systemctl', enableArgs, enableResult));
+    }
+  }
+
+  const serviceUrl = `http://${host}:${String(port)}`;
+  context.stdout(`Installed Bureauhaus service (${context.platform})`);
+  context.stdout(`  url: ${serviceUrl}`);
+  context.stdout(`  unit: ${context.paths.unitPath}`);
+  context.stdout(`  log: ${context.paths.logPath}`);
+  return 0;
+}
+
+async function runServiceUninstall(
+  args: string[],
+  context: {
+    cwd: string;
+    platform: SupportedServicePlatform;
+    paths: ServicePaths;
+    uid?: number | undefined;
+    execRunner: ServiceExecRunner;
+    stdout: (line: string) => void;
+  },
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      'dry-run': { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for service uninstall: ${positionals.join(' ')}`,
+    );
+  }
+
+  if (values['dry-run']) {
+    context.stdout(
+      `Dry run: would unload Bureauhaus service (${context.platform}) and remove ${context.paths.unitPath}`,
+    );
+    return 0;
+  }
+
+  if (context.platform === 'darwin') {
+    const uid = resolveUserUid(context.uid);
+    const serviceTarget = `gui/${String(uid)}/${MACOS_SERVICE_LABEL}`;
+    await context.execRunner('launchctl', ['bootout', serviceTarget], { cwd: context.cwd });
+  } else {
+    await context.execRunner(
+      'systemctl',
+      ['--user', 'disable', '--now', LINUX_SERVICE_UNIT],
+      { cwd: context.cwd },
+    );
+  }
+
+  const existed = await fileExists(context.paths.unitPath);
+  if (existed) {
+    await fs.rm(context.paths.unitPath, { force: true });
+  }
+
+  context.stdout(
+    existed
+      ? `Uninstalled Bureauhaus service (${context.platform}) and removed ${context.paths.unitPath}`
+      : `Bureauhaus service (${context.platform}) unloaded (unit file not present: ${context.paths.unitPath})`,
+  );
+  return 0;
+}
+
+async function runServiceStatus(
+  args: string[],
+  context: {
+    cwd: string;
+    platform: SupportedServicePlatform;
+    paths: ServicePaths;
+    uid?: number | undefined;
+    execRunner: ServiceExecRunner;
+    fetchFn: typeof fetch;
+    stdout: (line: string) => void;
+  },
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      json: { type: 'boolean', default: false },
+      port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for service status: ${positionals.join(' ')}`,
+    );
+  }
+
+  const port = parseServicePort(values.port);
+  const healthUrl = `http://${DEFAULT_SERVER_HOST}:${String(port)}/api/health`;
+
+  const [installed, loaded, healthy] = await Promise.all([
+    fileExists(context.paths.unitPath),
+    (async () => {
+      if (context.platform === 'darwin') {
+        const uid = resolveUserUid(context.uid);
+        const res = await context.execRunner(
+          'launchctl',
+          ['print', `gui/${String(uid)}/${MACOS_SERVICE_LABEL}`],
+          { cwd: context.cwd },
+        );
+        return res.exitCode === 0;
+      }
+      const res = await context.execRunner(
+        'systemctl',
+        ['--user', 'is-active', LINUX_SERVICE_UNIT],
+        { cwd: context.cwd },
+      );
+      const state = res.stdout.trim();
+      return res.exitCode === 0 && state !== 'inactive' && state !== 'failed';
+    })(),
+    probeHealth(healthUrl, context.fetchFn),
+  ]);
+
+  const report: ServiceStatusReport = {
+    platform: context.platform,
+    unitPath: context.paths.unitPath,
+    installed,
+    loaded,
+    healthy,
+    healthUrl,
+    logPath: context.paths.logPath,
+  };
+
+  if (values.json) {
+    context.stdout(JSON.stringify(report, null, 2));
+    return 0;
+  }
+
+  context.stdout(`Bureauhaus service (${report.platform})`);
+  context.stdout(`  installed: ${report.installed ? 'yes' : 'no'} (${report.unitPath})`);
+  context.stdout(`  loaded: ${report.loaded ? 'yes' : 'no'}`);
+  context.stdout(`  healthy: ${report.healthy ? 'yes' : 'no'} (${report.healthUrl})`);
+  context.stdout(`  log: ${report.logPath}`);
+  return 0;
+}
+
+/**
+ * Handles `bureauhaus service <install|uninstall|status>`.
+ */
+export async function runServiceCommand(
+  args: string[],
+  options: ServiceCliOptions = {},
+): Promise<number> {
+  const stdout = options.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const [subcommand, ...rest] = args;
+
+  if (subcommand === '--help' || subcommand === '-h') {
+    stdout(SERVICE_HELP);
+    return 0;
+  }
+
+  if (subcommand !== 'install' && subcommand !== 'uninstall' && subcommand !== 'status') {
+    throw new Error(
+      subcommand
+        ? `Unsupported service subcommand "${subcommand}". Usage: bureauhaus service <install|uninstall|status> [options]`
+        : 'Usage: bureauhaus service <install|uninstall|status> [options]',
+    );
+  }
+
+  const platform = assertSupportedPlatform(options.platform ?? process.platform);
+  const paths = resolveServicePaths({
+    platform,
+    homeDir: options.homeDir,
+  });
+  const cwd = options.cwd ?? process.cwd();
+  const execRunner = options.execRunner ?? defaultExecRunner;
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const pathEnv = options.pathEnv ?? process.env.PATH ?? DEFAULT_PATH_ENV;
+
+  switch (subcommand) {
+    case 'install': {
+      const cliEntryPath = options.cliEntryPath ?? (await resolveDefaultCliEntryPath());
+      const nodeExecPath = options.nodeExecPath ?? process.execPath;
+      return runServiceInstall(rest, {
+        cwd,
+        platform,
+        paths,
+        uid: options.uid,
+        cliEntryPath,
+        nodeExecPath,
+        pathEnv,
+        execRunner,
+        stdout,
+      });
+    }
+    case 'uninstall':
+      return runServiceUninstall(rest, {
+        cwd,
+        platform,
+        paths,
+        uid: options.uid,
+        execRunner,
+        stdout,
+      });
+    case 'status':
+      return runServiceStatus(rest, {
+        cwd,
+        platform,
+        paths,
+        uid: options.uid,
+        execRunner,
+        fetchFn,
+        stdout,
+      });
+  }
+}
