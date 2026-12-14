@@ -25,6 +25,30 @@ Local-first, passive, pull-based control plane for multi-vendor coding agents (C
 | `@bureauhaus/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, 2:1 Isometric Cutaway Pixel Studio |
 | `@bureauhaus/cli` | `bureauhaus` CLI (`init`, `serve`, `mcp`, `export`, `import`, `policy`, `status`, `config`) |
 
+## Zero-Touch Setup (60 Seconds)
+
+Run three commands once per machine—agent harnesses spawn `stdio` MCP on demand and auto-start the local Ops Board at `http://127.0.0.1:8767/`:
+
+```bash
+# 1. Initialize .bureauhaus/bureauhaus.db in your repository
+bureauhaus init
+
+# 2. Merge Bureauhaus MCP into your agent harness (antigravity | claude | codex | gemini)
+bureauhaus config antigravity --write
+
+# 3. Optional: keep the Ops Board service running across OS reboots
+bureauhaus service install
+```
+
+Add more repositories or upgrade later with:
+
+```bash
+bureauhaus projects add /path/to/repo --use
+bureauhaus update
+```
+
+See [docs/06-zero-touch-setup.md](docs/06-zero-touch-setup.md) for the full guide covering harness-managed MCP, `launchd`/`systemd --user` services, multi-project switching, the two-way Markdown feedback loop, and Release Train shipping.
+
 ## Quickstart
 
 Requires Node `>=24.0.0` (Node 26 `node:sqlite`).
@@ -64,6 +88,7 @@ npx bureauhaus config gemini
 - [03-architecture.md](docs/03-architecture.md)
 - [04-implementation-plan.md](docs/04-implementation-plan.md)
 - [05-dogfood-cutover.md](docs/05-dogfood-cutover.md)
+- [06-zero-touch-setup.md](docs/06-zero-touch-setup.md)
 
 ## License
 
