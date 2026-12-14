@@ -471,7 +471,7 @@ export function PixelStudio({
     drawFrame();
   }, [drawFrame, renderVersion]);
 
-  // Continuous simulation loop (20 ticks/sec) when not paused
+  // Continuous simulation loop (25 ticks/sec) when not paused
   useEffect(() => {
     if (isPaused) {
       return;
@@ -479,7 +479,7 @@ export function PixelStudio({
     let rafId = 0;
     let lastTime = 0;
     let accumulatorMs = 0;
-    const TICK_MS = 50;
+    const TICK_MS = 40;
 
     const frame = (now: number) => {
       if (lastTime === 0) {

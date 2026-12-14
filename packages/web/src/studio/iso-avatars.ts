@@ -261,9 +261,9 @@ export function renderIsoAvatarFrame(
   const strideAxisX = facingSign;
   const strideAxisY = isFront ? 1 : -1;
 
-  const walkStep = Math.floor(tick / 4) % 4;
-  const celebrateStep = Math.floor(tick / 4) % 4;
-  const idleBreath = Math.floor(tick / 16) % 2;
+  const walkStep = Math.floor(tick / 6) % 4;
+  const celebrateStep = Math.floor(tick / 6) % 4;
+  const idleBreath = Math.floor(tick / 30) % 2;
 
   const isSeated = options.seated === true && state !== 'walk' && state !== 'celebrate';
   const usesSeatedPose = isSeated || state === 'type';
@@ -383,7 +383,7 @@ export function renderIsoAvatarFrame(
     if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
       const tap =
         state === 'type'
-          ? tick % 8 < 4
+          ? tick % 12 < 6
             ? 0
             : 1
           : state === 'idle' && idleBreath === 1
@@ -504,7 +504,7 @@ export function renderIsoAvatarFrame(
     if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
       const tap =
         state === 'type'
-          ? tick % 8 < 4
+          ? tick % 12 < 6
             ? 1
             : 0
           : state === 'idle' && idleBreath === 1
@@ -514,7 +514,7 @@ export function renderIsoAvatarFrame(
         isSeated &&
         config.accessory === 'coffee_mug' &&
         (state === 'idle' || state === 'read') &&
-        tick % 40 >= 28
+        tick % 96 >= 72
           ? -2
           : 0;
       const shoulderX = facingSign > 0 ? 4 + leanX : -6 + leanX;
@@ -541,7 +541,7 @@ export function renderIsoAvatarFrame(
     const sipLift =
       config.accessory === 'coffee_mug' &&
       (state === 'idle' || state === 'read') &&
-      tick % 40 >= 28
+      tick % 96 >= 72
         ? -2
         : 0;
     const swingOffset = walkSwing * strideAxisX;
@@ -557,7 +557,7 @@ export function renderIsoAvatarFrame(
       px(mugX, ay + 3, 2, 2, STUDIO_PALETTE.cream.bright);
       px(mugX + (facingSign < 0 ? 2 : -1), ay + 3, 1, 1, STUDIO_PALETTE.cream.mid);
       px(mugX, ay + 3, 1, 1, STUDIO_PALETTE.coffee.roast);
-      if (Math.floor(tick / 6) % 2 === 0) {
+      if (Math.floor(tick / 10) % 2 === 0) {
         px(mugX, ay + 1, 1, 1, hexWithAlpha('#fff8eb', 0.65));
       }
     }
@@ -577,7 +577,7 @@ export function renderIsoAvatarFrame(
   px(hx + 4, headY, 4, 7, skin.shadow);
   px(hx, headY + 6, 8, 1, skin.shadow);
 
-  const isBlinking = tick % 96 >= 93;
+  const isBlinking = tick % 130 >= 126;
   const readGlance =
     state === 'read' ? ([-1, 0, 1][Math.floor(tick / 14) % 3] ?? 0) : 0;
 
@@ -612,7 +612,7 @@ export function renderIsoAvatarFrame(
   // Subtle cyan/amber monitor face-light when typing or reading at a workstation
   if (state === 'type' || (isSeated && state === 'read')) {
     const glowColor = options.monitorGlowColor ?? STUDIO_PALETTE.screen.cyan;
-    const flicker = tick % 10 < 5 ? 0.3 : 0.16;
+    const flicker = tick % 18 < 9 ? 0.28 : 0.18;
     const glowX = isFront ? hx + 1 : facingSign > 0 ? hx + 6 : hx;
     const glowW = isFront ? 6 : 2;
     px(glowX, headY + 2, glowW, 4, hexWithAlpha(glowColor, flicker));
@@ -743,10 +743,10 @@ export function renderIsoAvatarFrame(
 
   // 7. Blocked Animated Isometric Speech Bubble (? / !)
   if (state === 'blocked') {
-    const bob = Math.floor(tick / 10) % 2;
+    const bob = Math.floor(tick / 18) % 2;
     const bx = 2;
     const by = headY - 8 + bob;
-    const isAlt = Math.floor(tick / 16) % 2 === 1;
+    const isAlt = Math.floor(tick / 28) % 2 === 1;
     const glyphColor = isAlt ? '#e07a63' : '#e0a63e';
 
     px(bx, by, 9, 8, outline);
@@ -767,7 +767,7 @@ export function renderIsoAvatarFrame(
 
   // 8. Celebrate Department-Colored Sparkles
   if (state === 'celebrate') {
-    const phase = Math.floor(tick / 3) % 4;
+    const phase = Math.floor(tick / 5) % 4;
     const sparkles: readonly [number, number, string][] = [
       [-9, headY - 2 - phase, deptRamp.base],
       [8, headY - 1 - phase, deptRamp.highlight],
