@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
   compilePolicyFiles,
+  syncHarnessInstructionFiles,
 } from '@bureauhaus/policy';
 import {
   ReleaseExecutionActionsSchema,
@@ -1329,7 +1330,28 @@ export function createBureauhausServer(
               actor,
             );
       ctx.sseHub.broadcast(result.event);
-      sendJson(res, 200, result);
+      let syncedInstructionFiles: string[] | undefined;
+      if (ctx.repoPath.length > 0) {
+        try {
+          const repoStat = await fs.stat(ctx.repoPath);
+          if (repoStat.isDirectory()) {
+            const activeDecisions = await ctx.store.listDecisions({ status: 'active' });
+            const syncResult = syncHarnessInstructionFiles(
+              ctx.repoPath,
+              activeDecisions,
+            );
+            syncedInstructionFiles = syncResult.updatedFiles;
+          }
+        } catch {
+          // Best-effort instruction sync must not fail decision approval/retirement
+        }
+      }
+      sendJson(res, 200, {
+        ...result,
+        ...(syncedInstructionFiles
+          ? { synced_instruction_files: syncedInstructionFiles }
+          : {}),
+      });
       return;
     }
 

@@ -406,6 +406,14 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(appMarkup).toContain('Decisions');
     expect(appMarkup).toContain('Releases');
     expect(appMarkup).toContain('Setup');
+    expect(appMarkup).toContain('Projects');
+    expect(appMarkup).not.toContain('+ Project');
+    expect(appMarkup).toContain('RGB Fringe');
+    expect(appMarkup).toContain('aria-pressed="true"');
+    expect(appMarkup).toContain('data-dither-fringe="on"');
+    expect(appMarkup).toContain(
+      'Toggle CRT RGB chromatic aberration fringe on Bayer dither celebration waves (Card Done, Decision Approved, Release Shipped)',
+    );
     expect(appMarkup).not.toContain('Pixel Studio · Coming Soon');
 
     const demo = createDemoBoardData(1_700_000_000_000);
@@ -749,6 +757,7 @@ describe('Ops Board pure state & projection helpers', () => {
       before_json: null,
       after_json: JSON.stringify({
         id: 'dec_100',
+        version: 1,
         title: 'Enforce strict token permissions',
         scope: 'global',
         scope_target: null,
@@ -763,6 +772,7 @@ describe('Ops Board pure state & projection helpers', () => {
     const afterProposed = applySseEventPreservingGovernance(base, proposedEvent);
     expect(afterProposed.snapshot.pending_decisions).toHaveLength(1);
     expect(afterProposed.snapshot.pending_decisions?.[0]?.id).toBe('dec_100');
+    expect(afterProposed.snapshot.pending_decisions?.[0]?.version).toBe(1);
     expect(extractDecisionTitleFromEvent(proposedEvent)).toBe(
       'Enforce strict token permissions',
     );

@@ -770,7 +770,14 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
         bytes_by_file: Record<string, number>;
       };
       expect(syncBody.project_id).toBe('repo-main');
-      expect(syncBody.updated_files).toEqual(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
+      expect(syncBody.updated_files).toEqual([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GEMINI.md',
+        'CODEX.md',
+        '.claude/CLAUDE.md',
+        '.agents/AGENTS.md',
+      ]);
       expect(syncBody.bytes_by_file['AGENTS.md']).toBeGreaterThan(0);
 
       const agentsMd = await fs.readFile(path.join(repoA, 'AGENTS.md'), 'utf8');
@@ -786,7 +793,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(secondSync.status).toBe(200);
       expect((secondSync.json as { updated_files: string[] }).updated_files).toEqual([]);
 
-      // Details now reports newly generated AGENTS.md, CLAUDE.md, GEMINI.md alongside CODEX.md
+      // Details now reports newly generated root + dot-folder instruction files
       const afterSyncDetails = await dispatchInProcessHttp(
         srv.server,
         'GET',
@@ -795,7 +802,14 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(afterSyncDetails.status).toBe(200);
       expect(
         (afterSyncDetails.json as { detected_agent_files: string[] }).detected_agent_files,
-      ).toEqual(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'CODEX.md']);
+      ).toEqual([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GEMINI.md',
+        'CODEX.md',
+        '.claude/CLAUDE.md',
+        '.agents/AGENTS.md',
+      ]);
 
       // 6. getProjectDetails is non-destructive when a registered project's DB file does not exist
       const uninitRepo = path.join(dir, 'uninit-repo');
@@ -824,6 +838,168 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     } finally {
       await srv.stop();
       await storeA.close();
+    }
+  });
+
+  it('auto-syncs detected dot-folders on addProject and syncs repo instruction files on POST /api/decisions/:id/(approve|retire)', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-autosync-');
+    const registryPath = path.join(dir, 'projects.json');
+    const repoMain = path.join(dir, 'repo-main');
+    const repoWithClaude = path.join(dir, 'repo-with-claude');
+    const repoClean = path.join(dir, 'repo-clean');
+
+    await fs.mkdir(path.join(repoMain, '.claude'), { recursive: true });
+    await fs.mkdir(path.join(repoWithClaude, '.claude'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoWithClaude, '.claude', 'CLAUDE.md'),
+      '# Local Claude Notes\nKeep existing section.\n',
+      'utf8',
+    );
+    await fs.mkdir(repoClean, { recursive: true });
+
+    const dbMain = path.join(repoMain, '.bureauhaus', 'bureauhaus.db');
+    const storeMain = new SqliteStore(dbMain, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const actor = { actor_type: 'user', actor_id: 'operator' } as const;
+    await storeMain.upsertBoardMeta({ id: 'default', name: 'Main' }, actor);
+
+    const proposed = await storeMain.proposeDecision(
+      {
+        id: 'dec_autosync_1',
+        title: 'Enforce strict typecheck before merge',
+        rationale: 'Keep all workspace packages green.',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'strict-typecheck',
+        rule_value: 'true',
+      },
+      actor,
+    );
+
+    const token = 'autosync-token';
+    const srv = createBureauhausServer({
+      store: storeMain,
+      artifactsDir: path.join(repoMain, '.bureauhaus', 'artifacts'),
+      bearerToken: token,
+      enableProjectRegistry: true,
+      projectsRegistryPath: registryPath,
+      defaultProjectId: 'repo-main',
+      defaultProjectName: 'Main',
+      defaultRepoPath: repoMain,
+      defaultDbPath: dbMain,
+    });
+
+    try {
+      // 1. Registering a repo with .claude/ auto-syncs instruction files best-effort
+      const addClaudeRes = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        '/api/projects',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { repo_path: repoWithClaude, activate: false },
+      );
+      expect(addClaudeRes.status).toBe(201);
+      const addClaudeBody = addClaudeRes.json as {
+        project: { id: string };
+        synced_instruction_files?: string[];
+      };
+      expect(addClaudeBody.synced_instruction_files).toEqual([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GEMINI.md',
+        '.claude/CLAUDE.md',
+      ]);
+      const claudeShim = await fs.readFile(
+        path.join(repoWithClaude, '.claude', 'CLAUDE.md'),
+        'utf8',
+      );
+      expect(claudeShim).toContain('Keep existing section.');
+      expect(claudeShim).toContain('<!-- bureauhaus:begin -->');
+
+      // 2. Registering a repo with no dot-folders or root instruction files skips auto-sync
+      const addCleanRes = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        '/api/projects',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { repo_path: repoClean, activate: false },
+      );
+      expect(addCleanRes.status).toBe(201);
+      expect(
+        (addCleanRes.json as { synced_instruction_files?: string[] })
+          .synced_instruction_files,
+      ).toBeUndefined();
+
+      // 3. Approving a decision syncs ctx.repoPath instruction files and returns synced_instruction_files
+      const approveRes = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        `/api/decisions/${encodeURIComponent(proposed.decision.id)}/approve`,
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { expected_version: proposed.decision.version },
+      );
+      expect(approveRes.status).toBe(200);
+      const approveBody = approveRes.json as {
+        decision: { status: string; version: number };
+        synced_instruction_files?: string[];
+      };
+      expect(approveBody.decision.status).toBe('active');
+      expect(approveBody.synced_instruction_files).toEqual([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GEMINI.md',
+        '.claude/CLAUDE.md',
+      ]);
+      const mainAgents = await fs.readFile(path.join(repoMain, 'AGENTS.md'), 'utf8');
+      expect(mainAgents).toContain('Enforce strict typecheck before merge');
+      const mainClaude = await fs.readFile(
+        path.join(repoMain, '.claude', 'CLAUDE.md'),
+        'utf8',
+      );
+      expect(mainClaude).toContain('Enforce strict typecheck before merge');
+
+      // 4. Retiring the decision re-syncs instruction files to remove the retired rule
+      const retireRes = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        `/api/decisions/${encodeURIComponent(proposed.decision.id)}/retire`,
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { expected_version: approveBody.decision.version },
+      );
+      expect(retireRes.status).toBe(200);
+      const retireBody = retireRes.json as {
+        decision: { status: string };
+        synced_instruction_files?: string[];
+      };
+      expect(retireBody.decision.status).toBe('retired');
+      expect(retireBody.synced_instruction_files).toEqual([
+        'AGENTS.md',
+        'CLAUDE.md',
+        'GEMINI.md',
+        '.claude/CLAUDE.md',
+      ]);
+      const retiredMainAgents = await fs.readFile(
+        path.join(repoMain, 'AGENTS.md'),
+        'utf8',
+      );
+      expect(retiredMainAgents).not.toContain('Enforce strict typecheck before merge');
+    } finally {
+      await srv.stop();
+      await storeMain.close();
     }
   });
 });

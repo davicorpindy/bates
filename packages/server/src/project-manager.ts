@@ -22,6 +22,8 @@ import {
 import {
   DefaultPolicyEvaluator,
   DecisionLifecycleService,
+  detectAgentInstructionTargets,
+  resolveProjectRootFromInput,
   syncHarnessInstructionFiles,
 } from '@bureauhaus/policy';
 import { ArtifactStorage } from './artifacts.js';
@@ -75,6 +77,7 @@ export interface AddProjectInput {
 export interface AddProjectResult {
   project: ProjectEntry;
   registry: ProjectsRegistry;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface SwitchProjectResult {
@@ -108,40 +111,6 @@ export interface SyncProjectInstructionsResult {
   bytes_by_file: Record<string, number>;
 }
 
-const REPO_ROOT_MARKERS = ['.git', '.bureauhaus', 'package.json'] as const;
-const MAX_REPO_ROOT_SEARCH_LEVELS = 8;
-const DETECTED_DOT_FOLDERS = [
-  '.claude',
-  '.gemini',
-  '.codex',
-  '.cursor',
-  '.agents',
-] as const;
-const DETECTED_AGENT_FILES = [
-  'AGENTS.md',
-  'CLAUDE.md',
-  'GEMINI.md',
-  'CODEX.md',
-] as const;
-
-function resolveRepoRootFromFile(filePath: string): string {
-  const startDir = path.dirname(filePath);
-  let currentDir = startDir;
-  for (let depth = 0; depth < MAX_REPO_ROOT_SEARCH_LEVELS; depth += 1) {
-    for (const marker of REPO_ROOT_MARKERS) {
-      if (fsSync.existsSync(path.join(currentDir, marker))) {
-        return currentDir;
-      }
-    }
-    const parent = path.dirname(currentDir);
-    if (parent === currentDir) {
-      break;
-    }
-    currentDir = parent;
-  }
-  return startDir;
-}
-
 async function isDirectorySafe(targetPath: string): Promise<boolean> {
   if (targetPath.length === 0) {
     return false;
@@ -152,41 +121,6 @@ async function isDirectorySafe(targetPath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-async function detectRepoAgentPresence(repoPath: string): Promise<{
-  detected_dot_folders: string[];
-  detected_agent_files: string[];
-}> {
-  const detectedDotFolders: string[] = [];
-  const detectedAgentFiles: string[] = [];
-
-  for (const folder of DETECTED_DOT_FOLDERS) {
-    try {
-      const stat = await fs.stat(path.join(repoPath, folder));
-      if (stat.isDirectory()) {
-        detectedDotFolders.push(folder);
-      }
-    } catch {
-      // Ignore missing or inaccessible dot-folders
-    }
-  }
-
-  for (const fileName of DETECTED_AGENT_FILES) {
-    try {
-      const stat = await fs.stat(path.join(repoPath, fileName));
-      if (stat.isFile()) {
-        detectedAgentFiles.push(fileName);
-      }
-    } catch {
-      // Ignore missing or inaccessible instruction files
-    }
-  }
-
-  return {
-    detected_dot_folders: detectedDotFolders,
-    detected_agent_files: detectedAgentFiles,
-  };
 }
 
 export interface ProjectStoreManagerOptions {
@@ -783,6 +717,26 @@ export class ProjectStoreManager {
     };
   }
 
+  private async bestEffortSyncDetectedInstructions(
+    repoPath: string,
+    store: Store,
+  ): Promise<string[] | undefined> {
+    try {
+      const detected = detectAgentInstructionTargets(repoPath);
+      if (
+        detected.detectedDotFolders.length === 0 &&
+        detected.existingFiles.length === 0
+      ) {
+        return undefined;
+      }
+      const activeDecisions = await store.listDecisions({ status: 'active' });
+      const syncResult = syncHarnessInstructionFiles(repoPath, activeDecisions);
+      return syncResult.updatedFiles;
+    } catch {
+      return undefined;
+    }
+  }
+
   async addProject(input: AddProjectInput): Promise<AddProjectResult> {
     if (!this.useRegistry) {
       throw errors.validation(
@@ -807,7 +761,7 @@ export class ProjectStoreManager {
     }
 
     if (repoStat.isFile()) {
-      resolvedRepoPath = resolveRepoRootFromFile(resolvedRepoPath);
+      resolvedRepoPath = resolveProjectRootFromInput(resolvedRepoPath).rootDir;
     } else if (!repoStat.isDirectory()) {
       throw errors.validation(
         `Repository path is not a directory: "${resolvedRepoPath}"`,
@@ -860,7 +814,15 @@ export class ProjectStoreManager {
         projects: registry.projects,
         source: 'api',
       });
-      return { project, registry };
+      const syncedFiles = await this.bestEffortSyncDetectedInstructions(
+        resolvedRepoPath,
+        this.defaultContext.store,
+      );
+      return {
+        project,
+        registry,
+        ...(syncedFiles ? { synced_instruction_files: syncedFiles } : {}),
+      };
     }
 
     await fs.mkdir(artifactsDir, { recursive: true });
@@ -915,7 +877,16 @@ export class ProjectStoreManager {
         source: 'api',
       });
 
-      return { project, registry };
+      const activeStore = this.openedContexts.get(project.id)?.store ?? store;
+      const syncedFiles = await this.bestEffortSyncDetectedInstructions(
+        resolvedRepoPath,
+        activeStore,
+      );
+      return {
+        project,
+        registry,
+        ...(syncedFiles ? { synced_instruction_files: syncedFiles } : {}),
+      };
     } catch (error) {
       await store.close().catch(() => undefined);
       throw error;
@@ -1097,9 +1068,20 @@ export class ProjectStoreManager {
       }
     }
 
-    const presence = repoExists
-      ? await detectRepoAgentPresence(entry.repo_path)
-      : { detected_dot_folders: [], detected_agent_files: [] };
+    const detected = repoExists
+      ? detectAgentInstructionTargets(entry.repo_path)
+      : null;
+    const detectedDotFolders = detected ? [...detected.detectedDotFolders] : [];
+    const detectedAgentFiles = detected
+      ? Array.from(
+          new Set<string>([
+            ...detected.existingFiles,
+            ...detected.targets
+              .filter((target) => target.exists)
+              .map((target) => target.relPath),
+          ]),
+        )
+      : [];
 
     return {
       project: entry,
@@ -1111,8 +1093,8 @@ export class ProjectStoreManager {
       card_counts: cardCounts,
       active_agent_count: activeAgentCount,
       pending_decision_count: pendingDecisionCount,
-      detected_dot_folders: presence.detected_dot_folders,
-      detected_agent_files: presence.detected_agent_files,
+      detected_dot_folders: detectedDotFolders,
+      detected_agent_files: detectedAgentFiles,
     };
   }
 

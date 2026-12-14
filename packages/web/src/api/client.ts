@@ -249,6 +249,7 @@ export interface RegisterProjectPayload {
 export interface RegisterProjectResponse {
   project: ProjectEntry;
   registry: ProjectsRegistry;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface SwitchProjectResponse {
@@ -289,6 +290,7 @@ export interface SyncProjectInstructionsResponse {
 export interface ApproveDecisionResponse {
   decision: Decision;
   event: EventRecord;
+  synced_instruction_files?: string[] | undefined;
 }
 
 export interface HealthStatusUpdate {

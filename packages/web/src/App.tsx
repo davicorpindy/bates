@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DecisionScope,
   DecisionStatus,
@@ -9,7 +9,7 @@ import type {
 import {
   BookOpen,
   FolderGit2,
-  FolderPlus,
+  FolderKanban,
   KeyRound,
   Layers,
   Moon,
@@ -33,6 +33,7 @@ import {
   type OpsBoardColumn,
   type OpsBoardState,
   applySseEventToSnapshot,
+  approveDecisionOnServer,
   buildOccMovePayload,
   createCardOnServer,
   createDemoBoardData,
@@ -47,7 +48,6 @@ import {
   getDepartmentHue,
   hasServerVersionMismatch,
   patchCardWithOcc,
-  registerProjectOnServer,
   subscribeToBoardEvents,
   switchProjectOnServer,
 } from './api/client.js';
@@ -55,6 +55,7 @@ import { ActivityLog } from './components/ActivityLog.js';
 import { AuthModal } from './components/AuthModal.js';
 import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
+import { DitherTransition } from './components/DitherTransition.js';
 import {
   GovernanceBanner,
   countPendingDecisions,
@@ -62,6 +63,7 @@ import {
 } from './components/GovernanceBanner.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
+import { ProjectManagerModal } from './components/ProjectManagerModal.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import { SetupGuideModal } from './components/SetupGuideModal.js';
 import {
@@ -154,8 +156,13 @@ function parsePendingDecisionSummary(
   if (title.length === 0 || scope === null || ruleKind.length === 0 || ruleKey.length === 0) {
     return null;
   }
+  const version =
+    typeof obj.version === 'number' && Number.isInteger(obj.version) && obj.version > 0
+      ? obj.version
+      : undefined;
   return {
     id: typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id : fallbackId,
+    ...(version !== undefined ? { version } : {}),
     title,
     scope,
     scope_target:
@@ -258,8 +265,9 @@ export function App() {
     readStorage(STORAGE_THEME, 'dark') === 'light' ? 'light' : 'dark',
   );
   const [rgbFringe, setRgbFringe] = useState<boolean>(
-    () => readStorage(STORAGE_RGB_FRINGE, 'false') === 'true',
+    () => readStorage(STORAGE_RGB_FRINGE, 'true') !== 'false',
   );
+  const [rgbPreviewPulseKey, setRgbPreviewPulseKey] = useState<number>(0);
   const [authToken, setAuthToken] = useState<string>(() => {
     const metaToken = extractMetaBearerToken();
     if (metaToken.length > 0) {
@@ -272,9 +280,8 @@ export function App() {
 
   const [loadedProjectKey, setLoadedProjectKey] = useState<string>('default');
   const [switchingProject, setSwitchingProject] = useState<boolean>(false);
-  const [showAddProjectModal, setShowAddProjectModal] = useState<boolean>(false);
-  const [addingProject, setAddingProject] = useState<boolean>(false);
-  const [addProjectError, setAddProjectError] = useState<string | null>(null);
+  const [showProjectManagerModal, setShowProjectManagerModal] = useState<boolean>(false);
+  const [approvingDecisionId, setApprovingDecisionId] = useState<string | null>(null);
 
   const [boardState, setBoardState] = useState<OpsBoardState>(() => createDemoBoardData());
   const [workMetricsByCardId, setWorkMetricsByCardId] = useState<
@@ -1060,48 +1067,62 @@ export function App() {
     ],
   );
 
-  const handleAddProject = useCallback(
-    async (payload: { repo_path: string; name?: string | undefined }) => {
-      setAddingProject(true);
-      setAddProjectError(null);
+  const handleProjectsChanged = useCallback(
+    async (preferredActiveId?: string | null) => {
+      setSelectedCardId(null);
+      const resolvedId = await refreshProjects(preferredActiveId);
+      await loadBoard(resolvedId, { resetEvents: true });
+    },
+    [loadBoard, refreshProjects],
+  );
+
+  const handleQuickApproveDecision = useCallback(
+    async (id: string, version: number) => {
+      if (connectionMode === 'preview' || approvingDecisionId !== null) {
+        return;
+      }
+      setApprovingDecisionId(id);
       try {
-        const added = await executeWithAuthRecovery(
+        const res = await executeWithAuthRecovery(
           (token) =>
-            registerProjectOnServer(apiBaseUrl, token, {
-              repo_path: payload.repo_path,
-              name: payload.name,
-              auto_init: true,
-              activate: true,
-            }),
+            approveDecisionOnServer(
+              apiBaseUrl,
+              id,
+              version,
+              token,
+              activeProjectId,
+            ),
           {
             authPromptNotice:
-              'Enter your Bureauhaus Bearer token to register a project.',
+              'Enter your Bureauhaus Bearer token to approve governance decisions.',
           },
         );
-        setShowAddProjectModal(false);
-        setSelectedCardId(null);
-        selectActiveProject(added.project.id, { reloadBoard: false });
-        await refreshProjects(added.project.id).catch(() => null);
-        await loadBoard(added.project.id, { resetEvents: true });
-        showToast('info', `Added & activated project ${added.project.name}`);
+        await loadBoard(activeProjectId, { silent: true });
+        setDecisionsRefreshSeq((seq) => seq + 1);
+        const syncedFiles = res.synced_instruction_files ?? [];
+        const syncedSuffix =
+          syncedFiles.length > 0
+            ? ` · Synced ${syncedFiles.join(', ')}`
+            : '';
+        showToast('info', `Approved decision ${id}${syncedSuffix}`);
       } catch (err) {
-        if (err instanceof ApiRequestError && err.statusCode === 401) {
-          setShowAddProjectModal(false);
-        } else {
-          setAddProjectError(
-            err instanceof Error ? err.message : 'Failed to register project',
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : `Failed to approve decision ${id}`,
           );
         }
       } finally {
-        setAddingProject(false);
+        setApprovingDecisionId(null);
       }
     },
     [
+      activeProjectId,
       apiBaseUrl,
+      approvingDecisionId,
+      connectionMode,
       executeWithAuthRecovery,
       loadBoard,
-      refreshProjects,
-      selectActiveProject,
       showToast,
     ],
   );
@@ -1349,16 +1370,14 @@ export function App() {
               </select>
               <button
                 type="button"
-                onClick={() => {
-                  setAddProjectError(null);
-                  setShowAddProjectModal(true);
-                }}
+                onClick={() => setShowProjectManagerModal(true)}
                 disabled={connectionMode === 'preview'}
-                title="Register another repository project"
+                title="Manage registered projects, rename, remove, and sync agent instruction files"
+                aria-label="Open Project Manager"
                 className="ml-1 inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
               >
-                <FolderPlus className="h-3 w-3" />
-                + Project
+                <FolderKanban className="h-3 w-3" />
+                Projects
               </button>
             </div>
 
@@ -1408,19 +1427,32 @@ export function App() {
               Setup
             </button>
 
-            <button
-              type="button"
-              onClick={() => setRgbFringe((v) => !v)}
-              aria-pressed={rgbFringe}
-              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors ${
-                rgbFringe
-                  ? 'border-[var(--bh-dept-art)] bg-[rgba(224,122,99,0.14)] text-[#e07a63]'
-                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-              }`}
+            <DitherTransition
+              trigger="card_done"
+              activeKey={rgbPreviewPulseKey}
+              fringe={rgbFringe}
+              department="art"
+              durationMs={900}
+              className="rounded"
             >
-              <Radio className="h-3.5 w-3.5" />
-              RGB Fringe
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRgbFringe((v) => !v);
+                  setRgbPreviewPulseKey((k) => k + 1);
+                }}
+                aria-pressed={rgbFringe}
+                title="Toggle CRT RGB chromatic aberration fringe on Bayer dither celebration waves (Card Done, Decision Approved, Release Shipped)"
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors ${
+                  rgbFringe
+                    ? 'border-[var(--bh-dept-art)] bg-[rgba(224,122,99,0.14)] text-[#e07a63]'
+                    : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                RGB Fringe
+              </button>
+            </DitherTransition>
 
             <button
               type="button"
@@ -1551,6 +1583,12 @@ export function App() {
         <GovernanceBanner
           decisions={pendingDecisions}
           onOpenDecisions={() => setActiveView('decisions')}
+          onQuickApprove={
+            connectionMode === 'preview'
+              ? undefined
+              : (id, version) => void handleQuickApproveDecision(id, version)
+          }
+          approvingId={approvingDecisionId}
         />
       )}
 
@@ -1688,12 +1726,17 @@ export function App() {
         />
       )}
 
-      {showAddProjectModal && (
-        <AddProjectModal
-          submitting={addingProject}
-          errorMessage={addProjectError}
-          onClose={() => setShowAddProjectModal(false)}
-          onSubmit={handleAddProject}
+      {showProjectManagerModal && (
+        <ProjectManagerModal
+          projects={projects}
+          activeProjectId={activeProjectId}
+          apiBaseUrl={apiBaseUrl}
+          authToken={authToken}
+          executeWithAuthRecovery={executeWithAuthRecovery}
+          onClose={() => setShowProjectManagerModal(false)}
+          onSwitchProject={(projectId) => handleSwitchProject(projectId)}
+          onProjectsChanged={handleProjectsChanged}
+          onToast={(kind, text) => showToast(kind, text)}
         />
       )}
 
@@ -1755,141 +1798,5 @@ function BureauhausLogo() {
       <rect x="5" y="13" width="6" height="6" fill="#e07a63" />
       <rect x="13" y="13" width="6" height="6" fill="#a394e8" />
     </svg>
-  );
-}
-
-function AddProjectModal({
-  submitting,
-  errorMessage,
-  onClose,
-  onSubmit,
-}: {
-  submitting: boolean;
-  errorMessage: string | null;
-  onClose: () => void;
-  onSubmit: (payload: { repo_path: string; name?: string | undefined }) => Promise<void>;
-}) {
-  const [repoPath, setRepoPath] = useState('');
-  const [name, setName] = useState('');
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const trimmedRepo = repoPath.trim();
-    if (trimmedRepo.length === 0) {
-      return;
-    }
-    const trimmedName = name.trim();
-    void onSubmit({
-      repo_path: trimmedRepo,
-      name: trimmedName.length > 0 ? trimmedName : undefined,
-    });
-  };
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Register Project"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <FolderPlus className="h-4 w-4 text-[var(--bh-dept-core)]" />
-            <h2
-              className="text-sm font-semibold text-[var(--bh-text-primary)]"
-              style={{ fontFamily: 'var(--bh-font-display)' }}
-            >
-              Add Project Workspace
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close add project modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 p-4 text-xs">
-          {errorMessage && (
-            <div
-              role="alert"
-              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            >
-              {errorMessage}
-            </div>
-          )}
-
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
-              Repository Path *
-            </span>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={repoPath}
-              onChange={(e) => setRepoPath(e.target.value)}
-              placeholder="/Users/you/Projects/my-repo"
-              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            />
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
-              Display Name (optional)
-            </span>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="My Project"
-              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
-            />
-          </label>
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={submitting || repoPath.trim().length === 0}
-            className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            {submitting ? 'Registering...' : 'Add & Switch'}
-          </button>
-        </div>
-      </form>
-    </div>
   );
 }
