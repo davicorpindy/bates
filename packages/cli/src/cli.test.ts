@@ -1,13 +1,24 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
 import { runCli } from './index.js';
 
 const tempDirs: string[] = [];
+const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
+
+beforeEach(async () => {
+  const regDir = await makeTempDir('bureauhaus-cli-reg-');
+  process.env.BUREAUHAUS_PROJECTS_FILE = path.join(regDir, 'projects.json');
+});
 
 afterEach(async () => {
+  if (originalProjectsFile === undefined) {
+    delete process.env.BUREAUHAUS_PROJECTS_FILE;
+  } else {
+    process.env.BUREAUHAUS_PROJECTS_FILE = originalProjectsFile;
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {

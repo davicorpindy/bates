@@ -7,4 +7,5 @@ export const BUREAUHAUS_SERVER_VERSION =
 export * from './security.js';
 export * from './artifacts.js';
 export * from './sse.js';
+export * from './project-manager.js';
 export * from './server.js';
