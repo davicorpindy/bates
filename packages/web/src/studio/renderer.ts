@@ -201,9 +201,9 @@ interface ScreenBox {
   readonly maxY: number;
 }
 
-const DEFAULT_WALK_TILES_PER_TICK = 0.25;
-const DEFAULT_LOUNGE_DWELL_TICKS = 48;
-const DEFAULT_CELEBRATE_TICKS = 60;
+const DEFAULT_WALK_TILES_PER_TICK = 0.08;
+const DEFAULT_LOUNGE_DWELL_TICKS = 140;
+const DEFAULT_CELEBRATE_TICKS = 75;
 
 const LOUNGE_TARGET_PRIORITY_TYPES = [
   'refrigerator',
@@ -734,6 +734,96 @@ function isPointInBox(x: number, y: number, box: ScreenBox): boolean {
 
 const PM_CROWN_BITMAP = ['G.G.G', 'GGGGG', 'BBBBB'] as const;
 const PM_CROWN_PALETTE = { G: '#ffd382', B: '#e0a63e' } as const;
+const MAX_NAMEPLATE_CHARS = 18;
+
+const ROLE_PERSONA_NAMEPLATES: Readonly<Record<string, string>> = {
+  'pm-overlord': 'PM',
+  'core-engineer': 'CORE',
+  'ui-engineer': 'UI',
+  'qa-verifier': 'QA',
+  'iso-artist': 'ART',
+  'avatar-artist': 'ART',
+  'server-engineer': 'SERVER',
+  'ops-engineer': 'OPS',
+  'release-engineer': 'REL',
+  'cli-engineer': 'CLI',
+};
+
+function normalizePersonaKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function matchKnownPersonaLabel(raw: string): string | null {
+  const key = normalizePersonaKey(raw);
+  if (!key) {
+    return null;
+  }
+  const direct = ROLE_PERSONA_NAMEPLATES[key];
+  if (direct) {
+    return direct;
+  }
+  const numberedMatch = /^(.+)-(\d+)$/.exec(key);
+  if (numberedMatch) {
+    const base = numberedMatch[1];
+    const suffix = numberedMatch[2];
+    const mapped = base ? ROLE_PERSONA_NAMEPLATES[base] : undefined;
+    if (mapped && suffix) {
+      return `${mapped} ${suffix}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats an agent display name or ID into a readable pixel nameplate label.
+ * Abbreviates known Bureauhaus role personas cleanly and preserves whole
+ * readable words for custom agent names instead of mid-word slicing.
+ */
+export function formatAgentNameplateLabel(displayName: string, agentId = ''): string {
+  const personaMatch =
+    matchKnownPersonaLabel(displayName) ?? matchKnownPersonaLabel(agentId);
+  if (personaMatch) {
+    return personaMatch;
+  }
+
+  const primarySegment = (displayName.split('·')[0] ?? '').trim();
+  const source = primarySegment || displayName.trim() || agentId.trim();
+  if (!source) {
+    return 'AGENT';
+  }
+
+  const words = source
+    .toUpperCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/[^A-Z0-9.+:/!?\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
+
+  if (words.length === 0) {
+    return 'AGENT';
+  }
+
+  const firstWord = words[0]!;
+  if (firstWord.length > MAX_NAMEPLATE_CHARS) {
+    return firstWord.slice(0, MAX_NAMEPLATE_CHARS);
+  }
+
+  let label = firstWord;
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${label} ${words[i]!}`;
+    if (candidate.length > MAX_NAMEPLATE_CHARS) {
+      break;
+    }
+    label = candidate;
+  }
+  return label;
+}
 
 function getPropDepthKey(prop: StudioPropPlacement): number {
   return getIsoPropDepthKeys(prop.propType, prop.tileX, prop.tileY).frontDepth;
@@ -1311,7 +1401,7 @@ export class StudioSimulation {
         loungeDwellTicksRemaining: 0,
         loungeCycleIndex: actorIndex,
         isDefaultCrew: params.isDefaultCrew,
-        workTick: actorIndex * 19,
+        workTick: actorIndex * 37,
       };
       created.depthKey = this.computeActorDepthKey(created);
       this.actors.set(params.agentId, created);
@@ -1588,7 +1678,7 @@ export class StudioSimulation {
         this.reconcileActorGoal(actor);
         return;
       }
-      actor.state = actor.workTick % 128 >= 96 ? 'read' : 'type';
+      actor.state = actor.workTick % 240 >= 180 ? 'read' : 'type';
       actor.depthKey = this.computeActorDepthKey(actor);
       return;
     }
@@ -1659,7 +1749,7 @@ export class StudioSimulation {
         originX,
         originY,
       );
-      const celebrateHop = actor.state === 'celebrate' && Math.floor(this.frameTick / 4) % 4 >= 1;
+      const celebrateHop = actor.state === 'celebrate' && Math.floor(this.frameTick / 6) % 4 >= 1;
       renderIsoAvatarShadow(isoCtx, floorShadowPt.sx, floorShadowPt.sy, scale, {
         bounds,
         airborne: celebrateHop,
@@ -1908,12 +1998,21 @@ export class StudioSimulation {
 
       const foot = getActorFootScreenPoint(actor, originX, originY, scale);
       const deptRamp = getDepartmentRamp(actor.departmentId);
-      const rawTag = actor.displayName.split(' ')[0] ?? actor.agentId;
-      const cleanTag = rawTag.slice(0, 8).toUpperCase();
-      const textW = measurePixelTextWidth(cleanTag);
+      const formattedTag = formatAgentNameplateLabel(actor.displayName, actor.agentId);
       const isPm = actor.role === 'pm';
+      const cleanTag = isPm
+        ? formattedTag
+            .split(' ')
+            .filter((word) => word !== 'PM')
+            .join(' ')
+        : formattedTag;
       const pmCrownW = isPm ? 6 : 0;
-      const pmTagW = isPm ? measurePixelTextWidth('PM ') + 1 : 0;
+      const pmTagW = isPm
+        ? cleanTag.length > 0
+          ? measurePixelTextWidth('PM ') + 1
+          : measurePixelTextWidth('PM')
+        : 0;
+      const textW = cleanTag.length > 0 ? measurePixelTextWidth(cleanTag) : 0;
       const pillW = (pmCrownW + pmTagW + textW + 4) * scale;
       const pillH = 7 * scale;
       const pillX = Math.max(
@@ -1963,15 +2062,17 @@ export class StudioSimulation {
           bounds,
         );
       }
-      renderPixelText(
-        isoCtx,
-        cleanTag,
-        pillX + (2 + pmCrownW + pmTagW) * scale,
-        pillY + scale,
-        scale,
-        isSelected ? deptRamp.highlight : STUDIO_PALETTE.cream.bright,
-        bounds,
-      );
+      if (cleanTag.length > 0) {
+        renderPixelText(
+          isoCtx,
+          cleanTag,
+          pillX + (2 + pmCrownW + pmTagW) * scale,
+          pillY + scale,
+          scale,
+          isSelected ? deptRamp.highlight : STUDIO_PALETTE.cream.bright,
+          bounds,
+        );
+      }
     }
   }
 

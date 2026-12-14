@@ -22,7 +22,7 @@ import {
   getIsoPropDepthKeys,
   getIsoSeatAnchor,
 } from './iso-props.js';
-import { STUDIO_PALETTE } from './palette.js';
+import { STUDIO_PALETTE, hexWithAlpha } from './palette.js';
 import { createDefaultIsoStudioLayout } from './iso-room.js';
 import {
   buildIsoWalkableGrid,
@@ -39,6 +39,7 @@ import { PROP_CATALOG } from './props-catalog.js';
 import {
   StudioSimulation,
   createDefaultIsoStudioSceneLayout,
+  formatAgentNameplateLabel,
 } from './renderer.js';
 import { createDefaultStudioLayout } from './room-art.js';
 
@@ -952,5 +953,166 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(backIdx).toBeGreaterThanOrEqual(0);
     expect(firstAvatarIdx).toBeGreaterThan(backIdx);
     expect(frontIdx).toBeGreaterThan(lastAvatarIdx);
+  });
+
+  it('uses calm default stroll speed and relaxed lounge dwell timing (#3)', () => {
+    const sim = new StudioSimulation();
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [
+          {
+            id: 'stroll-agent',
+            display_name: 'Stroll Tester',
+            department_id: 'core',
+            status: 'idle',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'antigravity',
+          },
+        ],
+      },
+    });
+
+    const initial = sim.getActor('stroll-agent')!;
+    expect(initial.state).toBe('walk');
+    expect(initial.path.length).toBeGreaterThan(4);
+    const startX = initial.tileX;
+    const startY = initial.tileY;
+
+    // 1 tick advances at calm stroll (< 0.12 tiles/tick, not 0.25)
+    sim.step(1);
+    const afterOneTick = sim.getActor('stroll-agent')!;
+    const movedDist = Math.hypot(afterOneTick.tileX - startX, afterOneTick.tileY - startY);
+    expect(movedDist).toBeGreaterThan(0.05);
+    expect(movedDist).toBeLessThanOrEqual(0.1);
+    expect(afterOneTick.state).toBe('walk');
+
+    // Step until arriving at cafe-fridge (~10-15 tiles at 0.08/tick = ~150-200 ticks)
+    let ticksToArrive = 0;
+    while (sim.getActor('stroll-agent')!.path.length > 0 && ticksToArrive < 400) {
+      sim.step(1);
+      ticksToArrive += 1;
+    }
+    const arrived = sim.getActor('stroll-agent')!;
+    expect(arrived.path).toHaveLength(0);
+    expect(arrived.targetPropId).toBe('cafe-fridge');
+    expect(arrived.loungeDwellTicksRemaining).toBeGreaterThanOrEqual(120);
+
+    // Remains dwelling calmly at the fridge after 100 ticks, then moves on after 150 ticks
+    sim.step(100);
+    expect(sim.getActor('stroll-agent')?.targetPropId).toBe('cafe-fridge');
+    sim.step(50);
+    expect(sim.getActor('stroll-agent')?.targetPropId).toBe('cafe-espresso');
+  });
+
+  it('formats known role personas and custom agent names without mid-word truncation and sizes nameplate pills dynamically (#4)', () => {
+    expect(formatAgentNameplateLabel('pm-overlord', 'pm-overlord')).toBe('PM');
+    expect(formatAgentNameplateLabel('core-engineer', 'core-engineer')).toBe('CORE');
+    expect(formatAgentNameplateLabel('ui-engineer', 'ui-engineer')).toBe('UI');
+    expect(formatAgentNameplateLabel('qa-verifier', 'qa-verifier')).toBe('QA');
+    expect(formatAgentNameplateLabel('iso-artist', 'iso-artist')).toBe('ART');
+    expect(formatAgentNameplateLabel('server-engineer', 'server-engineer')).toBe('SERVER');
+    expect(formatAgentNameplateLabel('ops-engineer', 'ops-engineer')).toBe('OPS');
+    expect(formatAgentNameplateLabel('release-engineer', 'release-engineer')).toBe('REL');
+    expect(formatAgentNameplateLabel('qa-verifier-2', 'qa-verifier-2')).toBe('QA 2');
+
+    // Custom names preserve whole readable words instead of 8-char slices
+    expect(formatAgentNameplateLabel('alex-researcher', 'alex-researcher')).toBe(
+      'ALEX RESEARCHER',
+    );
+    expect(formatAgentNameplateLabel('christopher', 'agent-chris')).toBe('CHRISTOPHER');
+    expect(formatAgentNameplateLabel('very-long-pipeline-runner', 'x')).toBe(
+      'VERY LONG PIPELINE',
+    );
+    expect(formatAgentNameplateLabel('Ada · Core', 'crew-core-ada')).toBe('ADA');
+
+    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [
+          {
+            id: 'pm-overlord',
+            display_name: 'pm-overlord',
+            department_id: 'core',
+            status: 'working',
+            current_card_id: null,
+            role: 'pm',
+            harness: 'antigravity',
+          },
+          {
+            id: 'qa-verifier',
+            display_name: 'qa-verifier',
+            department_id: 'qa',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'codex',
+          },
+          {
+            id: 'alex-researcher',
+            display_name: 'alex-researcher',
+            department_id: 'art',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+            harness: 'claude',
+          },
+        ],
+      },
+    });
+    sim.step(16);
+
+    const measurePillWidthForAgent = (agentId: string): number => {
+      const simSingle = new StudioSimulation({ walkTilesPerTick: 1 });
+      const actor = sim.getActor(agentId)!;
+      simSingle.sync({
+        snapshot: {
+          ...createEmptySnapshot(),
+          active_agents: [
+            {
+              id: actor.agentId,
+              display_name: actor.displayName,
+              department_id: actor.departmentId,
+              status: actor.status,
+              current_card_id: null,
+              role: actor.role,
+              harness: actor.harness,
+            },
+          ],
+        },
+      });
+      simSingle.step(16);
+      const metrics = simSingle.getMetrics({ scale: 1 });
+      const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      simSingle.render(audited.ctx, { scale: 1, hourOfDay: 13, showNameplates: true });
+      audited.assertAllInBounds();
+      const plateBg = audited.fillRectCalls.find(
+        (c) =>
+          c.fillStyle === hexWithAlpha(STUDIO_PALETTE.shell.dark, 0.88) && c.h === 7,
+      );
+      expect(plateBg).toBeDefined();
+      return plateBg!.w;
+    };
+
+    const pmWidth = measurePillWidthForAgent('pm-overlord');
+    const qaWidth = measurePillWidthForAgent('qa-verifier');
+    const customWidth = measurePillWidthForAgent('alex-researcher');
+
+    // PM crown + PM (no duplicate 'PM PM') is compact; dynamic width scales with full word length
+    expect(pmWidth).toBe(17);
+    expect(qaWidth).toBe(11);
+    expect(customWidth).toBeGreaterThan(qaWidth);
+    expect(customWidth).toBe(63);
+
+    // Multi-zoom bounds check with all 3 actors visible
+    for (const scale of [1, 2, 3] as const) {
+      const metrics = sim.getMetrics({ scale });
+      const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      sim.render(audited.ctx, { scale, hourOfDay: 18.25, showNameplates: true });
+      audited.assertAllInBounds();
+      expect(audited.fillRectCalls.some((c) => c.fillStyle === '#ffd382')).toBe(true);
+    }
   });
 });
