@@ -1,0 +1,458 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ISO_HALF_H,
+  ISO_HALF_W,
+  ISO_HALF_WALL_HEIGHT_PX,
+  ISO_SLAB_DEPTH_PX,
+  ISO_TILE_H,
+  ISO_TILE_W,
+  ISO_WALL_HEIGHT_PX,
+  ISO_WALL_THICKNESS_PX,
+  type IsoCanvasContext,
+  computeIsoDepthKey,
+  drawIsoFloorLightPool,
+  gridToIso,
+  isoToGrid,
+} from './iso-math.js';
+import {
+  ISO_STUDIO_HEIGHT_TILES,
+  ISO_STUDIO_WIDTH_TILES,
+  createDefaultIsoStudioLayout,
+  getDefaultIsoRoomMetrics,
+  renderIsoAmbientOcclusion,
+  renderIsoDioramaShell,
+  renderIsoLightingLayer,
+} from './iso-room.js';
+import {
+  DEPARTMENT_PALETTES,
+  STUDIO_PALETTE,
+  TIME_OF_DAY_PRESETS,
+  deriveThreePlaneShade,
+  getRelativeLuminance,
+  getTimeOfDayLighting,
+  hexToRgb,
+} from './palette.js';
+import { STUDIO_FLOOR_STYLES } from './room-art.js';
+
+interface RecordedFillRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly fillStyle: string;
+}
+
+interface RecordedPolygonFill {
+  readonly vertices: readonly { readonly x: number; readonly y: number }[];
+  readonly fillStyle: string;
+}
+
+interface RecordedEllipseFill {
+  readonly cx: number;
+  readonly cy: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly fillStyle: string;
+}
+
+interface RecordedStroke {
+  readonly vertices: readonly { readonly x: number; readonly y: number }[];
+  readonly strokeStyle: string;
+}
+
+function createAuditedIsoCanvas(maxWidth: number, maxHeight: number) {
+  const fillRectCalls: RecordedFillRect[] = [];
+  const polygonFills: RecordedPolygonFill[] = [];
+  const ellipseFills: RecordedEllipseFill[] = [];
+  const strokeCalls: RecordedStroke[] = [];
+
+  let currentFillStyle = '';
+  let currentStrokeStyle = '';
+  let currentLineWidth = 1;
+  let currentPath: { x: number; y: number }[] = [];
+  let pendingEllipse: { cx: number; cy: number; rx: number; ry: number } | null = null;
+  const clipStack: Array<void> = [];
+
+  const ctx: IsoCanvasContext = {
+    get fillStyle() {
+      return currentFillStyle;
+    },
+    set fillStyle(value: string | CanvasGradient | CanvasPattern) {
+      currentFillStyle = typeof value === 'string' ? value : '[object]';
+    },
+    get strokeStyle() {
+      return currentStrokeStyle;
+    },
+    set strokeStyle(value: string | CanvasGradient | CanvasPattern) {
+      currentStrokeStyle = typeof value === 'string' ? value : '[object]';
+    },
+    get lineWidth() {
+      return currentLineWidth;
+    },
+    set lineWidth(value: number) {
+      currentLineWidth = value;
+    },
+    save() {
+      clipStack.push(undefined);
+    },
+    restore() {
+      clipStack.pop();
+    },
+    clearRect() {
+      // No-op for audit recording
+    },
+    fillRect(x, y, w, h) {
+      fillRectCalls.push({ x, y, w, h, fillStyle: currentFillStyle });
+    },
+    beginPath() {
+      currentPath = [];
+      pendingEllipse = null;
+    },
+    moveTo(x, y) {
+      currentPath.push({ x, y });
+    },
+    lineTo(x, y) {
+      currentPath.push({ x, y });
+    },
+    closePath() {
+      // No-op for audit recording
+    },
+    ellipse(x, y, radiusX, radiusY) {
+      pendingEllipse = { cx: x, cy: y, rx: radiusX, ry: radiusY };
+    },
+    clip() {
+      // No-op for audit recording
+    },
+    fill() {
+      if (pendingEllipse) {
+        ellipseFills.push({
+          ...pendingEllipse,
+          fillStyle: currentFillStyle,
+        });
+        pendingEllipse = null;
+        return;
+      }
+      if (currentPath.length > 0) {
+        polygonFills.push({
+          vertices: [...currentPath],
+          fillStyle: currentFillStyle,
+        });
+      }
+    },
+    stroke() {
+      if (currentPath.length > 0) {
+        strokeCalls.push({
+          vertices: [...currentPath],
+          strokeStyle: currentStrokeStyle,
+        });
+      }
+    },
+  };
+
+  function assertAllInBounds() {
+    const totalOps =
+      fillRectCalls.length + polygonFills.length + ellipseFills.length + strokeCalls.length;
+    expect(totalOps).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    const checkPoint = (x: number, y: number, label: string, style: string) => {
+      const ok =
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        x >= 0 &&
+        y >= 0 &&
+        x <= maxWidth &&
+        y <= maxHeight &&
+        style.length > 0 &&
+        !style.includes('NaN');
+      if (!ok && violations.length < 6) {
+        violations.push(`${label} (${String(x)}, ${String(y)}) style=${style}`);
+      }
+    };
+
+    for (const r of fillRectCalls) {
+      if (!Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0) {
+        violations.push(`fillRect bad size (${String(r.w)}, ${String(r.h)})`);
+      }
+      checkPoint(r.x, r.y, 'fillRect-tl', r.fillStyle);
+      checkPoint(r.x + r.w, r.y + r.h, 'fillRect-br', r.fillStyle);
+    }
+
+    for (const poly of polygonFills) {
+      for (const v of poly.vertices) {
+        checkPoint(v.x, v.y, 'poly', poly.fillStyle);
+      }
+    }
+
+    for (const ell of ellipseFills) {
+      if (!Number.isFinite(ell.rx) || !Number.isFinite(ell.ry) || ell.rx <= 0 || ell.ry <= 0) {
+        violations.push(`ellipse bad radii (${String(ell.rx)}, ${String(ell.ry)})`);
+      }
+      checkPoint(ell.cx - ell.rx, ell.cy - ell.ry, 'ellipse-tl', ell.fillStyle);
+      checkPoint(ell.cx + ell.rx, ell.cy + ell.ry, 'ellipse-br', ell.fillStyle);
+    }
+
+    for (const st of strokeCalls) {
+      for (const v of st.vertices) {
+        checkPoint(v.x, v.y, 'stroke', st.strokeStyle);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  }
+
+  function snapshot(): string {
+    const polySig = polygonFills
+      .map(
+        (p) =>
+          `P:${p.fillStyle}:${p.vertices.map((v) => `${String(v.x)},${String(v.y)}`).join(';')}`,
+      )
+      .join('|');
+    const ellSig = ellipseFills
+      .map(
+        (e) =>
+          `E:${e.fillStyle}:${String(e.cx)},${String(e.cy)},${String(e.rx)},${String(e.ry)}`,
+      )
+      .join('|');
+    const strokeSig = strokeCalls
+      .map(
+        (s) =>
+          `S:${s.strokeStyle}:${s.vertices.map((v) => `${String(v.x)},${String(v.y)}`).join(';')}`,
+      )
+      .join('|');
+    return `${String(fillRectCalls.length)}#${polySig}#${ellSig}#${strokeSig}`;
+  }
+
+  return {
+    ctx,
+    fillRectCalls,
+    polygonFills,
+    ellipseFills,
+    strokeCalls,
+    assertAllInBounds,
+    snapshot,
+  };
+}
+
+describe('2:1 isometric projection engine (iso-math)', () => {
+  it('enforces exact 2:1 dimetric constants and depth-key ordering', () => {
+    expect(ISO_TILE_W).toBe(32);
+    expect(ISO_TILE_H).toBe(16);
+    expect(ISO_HALF_W).toBe(16);
+    expect(ISO_HALF_H).toBe(8);
+    expect(ISO_TILE_W / ISO_TILE_H).toBe(2);
+    expect(ISO_WALL_HEIGHT_PX).toBe(48);
+    expect(ISO_WALL_THICKNESS_PX).toBe(6);
+    expect(ISO_SLAB_DEPTH_PX).toBe(14);
+    expect(ISO_HALF_WALL_HEIGHT_PX).toBe(18);
+
+    const backTile = computeIsoDepthKey(2, 2, 1, 1);
+    const frontTile = computeIsoDepthKey(3, 2, 1, 1);
+    const elevatedSameFootprint = computeIsoDepthKey(3, 2, 1, 1, 32);
+    expect(frontTile).toBeGreaterThan(backTile);
+    expect(elevatedSameFootprint).toBeGreaterThan(frontTile);
+  });
+
+  it('reverses gridToIso and isoToGrid exactly across 50 positions and elevations', () => {
+    const originX = 448;
+    const originY = 163;
+    const sampleCoords: Array<{ gx: number; gy: number; gzPx: number }> = [];
+
+    for (let i = 0; i < 50; i += 1) {
+      const gx = ((i * 7) % 18) + (i % 4) * 0.25;
+      const gy = ((i * 5) % 14) + ((i + 1) % 4) * 0.25;
+      const gzPx = ((i % 7) - 1) * 8;
+      sampleCoords.push({ gx, gy, gzPx });
+    }
+
+    expect(sampleCoords).toHaveLength(50);
+
+    for (const sample of sampleCoords) {
+      const screen = gridToIso(sample.gx, sample.gy, sample.gzPx, originX, originY);
+      const back = isoToGrid(screen.sx, screen.sy, originX, originY, sample.gzPx);
+      expect(back.gx).toBeCloseTo(sample.gx, 8);
+      expect(back.gy).toBeCloseTo(sample.gy, 8);
+      expect(back.tileX).toBe(Math.floor(sample.gx));
+      expect(back.tileY).toBe(Math.floor(sample.gy));
+    }
+  });
+
+  it('draws floor light pools as 2:1 isometric ellipses with zero fillRect calls', () => {
+    const mock = createAuditedIsoCanvas(960, 560);
+    drawIsoFloorLightPool(mock.ctx, 8, 6, 1.5, 1.5, 448, 163, '#ffd382', 0.4);
+    mock.assertAllInBounds();
+    expect(mock.fillRectCalls).toHaveLength(0);
+    expect(mock.ellipseFills.length).toBeGreaterThanOrEqual(2);
+    for (const ell of mock.ellipseFills) {
+      expect(ell.rx / ell.ry).toBeCloseTo(2, 0);
+    }
+  });
+});
+
+describe('three-plane isometric shading (deriveThreePlaneShade)', () => {
+  it('produces strictly ordered top > left > right luminance with cool indigo shadow shift', () => {
+    const samples = [
+      DEPARTMENT_PALETTES.core.base,
+      DEPARTMENT_PALETTES.qa.base,
+      DEPARTMENT_PALETTES.art.base,
+      DEPARTMENT_PALETTES.sound.base,
+      DEPARTMENT_PALETTES.lounge.base,
+      DEPARTMENT_PALETTES.release.base,
+      STUDIO_PALETTE.oak.mid,
+      STUDIO_PALETTE.walnut.warm,
+      STUDIO_PALETTE.slate.mid,
+      STUDIO_PALETTE.steel.mid,
+      STUDIO_PALETTE.cream.mid,
+      '#808080',
+    ];
+
+    for (const hex of samples) {
+      const shade = deriveThreePlaneShade(hex);
+      expect(shade.top).toMatch(/^#[0-9a-f]{6}$/);
+      expect(shade.left).toMatch(/^#[0-9a-f]{6}$/);
+      expect(shade.right).toMatch(/^#[0-9a-f]{6}$/);
+      expect(shade.rim).toMatch(/^#[0-9a-f]{6}$/);
+      expect(shade.shadow.startsWith('rgba(7, 10, 22,')).toBe(true);
+
+      const lumTop = getRelativeLuminance(shade.top);
+      const lumLeft = getRelativeLuminance(shade.left);
+      const lumRight = getRelativeLuminance(shade.right);
+      expect(lumTop).toBeGreaterThan(lumLeft);
+      expect(lumLeft).toBeGreaterThan(lumRight);
+    }
+
+    // Neutral grey shadow must shift toward cool indigo/slate (blue channel > red channel)
+    const neutralShade = deriveThreePlaneShade('#808080');
+    const shadowRgb = hexToRgb(neutralShade.right);
+    expect(shadowRgb.b).toBeGreaterThan(shadowRgb.r);
+  });
+});
+
+describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
+  it('builds a non-overlapping 6-suite layout with strictly exterior-only NW/NE windows', () => {
+    const layout = createDefaultIsoStudioLayout();
+    expect(layout.widthTiles).toBe(ISO_STUDIO_WIDTH_TILES);
+    expect(layout.heightTiles).toBe(ISO_STUDIO_HEIGHT_TILES);
+    expect(layout.widthTiles).toBe(18);
+    expect(layout.heightTiles).toBe(14);
+    expect(layout.rooms.map((r) => r.id)).toEqual([
+      'core',
+      'qa',
+      'art',
+      'sound',
+      'cafe',
+      'ops',
+    ]);
+
+    // Every window MUST be strictly on the NW or NE exterior perimeter wall (zero interior windows)
+    expect(layout.windows.length).toBeGreaterThanOrEqual(4);
+    for (const win of layout.windows) {
+      expect(win.wall === 'NW' || win.wall === 'NE').toBe(true);
+      expect(win.roomId).not.toBe('cafe');
+      expect(win.roomId).not.toBe('ops');
+      if (win.wall === 'NW') {
+        expect(win.startTile).toBeGreaterThanOrEqual(layout.interiorMinGx);
+        expect(win.startTile + win.lengthTiles).toBeLessThanOrEqual(layout.interiorMaxGx);
+      } else {
+        expect(win.startTile).toBeGreaterThanOrEqual(layout.interiorMinGy);
+        expect(win.startTile + win.lengthTiles).toBeLessThanOrEqual(layout.interiorMaxGy);
+      }
+    }
+
+    // Verify all 4 floor styles are represented and suites stay strictly inside the interior bounds
+    const seenFloors = new Set<string>();
+    for (const room of layout.rooms) {
+      seenFloors.add(room.floorStyle);
+      if (room.secondaryFloorSplit) {
+        seenFloors.add(room.secondaryFloorSplit.style);
+      }
+      expect(room.zone.x).toBeGreaterThanOrEqual(layout.interiorMinGx);
+      expect(room.zone.y).toBeGreaterThanOrEqual(layout.interiorMinGy);
+      expect(room.zone.x + room.zone.width).toBeLessThanOrEqual(layout.interiorMaxGx);
+      expect(room.zone.y + room.zone.height).toBeLessThanOrEqual(layout.interiorMaxGy);
+      expect(room.doorways.length).toBeGreaterThanOrEqual(1);
+    }
+    for (const style of STUDIO_FLOOR_STYLES) {
+      expect(seenFloors.has(style)).toBe(true);
+    }
+
+    // Verify low glass partitions never block suite doorways
+    for (const room of layout.rooms) {
+      const corridorLineGy = room.zone.y < layout.corridorZone.y ? 7 : 8;
+      const corridorParts = layout.partitions.filter(
+        (p) => p.orientation === 'NW' && p.gy === corridorLineGy && p.roomId === room.id,
+      );
+      for (const door of room.doorways) {
+        const doorStart = door.startTile;
+        const doorEnd = door.startTile + door.widthTiles;
+        for (const part of corridorParts) {
+          const partStart = part.gx;
+          const partEnd = part.gx + part.lengthTiles;
+          const overlaps = Math.min(doorEnd, partEnd) > Math.max(doorStart, partStart);
+          expect(overlaps).toBe(false);
+        }
+      }
+    }
+
+    // Check centered 1x metrics fit comfortably around 960x560
+    const metrics = getDefaultIsoRoomMetrics(layout);
+    expect(metrics.canvasWidth).toBe(960);
+    expect(metrics.canvasHeight).toBe(560);
+  });
+
+  it('renders diorama shell, AO, and sculpted lighting across all presets with zero NaN, bounds violations, or lighting fillRects', () => {
+    const layout = createDefaultIsoStudioLayout();
+    const metrics = getDefaultIsoRoomMetrics(layout);
+    const fullSnapshots: string[] = [];
+
+    for (const preset of TIME_OF_DAY_PRESETS) {
+      const timeState = getTimeOfDayLighting(preset);
+
+      const shellMock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      renderIsoDioramaShell(shellMock.ctx, layout, timeState, 16);
+      renderIsoAmbientOcclusion(shellMock.ctx, layout);
+      shellMock.assertAllInBounds();
+
+      const lightMock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      renderIsoLightingLayer(lightMock.ctx, layout, timeState, 16, {
+        openFridgeIds: new Set(['cafe-fridge']),
+      });
+      lightMock.assertAllInBounds();
+      expect(lightMock.fillRectCalls).toHaveLength(0);
+      expect(lightMock.ellipseFills.length).toBeGreaterThan(0);
+      expect(lightMock.polygonFills.length).toBeGreaterThan(0);
+
+      const combinedMock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      renderIsoDioramaShell(combinedMock.ctx, layout, timeState, 16);
+      renderIsoLightingLayer(combinedMock.ctx, layout, timeState, 16, {
+        openFridgeIds: new Set(['cafe-fridge']),
+      });
+      combinedMock.assertAllInBounds();
+      fullSnapshots.push(combinedMock.snapshot());
+    }
+
+    expect(new Set(fullSnapshots).size).toBe(TIME_OF_DAY_PRESETS.length);
+
+    // Open refrigerator increases cold floor light pool spill vs closed
+    const midnight = getTimeOfDayLighting('midnight');
+    const closedLight = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    renderIsoLightingLayer(closedLight.ctx, layout, midnight, 16);
+    const openLight = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    renderIsoLightingLayer(openLight.ctx, layout, midnight, 16, {
+      openFridgeIds: new Set(['cafe-fridge']),
+    });
+    expect(openLight.snapshot()).not.toBe(closedLight.snapshot());
+
+    // Scaled 2x rendering stays cleanly in bounds with zero lighting fillRects
+    const metrics2x = getDefaultIsoRoomMetrics(layout, { scale: 2 });
+    const mock2x = createAuditedIsoCanvas(metrics2x.canvasWidth, metrics2x.canvasHeight);
+    renderIsoDioramaShell(mock2x.ctx, layout, getTimeOfDayLighting('golden_hour'), 24, { scale: 2 });
+    mock2x.assertAllInBounds();
+    const light2x = createAuditedIsoCanvas(metrics2x.canvasWidth, metrics2x.canvasHeight);
+    renderIsoLightingLayer(light2x.ctx, layout, getTimeOfDayLighting('golden_hour'), 24, {
+      scale: 2,
+    });
+    light2x.assertAllInBounds();
+    expect(light2x.fillRectCalls).toHaveLength(0);
+  });
+});
