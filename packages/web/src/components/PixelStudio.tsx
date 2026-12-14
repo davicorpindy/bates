@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   type BoardCardView,
+  buildProjectScopedUrl,
   computeLeaseCountdown,
   getDepartmentHue,
 } from '../api/client.js';
@@ -59,6 +60,7 @@ export interface PixelStudioProps {
   artifactsByCard?: Readonly<Record<string, readonly Artifact[]>> | undefined;
   events?: readonly EventRecord[] | undefined;
   apiBaseUrl?: string | undefined;
+  projectId?: string | null | undefined;
   isPreviewMode?: boolean | undefined;
   nowMs?: number | undefined;
   initialZoom?: StudioZoomLevel | undefined;
@@ -151,6 +153,7 @@ export function PixelStudio({
   artifactsByCard,
   events,
   apiBaseUrl = '',
+  projectId,
   isPreviewMode = false,
   nowMs: externalNowMs,
   initialZoom = 2,
@@ -481,7 +484,10 @@ export function PixelStudio({
     ? apiBaseUrl.trim().slice(0, -1)
     : apiBaseUrl.trim();
   const artifactUrl = newestArtifact
-    ? `${normalizedBaseUrl}/api/artifacts/${encodeURIComponent(newestArtifact.id)}`
+    ? buildProjectScopedUrl(
+        `${normalizedBaseUrl}/api/artifacts/${encodeURIComponent(newestArtifact.id)}`,
+        projectId,
+      )
     : null;
 
   const deptHue = inspectedActor ? getDepartmentHue(inspectedActor.departmentId) : '#2bb3a3';

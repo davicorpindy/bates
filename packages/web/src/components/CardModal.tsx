@@ -1,32 +1,54 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type {
   Artifact,
   CardColumn,
+  CardComment,
+  EventRecord,
   Priority,
   Receipt,
   SemverBump,
 } from '@bureauhaus/core';
 import {
   AlertOctagon,
+  Bot,
+  Check,
   Clock,
+  Cpu,
   ExternalLink,
+  Eye,
   FileCode2,
   GitBranch,
   KeyRound,
   Layers,
   Lock,
+  MessageSquare,
+  Pencil,
   Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
   Tag,
+  User,
   X,
 } from 'lucide-react';
 import {
+  ApiRequestError,
   type BoardCardView,
   type CreateCardPayload,
+  DEFAULT_OPERATOR_ACTOR,
   OPS_BOARD_COLUMNS,
   type OpsBoardColumn,
+  buildProjectScopedUrl,
+  cardToView,
   computeLeaseCountdown,
+  fetchCardComments,
+  getActorBadgeColor,
   getDepartmentHue,
+  patchCardWithOcc,
+  postCardComment,
+  sendCardFeedback,
 } from '../api/client.js';
+import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
 
 export interface CardModalProps {
@@ -35,20 +57,29 @@ export interface CardModalProps {
   artifacts: ReadonlyArray<Artifact>;
   receiptsLoading?: boolean | undefined;
   apiBaseUrl: string;
+  authToken?: string | undefined;
+  projectId?: string | null | undefined;
+  departments?: ReadonlyArray<{ id: string; name: string }> | undefined;
+  latestEventSeq?: number | undefined;
   isPreviewMode: boolean;
   nowMs: number;
   onClose: () => void;
   onMoveColumn: (card: BoardCardView, targetColumn: OpsBoardColumn) => void;
   onRefreshReceipts?: ((cardId: string) => void) | undefined;
   onSelectCardId?: ((cardId: string) => void) | undefined;
+  onCardUpdated?: ((card: BoardCardView, event?: EventRecord) => void) | undefined;
+  onRefreshBoard?: (() => Promise<void> | void) | undefined;
+  onAuthRequired?: ((notice: string) => void) | undefined;
 }
 
-const COLUMN_LABELS: Record<OpsBoardColumn, string> = {
+const COLUMN_LABELS: Record<CardColumn, string> = {
+  backlog: 'Backlog',
   ready: 'Ready',
   in_progress: 'In Progress',
   review: 'Review',
   blocked: 'Blocked',
   done: 'Done',
+  archived: 'Archived',
 };
 
 function formatByteSize(bytes: number): string {
@@ -61,19 +92,127 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatCommentTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return iso;
+  }
+  return new Date(parsed).toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function CommentActorIcon({ actorType }: { actorType: CardComment['author_type'] }) {
+  switch (actorType) {
+    case 'user':
+      return <User className="h-2.5 w-2.5" />;
+    case 'agent':
+      return <Bot className="h-2.5 w-2.5" />;
+    case 'system':
+      return <Cpu className="h-2.5 w-2.5" />;
+  }
+}
+
 export function CardModal({
   card,
   receipts,
   artifacts,
   receiptsLoading = false,
   apiBaseUrl,
+  authToken = '',
+  projectId,
+  departments = [],
+  latestEventSeq = 0,
   isPreviewMode,
   nowMs,
   onClose,
   onMoveColumn,
   onRefreshReceipts,
   onSelectCardId,
+  onCardUpdated,
+  onRefreshBoard,
+  onAuthRequired,
 }: CardModalProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [descriptionTab, setDescriptionTab] = useState<'write' | 'preview'>('write');
+  const [draftTitle, setDraftTitle] = useState(card.title);
+  const [draftDescription, setDraftDescription] = useState(card.description);
+  const [draftPriority, setDraftPriority] = useState<Priority>(card.priority);
+  const [draftDepartment, setDraftDepartment] = useState<string>(card.department ?? '');
+  const [draftTargetRelease, setDraftTargetRelease] = useState<string>(
+    card.target_release ?? '',
+  );
+  const [draftSemverBump, setDraftSemverBump] = useState<SemverBump>(card.semver_bump);
+  const [draftTagsRaw, setDraftTagsRaw] = useState<string>(card.tags.join(', '));
+  const [draftColumn, setDraftColumn] = useState<CardColumn>(card.column);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editConflict, setEditConflict] = useState(false);
+
+  const [comments, setComments] = useState<CardComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [commentBody, setCommentBody] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+  const [sendingFeedback, setSendingFeedback] = useState(false);
+  const [commentActionError, setCommentActionError] = useState<string | null>(null);
+  const [commentConflict, setCommentConflict] = useState(false);
+
+  const syncDraftFromCard = useCallback((source: BoardCardView) => {
+    setDraftTitle(source.title);
+    setDraftDescription(source.description);
+    setDraftPriority(source.priority);
+    setDraftDepartment(source.department ?? '');
+    setDraftTargetRelease(source.target_release ?? '');
+    setDraftSemverBump(source.semver_bump);
+    setDraftTagsRaw(source.tags.join(', '));
+    setDraftColumn(source.column);
+  }, []);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setDescriptionTab('write');
+    setEditError(null);
+    setEditConflict(false);
+    setCommentActionError(null);
+    setCommentConflict(false);
+    syncDraftFromCard(card);
+    // Reset edit state only when switching to a different card ID
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.id]);
+
+  useEffect(() => {
+    if (!isEditing) {
+      syncDraftFromCard(card);
+    }
+  }, [card, isEditing, syncDraftFromCard]);
+
+  const loadComments = useCallback(async () => {
+    if (isPreviewMode) {
+      return;
+    }
+    setCommentsLoading(true);
+    setCommentsError(null);
+    try {
+      const list = await fetchCardComments(apiBaseUrl, card.id, projectId);
+      setComments(list);
+    } catch (err) {
+      setCommentsError(
+        err instanceof Error ? err.message : 'Failed to load comments',
+      );
+    } finally {
+      setCommentsLoading(false);
+    }
+  }, [apiBaseUrl, card.id, isPreviewMode, projectId]);
+
+  useEffect(() => {
+    if (isPreviewMode) {
+      setComments([]);
+      setCommentsError(null);
+      setCommentsLoading(false);
+      return;
+    }
+    void loadComments();
+  }, [card.id, isPreviewMode, latestEventSeq, loadComments, projectId]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -84,6 +223,263 @@ export function CardModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const departmentOptions = useMemo(() => {
+    const ids = new Set<string>(['core', 'qa', 'art', 'sound', 'release']);
+    for (const dept of departments) {
+      ids.add(dept.id);
+    }
+    if (card.department) {
+      ids.add(card.department);
+    }
+    if (draftDepartment.trim().length > 0) {
+      ids.add(draftDepartment.trim());
+    }
+    return Array.from(ids);
+  }, [card.department, departments, draftDepartment]);
+
+  const editableColumns = useMemo<CardColumn[]>(() => {
+    const cols: CardColumn[] = [...OPS_BOARD_COLUMNS];
+    if (!cols.includes(card.column)) {
+      cols.unshift(card.column);
+    }
+    return cols;
+  }, [card.column]);
+
+  const handleSaveEdit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmedTitle = draftTitle.trim();
+    if (trimmedTitle.length === 0) {
+      setEditError('Title is required.');
+      return;
+    }
+
+    const parsedTags = draftTagsRaw
+      .split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    const nextDepartment =
+      draftDepartment.trim().length > 0 ? draftDepartment.trim() : null;
+    const nextTargetRelease =
+      draftTargetRelease.trim().length > 0 ? draftTargetRelease.trim() : null;
+
+    setSavingEdit(true);
+    setEditError(null);
+    setEditConflict(false);
+
+    if (isPreviewMode) {
+      const updatedPreview: BoardCardView = {
+        ...card,
+        title: trimmedTitle,
+        description: draftDescription,
+        priority: draftPriority,
+        department: nextDepartment,
+        target_release: nextTargetRelease,
+        semver_bump: draftSemverBump,
+        tags: parsedTags,
+        column: draftColumn,
+        version: card.version + 1,
+        updated_at: new Date().toISOString(),
+      };
+      onCardUpdated?.(updatedPreview);
+      setIsEditing(false);
+      setSavingEdit(false);
+      return;
+    }
+
+    try {
+      const result = await patchCardWithOcc(
+        { baseUrl: apiBaseUrl, token: authToken, projectId },
+        card.id,
+        {
+          expected_version: card.version,
+          title: trimmedTitle,
+          description: draftDescription,
+          priority: draftPriority,
+          department: nextDepartment,
+          target_release: nextTargetRelease,
+          semver_bump: draftSemverBump,
+          tags: parsedTags,
+          column: draftColumn,
+        },
+        projectId,
+      );
+      const updatedView = cardToView(result.card, {
+        blocked_by: card.blocked_by,
+        active_lease_agent_id: card.active_lease_agent_id,
+        lease: card.lease,
+        latest_receipt: card.latest_receipt,
+        latest_artifact: card.latest_artifact,
+      });
+      onCardUpdated?.(updatedView, result.event);
+      setIsEditing(false);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to save card edits.');
+        setEditError('Authentication required (401). Set Bearer token and retry.');
+      } else if (
+        err instanceof ApiRequestError &&
+        (err.statusCode === 412 || err.code === 'VERSION_CONFLICT')
+      ) {
+        setEditConflict(true);
+        setEditError(
+          `Version conflict (412): expected v${String(card.version)}, but card changed on server. Refresh latest state and retry.`,
+        );
+      } else {
+        setEditError(err instanceof Error ? err.message : 'Failed to update card');
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRefreshAfterConflict = async () => {
+    setEditConflict(false);
+    setEditError(null);
+    setCommentConflict(false);
+    setCommentActionError(null);
+    await onRefreshBoard?.();
+    await loadComments();
+  };
+
+  const handlePostComment = async () => {
+    const trimmed = commentBody.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    setPostingComment(true);
+    setCommentActionError(null);
+    setCommentConflict(false);
+
+    if (isPreviewMode) {
+      const syntheticComment: CardComment = {
+        id: `cmt_demo_${String(Date.now())}`,
+        card_id: card.id,
+        author_type: 'user',
+        author_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+        body: trimmed,
+        kind: 'note',
+        event_seq: latestEventSeq + comments.length + 1,
+        created_at: new Date().toISOString(),
+      };
+      setComments((prev) => [...prev, syntheticComment]);
+      setCommentBody('');
+      setPostingComment(false);
+      return;
+    }
+
+    try {
+      const res = await postCardComment(
+        apiBaseUrl,
+        card.id,
+        authToken,
+        {
+          body: trimmed,
+          kind: 'note',
+          actor: DEFAULT_OPERATOR_ACTOR,
+        },
+        projectId,
+      );
+      setComments((prev) =>
+        prev.some((c) => c.id === res.comment.id) ? prev : [...prev, res.comment],
+      );
+      setCommentBody('');
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to post card comments.');
+        setCommentActionError('Authentication required (401). Set Bearer token and retry.');
+      } else {
+        setCommentActionError(
+          err instanceof Error ? err.message : 'Failed to post comment',
+        );
+      }
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const handleSendBackWithFeedback = async () => {
+    const trimmed = commentBody.trim();
+    if (trimmed.length === 0) {
+      setCommentActionError('Enter feedback text before sending card back to Ready.');
+      return;
+    }
+    setSendingFeedback(true);
+    setCommentActionError(null);
+    setCommentConflict(false);
+
+    if (isPreviewMode) {
+      const nowIso = new Date().toISOString();
+      const syntheticComment: CardComment = {
+        id: `fb_demo_${String(Date.now())}`,
+        card_id: card.id,
+        author_type: 'user',
+        author_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+        body: trimmed,
+        kind: 'review_note',
+        event_seq: latestEventSeq + comments.length + 1,
+        created_at: nowIso,
+      };
+      setComments((prev) => [...prev, syntheticComment]);
+      setCommentBody('');
+      onCardUpdated?.({
+        ...card,
+        column: 'ready',
+        lease: null,
+        active_lease_agent_id: null,
+        version: card.version + 1,
+        updated_at: nowIso,
+      });
+      setSendingFeedback(false);
+      return;
+    }
+
+    try {
+      const result = await sendCardFeedback(
+        apiBaseUrl,
+        card.id,
+        authToken,
+        {
+          body: trimmed,
+          expected_version: card.version,
+          actor: DEFAULT_OPERATOR_ACTOR,
+        },
+        projectId,
+      );
+      setComments((prev) =>
+        prev.some((c) => c.id === result.comment.id) ? prev : [...prev, result.comment],
+      );
+      setCommentBody('');
+      const updatedView = cardToView(result.card, {
+        blocked_by: card.blocked_by,
+        active_lease_agent_id: null,
+        lease: null,
+        latest_receipt: card.latest_receipt,
+        latest_artifact: card.latest_artifact,
+      });
+      onCardUpdated?.(updatedView);
+      await onRefreshBoard?.();
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to send feedback.');
+        setCommentActionError('Authentication required (401). Set Bearer token and retry.');
+      } else if (
+        err instanceof ApiRequestError &&
+        (err.statusCode === 412 || err.code === 'VERSION_CONFLICT')
+      ) {
+        setCommentConflict(true);
+        setCommentActionError(
+          `Version conflict (412): expected v${String(card.version)}, but card changed on server. Refresh latest state and retry.`,
+        );
+      } else {
+        setCommentActionError(
+          err instanceof Error ? err.message : 'Failed to send feedback',
+        );
+      }
+    } finally {
+      setSendingFeedback(false);
+    }
+  };
+
   const deptHue = getDepartmentHue(card.department);
   const leaseCountdown = card.lease
     ? computeLeaseCountdown(card.lease.lease_expires_at, nowMs)
@@ -92,6 +488,7 @@ export function CardModal({
   const base = apiBaseUrl.trim().endsWith('/')
     ? apiBaseUrl.trim().slice(0, -1)
     : apiBaseUrl.trim();
+  const canSendBack = card.column === 'review' || card.column === 'blocked';
 
   return (
     <div
@@ -174,63 +571,330 @@ export function CardModal({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close card modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (isEditing) {
+                  setIsEditing(false);
+                  setEditError(null);
+                  setEditConflict(false);
+                  syncDraftFromCard(card);
+                } else {
+                  syncDraftFromCard(card);
+                  setEditError(null);
+                  setEditConflict(false);
+                  setIsEditing(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors ${
+                isEditing
+                  ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.14)] text-[#e0a63e]'
+                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+              }`}
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <Pencil className="h-3 w-3" />
+              {isEditing ? 'Cancel Edit' : 'Edit'}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close card modal"
+              className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </header>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <Layers className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
-              <span
-                className="text-[11px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+          {isEditing ? (
+            <form
+              onSubmit={(e) => void handleSaveEdit(e)}
+              className="space-y-4 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-4 text-xs"
+            >
+              <div
+                className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] pb-2 text-[11px]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                Column
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {OPS_BOARD_COLUMNS.map((col) => {
-                const active = card.column === col;
-                return (
-                  <button
-                    key={col}
-                    type="button"
-                    disabled={active}
-                    onClick={() => onMoveColumn(card, col)}
-                    className={`rounded border px-2.5 py-1 text-[11px] transition-colors ${
-                      active
-                        ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] text-[var(--bh-text-primary)]'
-                        : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
-                    }`}
+                <span className="font-medium uppercase tracking-wider text-[var(--bh-dept-core)]">
+                  Editing {card.id} (OCC v{String(card.version)})
+                </span>
+                <span className="text-[var(--bh-text-muted)]">
+                  expected_version = {String(card.version)}
+                </span>
+              </div>
+
+              {editError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <span>{editError}</span>
+                  {editConflict && onRefreshBoard && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshAfterConflict()}
+                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-text-primary)]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Refresh Latest
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                  Title *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-sm text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Description (Markdown)
+                  </span>
+                  <div
+                    className="inline-flex rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-0.5 text-[10px]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
-                    {COLUMN_LABELS[col]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    <button
+                      type="button"
+                      onClick={() => setDescriptionTab('write')}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 ${
+                        descriptionTab === 'write'
+                          ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                          : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                      }`}
+                    >
+                      <Pencil className="h-2.5 w-2.5" />
+                      Write
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDescriptionTab('preview')}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 ${
+                        descriptionTab === 'preview'
+                          ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                          : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                      }`}
+                    >
+                      <Eye className="h-2.5 w-2.5" />
+                      Preview
+                    </button>
+                  </div>
+                </div>
 
-          <section className="space-y-1.5">
-            <h3
-              className="text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-            >
-              Description
-            </h3>
-            <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--bh-text-secondary)]">
-              {card.description.trim().length > 0
-                ? card.description
-                : 'No description provided.'}
-            </p>
-          </section>
+                {descriptionTab === 'write' ? (
+                  <textarea
+                    rows={6}
+                    value={draftDescription}
+                    onChange={(e) => setDraftDescription(e.target.value)}
+                    placeholder="Supports headings, checklists (- [ ]), code blocks, tables, and https:// links..."
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  />
+                ) : (
+                  <div className="min-h-[120px] rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3">
+                    {draftDescription.trim().length > 0 ? (
+                      <MarkdownView content={draftDescription} />
+                    ) : (
+                      <span className="text-xs text-[var(--bh-text-muted)]">
+                        Nothing to preview.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Column
+                  </span>
+                  <select
+                    value={draftColumn}
+                    onChange={(e) => setDraftColumn(e.target.value as CardColumn)}
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {editableColumns.map((col) => (
+                      <option key={col} value={col}>
+                        {COLUMN_LABELS[col]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Priority
+                  </span>
+                  <select
+                    value={draftPriority}
+                    onChange={(e) => setDraftPriority(e.target.value as Priority)}
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <option value="P0">P0</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Department
+                  </span>
+                  <select
+                    value={draftDepartment}
+                    onChange={(e) => setDraftDepartment(e.target.value)}
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {departmentOptions.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                    <option value="">none</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Semver Bump
+                  </span>
+                  <select
+                    value={draftSemverBump}
+                    onChange={(e) => setDraftSemverBump(e.target.value as SemverBump)}
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <option value="none">none</option>
+                    <option value="patch">patch</option>
+                    <option value="minor">minor</option>
+                    <option value="major">major</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Target Release
+                  </span>
+                  <input
+                    type="text"
+                    value={draftTargetRelease}
+                    onChange={(e) => setDraftTargetRelease(e.target.value)}
+                    placeholder="v0.2.0"
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                    Tags (comma-separated)
+                  </span>
+                  <input
+                    type="text"
+                    value={draftTagsRaw}
+                    onChange={(e) => setDraftTagsRaw(e.target.value)}
+                    placeholder="ui, sse, occ"
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    setEditError(null);
+                    setEditConflict(false);
+                    syncDraftFromCard(card);
+                  }}
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit || draftTitle.trim().length === 0}
+                  className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+                  <span
+                    className="text-[11px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    Column
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {OPS_BOARD_COLUMNS.map((col) => {
+                    const active = card.column === col;
+                    return (
+                      <button
+                        key={col}
+                        type="button"
+                        disabled={active}
+                        onClick={() => onMoveColumn(card, col)}
+                        className={`rounded border px-2.5 py-1 text-[11px] transition-colors ${
+                          active
+                            ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] text-[var(--bh-text-primary)]'
+                            : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                        }`}
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        {COLUMN_LABELS[col]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <section className="space-y-1.5">
+                <h3
+                  className="text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  Description
+                </h3>
+                {card.description.trim().length > 0 ? (
+                  <MarkdownView content={card.description} />
+                ) : (
+                  <p className="text-sm leading-relaxed text-[var(--bh-text-muted)]">
+                    No description provided.
+                  </p>
+                )}
+              </section>
+            </>
+          )}
 
           <section
             className="grid grid-cols-1 gap-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3.5 text-xs sm:grid-cols-2"
@@ -360,6 +1024,170 @@ export function CardModal({
             </section>
           )}
 
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3
+                className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <MessageSquare className="h-3.5 w-3.5" /> Comments &amp; Agent Feedback (
+                {String(comments.length)})
+              </h3>
+              {!isPreviewMode && (
+                <button
+                  type="button"
+                  onClick={() => void loadComments()}
+                  disabled={commentsLoading}
+                  className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <RefreshCw className={`h-3 w-3 ${commentsLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              )}
+            </div>
+
+            {commentsError && (
+              <div
+                className="rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                {commentsError}
+              </div>
+            )}
+
+            {commentsLoading && comments.length === 0 ? (
+              <div
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-3 text-xs text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                Loading comments...
+              </div>
+            ) : comments.length === 0 ? (
+              <div
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-3 text-xs text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                No comments or feedback recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {comments.map((comment) => {
+                  const badge = getActorBadgeColor(comment.author_type);
+                  return (
+                    <article
+                      key={comment.id}
+                      className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+                    >
+                      <div
+                        className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium uppercase"
+                            style={{
+                              backgroundColor: badge.bg,
+                              color: badge.text,
+                              borderColor: badge.border,
+                            }}
+                          >
+                            <CommentActorIcon actorType={comment.author_type} />
+                            {comment.author_type.toUpperCase()}
+                          </span>
+                          <span className="font-medium text-[var(--bh-text-primary)]">
+                            {comment.author_id}
+                          </span>
+                          <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                            {comment.kind}
+                          </span>
+                        </div>
+                        <span className="text-[var(--bh-text-muted)] tabular-nums">
+                          {formatCommentTimestamp(comment.created_at)}
+                        </span>
+                      </div>
+                      <MarkdownView content={comment.body} compact />
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+              {commentActionError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-xs text-[#e07a63]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <span>{commentActionError}</span>
+                  {commentConflict && onRefreshBoard && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshAfterConflict()}
+                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Refresh Latest
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <textarea
+                rows={3}
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+                placeholder="Add comment or review feedback (Markdown supported)..."
+                aria-label="Comment or feedback body"
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-dept-core)]"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className="text-[10px] text-[var(--bh-text-muted)]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  Markdown supported · two-way agent inbox sync
+                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {canSendBack && (
+                    <button
+                      type="button"
+                      disabled={
+                        sendingFeedback ||
+                        postingComment ||
+                        commentBody.trim().length === 0
+                      }
+                      onClick={() => void handleSendBackWithFeedback()}
+                      className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.14)] px-3 py-1.5 text-xs font-medium text-[#e0a63e] transition-colors hover:bg-[rgba(224,166,62,0.22)] disabled:opacity-50"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {sendingFeedback ? 'Sending...' : 'Send Back with Feedback'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={
+                      postingComment ||
+                      sendingFeedback ||
+                      commentBody.trim().length === 0
+                    }
+                    onClick={() => void handlePostComment()}
+                    className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {postingComment ? 'Posting...' : 'Post Comment'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h3
@@ -379,7 +1207,10 @@ export function CardModal({
             ) : (
               <div className="space-y-2">
                 {artifacts.map((art) => {
-                  const artifactHref = `${base}/api/artifacts/${encodeURIComponent(art.id)}`;
+                  const artifactHref = buildProjectScopedUrl(
+                    `${base}/api/artifacts/${encodeURIComponent(art.id)}`,
+                    projectId,
+                  );
                   const isImage = art.mime_type.startsWith('image/');
                   return (
                     <div
