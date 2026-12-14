@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-DEFAULT_SOURCE="/Users/walter/Projects/bureauhaus-kanban/board.json"
+DEFAULT_SOURCE="${REPO_ROOT}/../bureauhaus-kanban/board.json"
 DEFAULT_DB="${REPO_ROOT}/.bureauhaus/bureauhaus.db"
 CLI_ENTRY="${REPO_ROOT}/packages/cli/dist/index.js"
 

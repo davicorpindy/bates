@@ -4,6 +4,14 @@
   "private": true,
   "description": "Local-first, passive, pull-based control plane for multi-vendor coding agents.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/davicorpindy/bureauhaus.git"
+  },
+  "homepage": "https://github.com/davicorpindy/bureauhaus#readme",
+  "bugs": {
+    "url": "https://github.com/davicorpindy/bureauhaus/issues"
+  },
   "type": "module",
   "workspaces": [
     "packages/*"
