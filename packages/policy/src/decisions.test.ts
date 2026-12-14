@@ -4,9 +4,13 @@ import {
   isBureauhausError,
   type ActorContext,
   type ErrorCode,
+  type PendingDecisionSummary,
 } from '@bureauhaus/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DefaultPolicyEvaluator } from './admission.js';
+import {
+  DefaultPolicyEvaluator,
+  findBlockingPendingDecisions,
+} from './admission.js';
 import { detectDecisionConflicts } from './conflict-detector.js';
 import { DecisionLifecycleService, findStaleDecisions } from './decisions.js';
 
@@ -628,5 +632,147 @@ describe('conflict detector, decision lifecycle & admission engine', () => {
     const allDecisions = await store.listDecisions();
     const stale = findStaleDecisions(allDecisions, '2026-12-14T00:00:00.000Z');
     expect(stale.map((d) => d.id)).toEqual(['dec_stale']);
+  });
+
+  it('findBlockingPendingDecisions and DefaultPolicyEvaluator enforce pre-work decision gate fail-closed on claim_task', async () => {
+    await store.createCard(
+      {
+        id: 'c_gate',
+        title: 'Gated card',
+        column: 'ready',
+        repo: 'bureauhaus',
+        department: 'core',
+      },
+      USER_ACTOR,
+    );
+    const card = await store.getCardOrThrow('c_gate');
+
+    const pending: PendingDecisionSummary[] = [
+      {
+        id: 'dec_global_prop',
+        title: 'Global proposed rule',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'gate',
+      },
+      {
+        id: 'dec_repo_conflict',
+        title: 'Matching repo conflict',
+        scope: 'repo',
+        scope_target: ' Bureauhaus ',
+        status: 'conflict',
+        rule_kind: 'deny',
+        rule_key: 'force-push',
+      },
+      {
+        id: 'dec_dept_match',
+        title: 'Matching department proposed',
+        scope: 'department',
+        scope_target: 'CORE',
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'lint',
+      },
+      {
+        id: 'dec_other_repo',
+        title: 'Other repo proposed',
+        scope: 'repo',
+        scope_target: 'other-repo',
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'format',
+      },
+      {
+        id: 'dec_other_dept',
+        title: 'Other department proposed',
+        scope: 'department',
+        scope_target: 'web',
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'palette',
+      },
+      {
+        id: 'dec_active_ignored',
+        title: 'Already active global',
+        scope: 'global',
+        scope_target: null,
+        status: 'active',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      },
+      {
+        id: 'dec_model_ignored',
+        title: 'Model scope proposed',
+        scope: 'model',
+        scope_target: 'flash',
+        status: 'proposed',
+        rule_kind: 'routing',
+        rule_key: 'tier',
+      },
+    ];
+
+    expect(findBlockingPendingDecisions(pending, card).map((d) => d.id)).toEqual([
+      'dec_global_prop',
+      'dec_repo_conflict',
+      'dec_dept_match',
+    ]);
+
+    // claim_task fails closed with DECISION_APPROVAL_REQUIRED when matching pending decisions exist
+    let caught: unknown;
+    try {
+      await evaluator.evaluate({
+        action: 'claim_task',
+        actor: agentActor('agent_gate'),
+        card,
+        active_decisions: [],
+        pending_decisions: pending,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(isBureauhausError(caught)).toBe(true);
+    if (isBureauhausError(caught)) {
+      expect(caught.code).toBe('DECISION_APPROVAL_REQUIRED');
+      expect(caught.statusCode).toBe(412);
+      expect(caught.details?.card_id).toBe('c_gate');
+      expect(caught.details?.pending_decision_ids).toEqual([
+        'dec_global_prop',
+        'dec_repo_conflict',
+        'dec_dept_match',
+      ]);
+    }
+
+    // Non-matching pending decisions do not block claim_task
+    const nonBlockingResult = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_gate'),
+      card,
+      active_decisions: [],
+      pending_decisions: pending.slice(3),
+    });
+    expect(nonBlockingResult.allowed).toBe(true);
+
+    // enforce_decision_gate: false bypasses the pre-work gate
+    const gateDisabledResult = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_gate'),
+      card,
+      active_decisions: [],
+      pending_decisions: pending,
+      enforce_decision_gate: false,
+    });
+    expect(gateDisabledResult.allowed).toBe(true);
+
+    // Non-claim actions (e.g. complete_task, request_review) are not blocked by pending_decisions
+    const completeResult = await evaluator.evaluate({
+      action: 'complete_task',
+      actor: agentActor('agent_gate'),
+      card,
+      active_decisions: [],
+      pending_decisions: pending,
+    });
+    expect(completeResult.allowed).toBe(true);
   });
 });
