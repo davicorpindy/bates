@@ -1,7 +1,14 @@
-import { useState } from 'react';
-import { ArrowUpCircle, Check, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUpCircle,
+  Bot,
+  Check,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+} from 'lucide-react';
 
-export const UPDATE_CLI_COMMAND = 'bureauhaus update';
+export const UPDATE_CLI_COMMAND = 'b8s update';
 
 export interface UpdateBannerInfo {
   current_version: string;
@@ -29,6 +36,15 @@ export function formatVersionTag(version: string | null | undefined): string {
     : `v${trimmed}`;
 }
 
+export function formatAskAgentUpdatePrompt(
+  latestVersion?: string | null | undefined,
+): string {
+  const versionTag = formatVersionTag(latestVersion);
+  return versionTag
+    ? `Update Bureauhaus to ${versionTag} by running ${UPDATE_CLI_COMMAND}`
+    : `Update Bureauhaus by running ${UPDATE_CLI_COMMAND}`;
+}
+
 export function resolveUpdateBannerMode(
   props: Pick<UpdateBannerProps, 'versionMismatchDetected' | 'updateInfo'>,
 ): UpdateBannerMode {
@@ -47,7 +63,18 @@ export function UpdateBanner({
   versionMismatchDetected = false,
   onReload,
 }: UpdateBannerProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<'command' | 'prompt' | null>(
+    null,
+  );
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const mode = resolveUpdateBannerMode({ versionMismatchDetected, updateInfo });
   if (mode === 'hidden') {
@@ -81,13 +108,20 @@ export function UpdateBanner({
 
   const latestTag = formatVersionTag(updateInfo?.latest_version);
   const releaseUrl = updateInfo?.release_url ?? null;
+  const askAgentPrompt = formatAskAgentUpdatePrompt(updateInfo?.latest_version);
 
-  const handleCopyCommand = () => {
+  const handleCopyText = (target: 'command' | 'prompt', text: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(UPDATE_CLI_COMMAND).then(
+      void navigator.clipboard.writeText(text).then(
         () => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1800);
+          setCopiedTarget(target);
+          if (copyTimerRef.current !== null) {
+            window.clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = window.setTimeout(() => {
+            copyTimerRef.current = null;
+            setCopiedTarget(null);
+          }, 1800);
         },
         () => undefined,
       );
@@ -117,11 +151,11 @@ export function UpdateBanner({
       ) : null}
       <button
         type="button"
-        onClick={handleCopyCommand}
+        onClick={() => handleCopyText('command', UPDATE_CLI_COMMAND)}
         className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
         title={`Copy "${UPDATE_CLI_COMMAND}"`}
       >
-        {copied ? (
+        {copiedTarget === 'command' ? (
           <>
             <Check className="h-2.5 w-2.5 text-[#2bb3a3]" />
             Copied
@@ -130,6 +164,24 @@ export function UpdateBanner({
           <>
             <Copy className="h-2.5 w-2.5" />
             {UPDATE_CLI_COMMAND}
+          </>
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => handleCopyText('prompt', askAgentPrompt)}
+        className="inline-flex items-center gap-1 rounded border border-[#2bb3a3]/40 bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[#2bb3a3] transition-colors hover:bg-[#2bb3a3]/15"
+        title={`Copy agent prompt: "${askAgentPrompt}"`}
+      >
+        {copiedTarget === 'prompt' ? (
+          <>
+            <Check className="h-2.5 w-2.5 text-[#2bb3a3]" />
+            Copied Prompt
+          </>
+        ) : (
+          <>
+            <Bot className="h-2.5 w-2.5" />
+            Ask Agent
           </>
         )}
       </button>
