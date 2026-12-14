@@ -507,7 +507,7 @@ describe('@bureauhaus/cli', () => {
     expect(verRes.code).toBe(0);
     expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
-    expect(verRes.stdout[0]).toBe('0.9.5-dev');
+    expect(verRes.stdout[0]).toBe('0.9.6-dev');
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -831,7 +831,7 @@ describe('@bureauhaus/cli', () => {
       const addr = await server.start();
       const healthRes = await fetch(`${addr.url}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.9.5-dev' });
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.9.6-dev' });
 
       const sseRes = await fetch(`${addr.url}/api/events`, {
         headers: { Authorization: 'Bearer sse-update-token' },
