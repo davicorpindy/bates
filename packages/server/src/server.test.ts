@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   EVENT_TYPES,
@@ -1060,6 +1062,7 @@ describe('@bureauhaus/server', () => {
     maxArtifactBytes?: number;
     keepaliveIntervalMs?: number;
     staticDir?: string;
+    defaultRepoPath?: string;
     mcpHandler?: (
       req: http.IncomingMessage,
       res: http.ServerResponse,
@@ -1084,6 +1087,7 @@ describe('@bureauhaus/server', () => {
       keepaliveIntervalMs: overrides?.keepaliveIntervalMs ?? 5000,
       mcpHandler: overrides?.mcpHandler,
       staticDir: overrides?.staticDir,
+      defaultRepoPath: overrides?.defaultRepoPath,
     });
     servers.push(srv);
     const addr = await srv.start();
@@ -2144,6 +2148,164 @@ describe('@bureauhaus/server', () => {
 
       sseAbort.abort();
       await sseReader.cancel().catch(() => undefined);
+    });
+
+    it('supports POST /api/releases/:id/dry-run (Bearer + 404 + plan) and executes opt-in actions on POST /api/releases/:id/ship', async () => {
+      const execFileAsync = promisify(execFile);
+      const repoDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-srv-rel-'),
+      );
+      tempDirs.push(repoDir);
+
+      await execFileAsync('git', ['init'], { cwd: repoDir });
+      await execFileAsync('git', ['config', 'user.name', 'Server Tester'], {
+        cwd: repoDir,
+      });
+      await execFileAsync(
+        'git',
+        ['config', 'user.email', 'server@example.com'],
+        { cwd: repoDir },
+      );
+      await fs.writeFile(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'srv-rel', version: '0.1.0' }, null, 2) + '\n',
+        'utf8',
+      );
+      await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+      const { port, token, store } = await createTestServer({
+        defaultRepoPath: repoDir,
+      });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const userActor: ActorContext = {
+        actor_type: 'user',
+        actor_id: 'release-pm',
+      };
+
+      await store.createCard(
+        {
+          id: 't_rel_exec',
+          title: 'Real release execution',
+          column: 'done',
+          department: 'release',
+          target_release: '0.2.0',
+          semver_bump: 'minor',
+        },
+        userActor,
+      );
+
+      const proposeRes = await fetch(`${baseUrl}/api/releases/propose`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          target_release: '0.2.0',
+          current_version: '0.1.0',
+          actor: userActor,
+        }),
+      });
+      expect(proposeRes.status).toBe(200);
+      const proposed = (await proposeRes.json()) as { release: Release };
+
+      // 401 without Bearer token on dry-run
+      const unauthDryRun = await fetch(
+        `${baseUrl}/api/releases/${encodeURIComponent(proposed.release.id)}/dry-run`,
+        { method: 'POST' },
+      );
+      expect(unauthDryRun.status).toBe(401);
+
+      // 404 when release missing
+      const missingDryRun = await fetch(
+        `${baseUrl}/api/releases/rel_missing/dry-run`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      expect(missingDryRun.status).toBe(404);
+
+      // 200 dry-run preview
+      const dryRunRes = await fetch(
+        `${baseUrl}/api/releases/${encodeURIComponent(proposed.release.id)}/dry-run`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            actions: {
+              write_changelog: true,
+              bump_package_version: true,
+              create_git_tag: true,
+            },
+          }),
+        },
+      );
+      expect(dryRunRes.status).toBe(200);
+      const dryRunBody = (await dryRunRes.json()) as {
+        plan: {
+          version: string;
+          tag_name: string;
+          current_package_version: string | null;
+          next_package_version: string;
+          git_clean: boolean;
+          tag_exists: boolean;
+          changelog_entry: string;
+        };
+      };
+      expect(dryRunBody.plan.version).toBe('0.2.0');
+      expect(dryRunBody.plan.tag_name).toBe('v0.2.0');
+      expect(dryRunBody.plan.current_package_version).toBe('0.1.0');
+      expect(dryRunBody.plan.next_package_version).toBe('0.2.0');
+      expect(dryRunBody.plan.git_clean).toBe(true);
+      expect(dryRunBody.plan.tag_exists).toBe(false);
+      expect(dryRunBody.plan.changelog_entry).toContain('t_rel_exec');
+
+      // Ship with opt-in actions
+      const shipRes = await fetch(
+        `${baseUrl}/api/releases/${encodeURIComponent(proposed.release.id)}/ship`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            tag_name: 'v0.2.0',
+            actor: userActor,
+            actions: {
+              write_changelog: true,
+              bump_package_version: true,
+              create_git_tag: true,
+            },
+          }),
+        },
+      );
+      expect(shipRes.status).toBe(200);
+      const shippedBody = (await shipRes.json()) as {
+        release: Release;
+        execution_results?: Array<{ step: string; status: string }>;
+      };
+      expect(shippedBody.release.status).toBe('shipped');
+      expect(shippedBody.execution_results).toEqual([
+        expect.objectContaining({ step: 'write_changelog', status: 'ok' }),
+        expect.objectContaining({ step: 'bump_package_version', status: 'ok' }),
+        expect.objectContaining({ step: 'create_git_tag', status: 'ok' }),
+        expect.objectContaining({
+          step: 'publish_github_release',
+          status: 'skipped',
+        }),
+      ]);
+
+      const { stdout: tagOut } = await execFileAsync('git', ['tag', '-l'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      });
+      expect(tagOut.trim()).toBe('v0.2.0');
     });
   });
 });

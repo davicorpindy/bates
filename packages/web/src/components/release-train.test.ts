@@ -299,6 +299,15 @@ describe('ReleaseTrain static markup rendering', () => {
     expect(markup).toContain('Human Operator Gate');
     expect(markup).toContain('Release Locked');
     expect(markup).toContain('Operator Bearer Ready');
+
+    // What Ship Executes dry-run checklist panel on planned/proposed releases
+    expect(markup).toContain('What Ship Executes');
+    expect(markup).toContain('Lock milestone in Bureauhaus ledger (SQLite + SSE + Bayer dither)');
+    expect(markup).toContain('Update CHANGELOG.md');
+    expect(markup).toContain('Bump package.json version');
+    expect(markup).toContain('Commit &amp; create annotated Git tag');
+    expect(markup).toContain('Publish GitHub Release (gh release create)');
+    expect(markup).toContain('Preview Dry-Run');
   });
 
   it('shows Bearer Token Unset notice when no bearerToken prop is provided', () => {
