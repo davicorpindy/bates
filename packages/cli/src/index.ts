@@ -33,6 +33,7 @@ import {
   BUREAUHAUS_SERVER_VERSION,
   createBureauhausServer,
   generateBearerToken,
+  loadOrCreateAuthToken,
   type BureauhausServer,
 } from '@bureauhaus/server';
 import {
@@ -239,6 +240,13 @@ async function runServe(
     : resolveAutoStaticDir(cwd);
 
   await fs.mkdir(artifactsDir, { recursive: true });
+  const envToken = process.env.BUREAUHAUS_TOKEN?.trim();
+  const bearerToken =
+    values.token !== undefined && values.token.length > 0
+      ? values.token
+      : envToken && envToken.length > 0
+        ? envToken
+        : await loadOrCreateAuthToken(path.dirname(dbPath));
   const store = openStore(dbPath);
 
   let server: BureauhausServer | undefined;
@@ -253,7 +261,7 @@ async function runServe(
     artifactsDir,
     host: values.host,
     port,
-    bearerToken: values.token,
+    bearerToken,
     mcpHandler,
     staticDir,
   });

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { errors } from '@bureauhaus/core';
 
 export const DEFAULT_BIND_HOST = '127.0.0.1' as const;
@@ -169,11 +171,75 @@ export function validateOriginHeader(
   }
 }
 
+const AUTH_TOKEN_FILENAME = 'auth-token';
+const HEX_TOKEN_PATTERN = /^[0-9a-f]+$/i;
+
 /**
  * Generates a cryptographically random 32-byte hex bearer token.
  */
 export function generateBearerToken(): string {
   return crypto.randomBytes(32).toString('hex');
+}
+
+/**
+ * Loads a persisted hex bearer token from `<stateDir>/auth-token` if present
+ * and valid, or atomically creates one with mode `0o600`.
+ */
+export async function loadOrCreateAuthToken(stateDir: string): Promise<string> {
+  const tokenPath = path.join(stateDir, AUTH_TOKEN_FILENAME);
+  try {
+    const raw = await fs.readFile(tokenPath, 'utf8');
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && HEX_TOKEN_PATTERN.test(trimmed)) {
+      return trimmed;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  await fs.mkdir(stateDir, { recursive: true });
+  const token = generateBearerToken();
+  const tmpPath = path.join(
+    stateDir,
+    `.${AUTH_TOKEN_FILENAME}.${String(process.pid)}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    await fs.writeFile(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(tmpPath, 0o600);
+    await fs.rename(tmpPath, tokenPath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return token;
+}
+
+function escapeHtmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Safely escapes and injects `<meta name="bureauhaus-token" content="...">` into
+ * local SPA HTML right before `</head>` (or at the start if no `</head>`).
+ */
+export function injectLocalAuthBootstrapMeta(
+  html: string,
+  bearerToken: string,
+): string {
+  const metaTag = `<meta name="bureauhaus-token" content="${escapeHtmlAttribute(bearerToken)}">`;
+  const headCloseMatch = /<\/head>/i.exec(html);
+  if (headCloseMatch && headCloseMatch.index !== undefined) {
+    const idx = headCloseMatch.index;
+    return `${html.slice(0, idx)}${metaTag}${html.slice(idx)}`;
+  }
+  return `${metaTag}${html}`;
 }
 
 function sha256Digest(value: string): Buffer {
