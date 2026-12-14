@@ -7,7 +7,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DefaultDagEngine,
   EVENT_TYPES,
+  GitReceiptVerifier,
+  SqliteStore,
   errors,
   type ActorContext,
   type AddDependencyInput,
@@ -2371,6 +2374,223 @@ describe('@bureauhaus/server', () => {
 
       sseAbort.abort();
       await reader.cancel().catch(() => undefined);
+    });
+  });
+
+  describe('Work-hours metrics (GET /api/metrics/work-hours) & recent events backfill', () => {
+    it('returns filtered work-hours metrics with summary totals from SqliteStore', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-metrics-'));
+      tempDirs.push(dir);
+      const dbPath = path.join(dir, 'bureauhaus.db');
+      const artifactsDir = path.join(dir, 'artifacts');
+
+      const sqliteStore = new SqliteStore(dbPath, {
+        dag_engine: new DefaultDagEngine(),
+        receipt_verifier: new GitReceiptVerifier(),
+      });
+      const srv = createBureauhausServer({
+        store: sqliteStore,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+      });
+      servers.push(srv);
+
+      const actorA: ActorContext = {
+        actor_type: 'agent',
+        actor_id: 'agent-core',
+        session_id: 'sess-core',
+      };
+      const actorB: ActorContext = {
+        actor_type: 'agent',
+        actor_id: 'agent-qa',
+        session_id: 'sess-qa',
+      };
+      const userActor: ActorContext = {
+        actor_type: 'user',
+        actor_id: 'operator',
+      };
+
+      await sqliteStore.createCard(
+        {
+          id: 'm_1',
+          title: 'Core release 1 card',
+          department: 'core',
+          target_release: 'v0.1.0',
+        },
+        userActor,
+      );
+      await sqliteStore.createCard(
+        {
+          id: 'm_2',
+          title: 'QA release 2 card',
+          department: 'qa',
+          target_release: 'v0.2.0',
+        },
+        userActor,
+      );
+
+      const claim1 = await sqliteStore.claimCard(
+        { card_id: 'm_1', agent_id: 'agent-core', session_id: 'sess-core' },
+        actorA,
+      );
+      await sqliteStore.heartbeatLease(
+        {
+          card_id: 'm_1',
+          agent_id: 'agent-core',
+          session_id: 'sess-core',
+          lease_token: claim1.lease_token,
+          work_state: 'working',
+        },
+        actorA,
+      );
+      await sqliteStore.completeCard(
+        {
+          card_id: 'm_1',
+          agent_id: 'agent-core',
+          session_id: 'sess-core',
+          lease_token: claim1.lease_token,
+          receipt: {
+            branch: 'feat/m_1',
+            commit_shas: ['deadbeef'],
+            test_command: 'echo ok',
+            test_exit_code: 0,
+          },
+        },
+        actorA,
+      );
+
+      await sqliteStore.claimCard(
+        { card_id: 'm_2', agent_id: 'agent-qa', session_id: 'sess-qa' },
+        actorB,
+      );
+
+      const addr = await srv.start();
+      try {
+        const allRes = await fetch(`${addr.url}/api/metrics/work-hours`);
+        expect(allRes.status).toBe(200);
+        const allBody = (await allRes.json()) as {
+          cards: Array<{ card_id: string }>;
+          summary: {
+            total_elapsed_ms: number;
+            total_active_work_ms: number;
+            total_waiting_ms: number;
+            card_count: number;
+          };
+        };
+        expect(allBody.cards.map((c) => c.card_id)).toEqual(['m_1', 'm_2']);
+        expect(allBody.summary.card_count).toBe(2);
+        expect(allBody.summary.total_elapsed_ms).toBeGreaterThanOrEqual(0);
+        expect(allBody.summary.total_active_work_ms).toBeGreaterThanOrEqual(0);
+        expect(allBody.summary.total_waiting_ms).toBeGreaterThanOrEqual(0);
+
+        const deptRes = await fetch(
+          `${addr.url}/api/metrics/work-hours?department=core&agent_id=agent-core`,
+        );
+        expect(deptRes.status).toBe(200);
+        const deptBody = (await deptRes.json()) as {
+          cards: Array<{ card_id: string }>;
+          summary: { card_count: number };
+        };
+        expect(deptBody.cards.map((c) => c.card_id)).toEqual(['m_1']);
+        expect(deptBody.summary.card_count).toBe(1);
+
+        const releaseRes = await fetch(
+          `${addr.url}/api/metrics/work-hours?target_release=v0.2.0`,
+        );
+        expect(releaseRes.status).toBe(200);
+        const releaseBody = (await releaseRes.json()) as {
+          cards: Array<{ card_id: string }>;
+          summary: { card_count: number };
+        };
+        expect(releaseBody.cards.map((c) => c.card_id)).toEqual(['m_2']);
+        expect(releaseBody.summary.card_count).toBe(1);
+
+        const invalidRes = await fetch(
+          `${addr.url}/api/metrics/work-hours?column=not-a-column`,
+        );
+        expect(invalidRes.status).toBe(400);
+      } finally {
+        await srv.stop();
+        await sqliteStore.close();
+      }
+    });
+
+    it('backfills recent ledger events on GET /api/events (JSON) and GET /api/board (recent_events) with default 50 and max 200 limits', async () => {
+      const { port, store, token } = await createTestServer();
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const actor: ActorContext = { actor_type: 'user', actor_id: 'operator' };
+
+      // Create 210 events
+      for (let i = 1; i <= 210; i += 1) {
+        await store.appendEvent({
+          event_type: EVENT_TYPES.CARD_PROGRESS,
+          entity_type: 'card',
+          entity_id: `c_${String(i)}`,
+          actor,
+          payload_json: JSON.stringify({ index: i }),
+        });
+      }
+
+      // 1. GET /api/events?limit=10 -> latest 10 events descending (210..201)
+      const limitedRes = await fetch(`${baseUrl}/api/events?limit=10`);
+      expect(limitedRes.status).toBe(200);
+      expect(limitedRes.headers.get('content-type')).toContain('application/json');
+      const limitedBody = (await limitedRes.json()) as {
+        events: EventRecord[];
+        latest_event_seq: number;
+      };
+      expect(limitedBody.latest_event_seq).toBe(210);
+      expect(limitedBody.events).toHaveLength(10);
+      expect(limitedBody.events[0]?.seq).toBe(210);
+      expect(limitedBody.events[9]?.seq).toBe(201);
+
+      // 2. GET /api/events with Accept: application/json -> default limit 50 (210..161)
+      const acceptJsonRes = await fetch(`${baseUrl}/api/events`, {
+        headers: { Accept: 'application/json' },
+      });
+      expect(acceptJsonRes.status).toBe(200);
+      const acceptJsonBody = (await acceptJsonRes.json()) as {
+        events: EventRecord[];
+        latest_event_seq: number;
+      };
+      expect(acceptJsonBody.events).toHaveLength(50);
+      expect(acceptJsonBody.events[0]?.seq).toBe(210);
+      expect(acceptJsonBody.events[49]?.seq).toBe(161);
+
+      // 3. GET /api/events?limit=500 -> clamped to max 200 (210..11)
+      const cappedRes = await fetch(`${baseUrl}/api/events?limit=500`);
+      expect(cappedRes.status).toBe(200);
+      const cappedBody = (await cappedRes.json()) as { events: EventRecord[] };
+      expect(cappedBody.events).toHaveLength(200);
+      expect(cappedBody.events[0]?.seq).toBe(210);
+      expect(cappedBody.events[199]?.seq).toBe(11);
+
+      // 4. GET /api/events?limit=0 -> 400 validation error
+      const invalidLimitRes = await fetch(`${baseUrl}/api/events?limit=0`);
+      expect(invalidLimitRes.status).toBe(400);
+
+      // 5. GET /api/board includes recent_events (default 50)
+      const createRes = await fetch(`${baseUrl}/api/cards`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: 'c_recent', title: 'Recent event card' }),
+      });
+      expect(createRes.status).toBe(201);
+
+      const boardRes = await fetch(`${baseUrl}/api/board`);
+      expect(boardRes.status).toBe(200);
+      const boardBody = (await boardRes.json()) as {
+        latest_event_seq: number;
+        recent_events: EventRecord[];
+      };
+      expect(boardBody.latest_event_seq).toBe(211);
+      expect(boardBody.recent_events).toHaveLength(50);
+      expect(boardBody.recent_events[0]?.seq).toBe(211);
+      expect(boardBody.recent_events[0]?.event_type).toBe('card.created');
     });
   });
 });

@@ -9,6 +9,7 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   isBureauhausError,
+  registerProject,
 } from '@bureauhaus/core';
 import { ProjectStoreManager } from './project-manager.js';
 import { createBureauhausServer } from './server.js';
@@ -455,6 +456,88 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(missingB.status).toBe(404);
     } finally {
       await srv.stop();
+      await storeA.close();
+    }
+  });
+
+  it('does not hijack an already-set active_project_id on startup and infers project name from package.json in addProject', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-no-hijack-');
+    const registryPath = path.join(dir, 'projects.json');
+    const repoA = path.join(dir, 'repo-alpha');
+    const repoB = path.join(dir, 'repo-beta');
+    const repoC = path.join(dir, 'repo-gamma-dir');
+    await fs.mkdir(repoA, { recursive: true });
+    await fs.mkdir(repoB, { recursive: true });
+    await fs.mkdir(repoC, { recursive: true });
+    await fs.writeFile(
+      path.join(repoC, 'package.json'),
+      JSON.stringify({ name: '@acme/gamma-app' }),
+      'utf8',
+    );
+
+    const dbB = path.join(repoB, '.bureauhaus', 'bureauhaus.db');
+    const storeB = new SqliteStore(dbB, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const actor = { actor_type: 'user', actor_id: 'operator' } as const;
+    await storeB.upsertBoardMeta({ id: 'default', name: 'Beta Board' }, actor);
+    await storeB.createCard({ id: 'beta_1', title: 'Beta Active Card' }, actor);
+    await storeB.close();
+
+    // Pre-seed registry with repoB as active project
+    await registerProject(
+      {
+        repoPath: repoB,
+        name: 'Beta',
+        activate: true,
+      },
+      registryPath,
+    );
+
+    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
+    const storeA = new SqliteStore(dbA, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    await storeA.upsertBoardMeta({ id: 'default', name: 'Alpha Board' }, actor);
+
+    const manager = new ProjectStoreManager({
+      store: storeA,
+      artifactsDir: path.join(repoA, '.bureauhaus', 'artifacts'),
+      maxArtifactBytes: 1024 * 1024,
+      defaultActor: actor,
+      enableProjectRegistry: true,
+      projectsRegistryPath: registryPath,
+      defaultProjectId: 'repo-alpha',
+      defaultProjectName: 'Alpha',
+      defaultRepoPath: repoA,
+      defaultDbPath: dbA,
+    });
+
+    try {
+      // Starting manager with repoA must preserve repo-beta as active_project_id
+      const listed = await manager.listProjects();
+      expect(listed.active_project_id).toBe('repo-beta');
+      expect(listed.projects.map((p) => p.id)).toEqual(['repo-beta', 'repo-alpha']);
+
+      const defaultResolved = await manager.resolveProjectContext(
+        fakeRequest(),
+        new URL('http://127.0.0.1/api/cards'),
+      );
+      expect(defaultResolved.id).toBe('repo-beta');
+      expect((await defaultResolved.store.listCards()).map((c) => c.id)).toEqual(['beta_1']);
+
+      // addProject without input.name infers name via inferProjectName(resolvedRepoPath)
+      const added = await manager.addProject({ repo_path: repoC });
+      expect(added.project.name).toBe('gamma-app');
+      const ctxC = await manager.resolveProjectContext(
+        fakeRequest(),
+        new URL(`http://127.0.0.1/api/board?project=${encodeURIComponent(added.project.id)}`),
+      );
+      expect((await ctxC.store.getBoardMeta())?.name).toBe('gamma-app');
+    } finally {
+      await manager.close();
       await storeA.close();
     }
   });
