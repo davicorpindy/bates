@@ -253,7 +253,10 @@ describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracl
     execFileSync(
       process.execPath,
       [CLI_ENTRY_PATH, 'init', '--dir', dbDir, '--db', dbPath, '--name', 'E2E Stdio'],
-      { encoding: 'utf8' },
+      {
+        encoding: 'utf8',
+        env: { ...process.env, BUREAUHAUS_NO_PROJECT_REGISTRY: '1' },
+      },
     );
 
     const transport = new StdioClientTransport({

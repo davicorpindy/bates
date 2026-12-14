@@ -358,6 +358,72 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect((listA.json as Array<{ id: string }>).map((c) => c.id)).toEqual(['c_a']);
       expect((listB.json as Array<{ id: string }>).map((c) => c.id)).toEqual(['c_b']);
 
+      const commentB = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        '/api/cards/c_b/comments?project=srv-b',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { body: 'Project B scoped comment' },
+      );
+      expect(commentB.status).toBe(201);
+
+      const getCommentsB = await dispatchInProcessHttp(
+        srv.server,
+        'GET',
+        '/api/cards/c_b/comments?project=srv-b',
+      );
+      expect(getCommentsB.status).toBe(200);
+      expect(
+        (getCommentsB.json as { comments: Array<{ body: string }> }).comments.map((c) => c.body),
+      ).toEqual(['Project B scoped comment']);
+
+      const getCommentsWrongProject = await dispatchInProcessHttp(
+        srv.server,
+        'GET',
+        '/api/cards/c_b/comments?project=srv-a',
+      );
+      expect(getCommentsWrongProject.status).toBe(404);
+
+      const moveBToReview = await dispatchInProcessHttp(
+        srv.server,
+        'PATCH',
+        '/api/cards/c_b?project=srv-b',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { expected_version: 1, column: 'review' },
+      );
+      expect(moveBToReview.status).toBe(200);
+
+      const feedbackWrongProject = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        '/api/cards/c_b/feedback?project=srv-a',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { body: 'Wrong project' },
+      );
+      expect(feedbackWrongProject.status).toBe(404);
+
+      const feedbackB = await dispatchInProcessHttp(
+        srv.server,
+        'POST',
+        '/api/cards/c_b/feedback?project=srv-b',
+        {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        { body: 'Needs retry in B' },
+      );
+      expect(feedbackB.status).toBe(200);
+      expect((feedbackB.json as { card: { column: string } }).card.column).toBe('ready');
+
       const switchRes = await dispatchInProcessHttp(
         srv.server,
         'POST',

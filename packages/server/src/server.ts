@@ -752,6 +752,7 @@ export function createBureauhausServer(
     if (commentsMatch && commentsMatch[1]) {
       const cardId = decodePathParam(commentsMatch[1]);
       if (method === 'GET') {
+        const ctx = await projectManager.resolveProjectContext(req, requestUrl);
         const sinceSeq = parseOptionalIntParam(
           requestUrl.searchParams.get('since_seq'),
           'since_seq',
@@ -761,12 +762,13 @@ export function createBureauhausServer(
             since_seq: sinceSeq,
           });
         }
-        await options.store.getCardOrThrow(cardId);
-        const comments = await options.store.listCardComments(cardId, sinceSeq);
+        await ctx.store.getCardOrThrow(cardId);
+        const comments = await ctx.store.listCardComments(cardId, sinceSeq);
         sendJson(res, 200, { comments });
         return;
       }
       if (method === 'POST') {
+        const ctx = await projectManager.resolveProjectContext(req, requestUrl);
         const rawBody = await readJsonBody(req, maxBodyBytes);
         const parsed = CreateCommentBodySchema.safeParse(rawBody);
         if (!parsed.success) {
@@ -776,8 +778,8 @@ export function createBureauhausServer(
           );
         }
         const effectiveActor = parsed.data.actor ?? defaultActor;
-        const seqBefore = await options.store.getLatestEventSeq();
-        const result = await options.store.commentOnCard(
+        const seqBefore = await ctx.store.getLatestEventSeq();
+        const result = await ctx.store.commentOnCard(
           {
             card_id: cardId,
             body: parsed.data.body,
@@ -791,10 +793,10 @@ export function createBureauhausServer(
           },
           effectiveActor,
         );
-        const newEvents = await options.store.listEventsSince(seqBefore);
+        const newEvents = await ctx.store.listEventsSince(seqBefore);
         for (const event of newEvents) {
           if (event.seq <= result.event_seq) {
-            sseHub.broadcast(event);
+            ctx.sseHub.broadcast(event);
           }
         }
         const comment: CardComment = {
@@ -814,6 +816,7 @@ export function createBureauhausServer(
 
     const feedbackMatch = /^\/api\/cards\/([^/]+)\/feedback$/.exec(pathname);
     if (method === 'POST' && feedbackMatch && feedbackMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const cardId = decodePathParam(feedbackMatch[1]);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = SendBackFeedbackBodySchema.safeParse(rawBody);
@@ -824,8 +827,8 @@ export function createBureauhausServer(
         );
       }
       const effectiveActor = parsed.data.actor ?? defaultActor;
-      const seqBefore = await options.store.getLatestEventSeq();
-      const result = await options.store.sendBackWithFeedback(
+      const seqBefore = await ctx.store.getLatestEventSeq();
+      const result = await ctx.store.sendBackWithFeedback(
         {
           card_id: cardId,
           body: parsed.data.body,
@@ -838,10 +841,10 @@ export function createBureauhausServer(
         },
         effectiveActor,
       );
-      const newEvents = await options.store.listEventsSince(seqBefore);
+      const newEvents = await ctx.store.listEventsSince(seqBefore);
       for (const event of newEvents) {
         if (event.seq <= result.event_seq) {
-          sseHub.broadcast(event);
+          ctx.sseHub.broadcast(event);
         }
       }
       sendJson(res, 200, result);

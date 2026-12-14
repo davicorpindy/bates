@@ -95,13 +95,14 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
 
       applyMigrations(db, { dbPath, migrations: extendedMigrations });
 
-      // Live DB now has 002_add_notes applied
+      // Live DB now has 002_add_notes applied alongside base MIGRATIONS
+      const baseMigrationIds = MIGRATIONS.map((m) => m.id);
       const appliedIds = (
         db.prepare('SELECT id FROM schema_migrations ORDER BY id ASC').all() as Array<{
           id: string;
         }>
       ).map((r) => r.id);
-      expect(appliedIds).toEqual(['001_init', '002_add_notes']);
+      expect(appliedIds).toEqual([...baseMigrationIds, '002_add_notes'].sort());
 
       const noteRow = db
         .prepare("SELECT body FROM migration_notes WHERE id = 'n1'")
@@ -125,7 +126,7 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
           .prepare('SELECT id FROM schema_migrations ORDER BY id ASC')
           .all() as Array<{ id: string }>
       ).map((r) => r.id);
-      expect(backupMigrations).toEqual(['001_init']);
+      expect(backupMigrations).toEqual([...MIGRATIONS.map((m) => m.id)].sort());
 
       // Verify pre-migration rows (including WAL-flushed row) are readable in the backup
       const cardIds = (
