@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { errors } from '@bureauhaus/core';
 
@@ -113,7 +114,7 @@ export function validateHostHeader(
 /**
  * Parses and normalizes an exact loopback HTTP origin, or returns null if invalid.
  */
-function normalizeLoopbackOrigin(origin: string): string | null {
+export function normalizeLoopbackOrigin(origin: string): string | null {
   if (origin.length === 0 || origin !== origin.trim()) {
     return null;
   }
@@ -173,12 +174,140 @@ export function validateOriginHeader(
 
 const AUTH_TOKEN_FILENAME = 'auth-token';
 const HEX_TOKEN_PATTERN = /^[0-9a-f]+$/i;
+const ALLOWED_LOCAL_FETCH_SITES: ReadonlySet<string> = new Set([
+  'same-origin',
+  'none',
+]);
+
+/**
+ * Returns true if the socket remote address is strictly loopback
+ * (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`).
+ */
+export function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
+  if (remoteAddress === undefined) {
+    return false;
+  }
+  const normalized = remoteAddress.trim().toLowerCase();
+  return (
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '::ffff:127.0.0.1'
+  );
+}
+
+/**
+ * Resolves the global user-level auth token directory from an explicit override,
+ * `BUREAUHAUS_AUTH_TOKEN_DIR`, or `~/.bureauhaus`.
+ */
+export function resolveGlobalAuthTokenDir(overrideDir?: string): string {
+  const explicit = overrideDir?.trim();
+  if (explicit !== undefined && explicit.length > 0) {
+    return path.resolve(explicit);
+  }
+  const envDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR?.trim();
+  if (envDir !== undefined && envDir.length > 0) {
+    return path.resolve(envDir);
+  }
+  return path.join(os.homedir(), '.bureauhaus');
+}
+
+export interface LocalTokenRequestCheckInput {
+  remoteAddress: string | undefined;
+  hostHeader: string | undefined;
+  originHeader: string | undefined;
+  secFetchSiteHeader: string | string[] | undefined;
+  boundPort: number | null;
+}
+
+/**
+ * Fails closed unless the request originates from loopback and passes strict
+ * same-origin (`Host`, `Origin`, `Sec-Fetch-Site`) checks.
+ */
+export function validateLocalTokenSameOrigin(
+  input: LocalTokenRequestCheckInput,
+): void {
+  if (!isLoopbackRemoteAddress(input.remoteAddress)) {
+    throw errors.forbiddenOrigin(
+      'Local token endpoint is restricted to loopback connections',
+      { remote_address: input.remoteAddress ?? null },
+    );
+  }
+
+  const allowedPorts = input.boundPort !== null ? [input.boundPort] : undefined;
+  const parsedHost = validateHostHeader(input.hostHeader, allowedPorts);
+
+  if (input.secFetchSiteHeader !== undefined) {
+    const rawSite = Array.isArray(input.secFetchSiteHeader)
+      ? input.secFetchSiteHeader[0]
+      : input.secFetchSiteHeader;
+    const normalizedSite = rawSite?.trim().toLowerCase() ?? '';
+    if (!ALLOWED_LOCAL_FETCH_SITES.has(normalizedSite)) {
+      throw errors.forbiddenOrigin(
+        `Cross-site Sec-Fetch-Site "${rawSite ?? ''}" blocked on local token endpoint`,
+        { sec_fetch_site: rawSite ?? null },
+      );
+    }
+  }
+
+  if (input.originHeader !== undefined) {
+    const normalizedOrigin = normalizeLoopbackOrigin(input.originHeader);
+    if (normalizedOrigin === null) {
+      throw errors.forbiddenOrigin(
+        `Forbidden Origin header "${input.originHeader}" on local token endpoint`,
+        { origin: input.originHeader },
+      );
+    }
+
+    const expectedPort = input.boundPort ?? parsedHost.port;
+    const allowedSameOrigins = new Set<string>();
+    const loopbackHosts = ['127.0.0.1', 'localhost', '[::1]'] as const;
+    if (expectedPort !== null) {
+      for (const h of loopbackHosts) {
+        allowedSameOrigins.add(`http://${h}:${String(expectedPort)}`);
+        if (expectedPort === 80) {
+          allowedSameOrigins.add(`http://${h}`);
+        }
+      }
+    } else {
+      for (const h of loopbackHosts) {
+        allowedSameOrigins.add(`http://${h}`);
+        allowedSameOrigins.add(`http://${h}:80`);
+      }
+    }
+
+    if (!allowedSameOrigins.has(normalizedOrigin)) {
+      throw errors.forbiddenOrigin(
+        `Origin "${input.originHeader}" does not match server loopback origin`,
+        { origin: input.originHeader, expected_port: expectedPort },
+      );
+    }
+  }
+}
 
 /**
  * Generates a cryptographically random 32-byte hex bearer token.
  */
 export function generateBearerToken(): string {
   return crypto.randomBytes(32).toString('hex');
+}
+
+async function writeAuthTokenAtomic(stateDir: string): Promise<string> {
+  await fs.mkdir(stateDir, { recursive: true });
+  const tokenPath = path.join(stateDir, AUTH_TOKEN_FILENAME);
+  const token = generateBearerToken();
+  const tmpPath = path.join(
+    stateDir,
+    `.${AUTH_TOKEN_FILENAME}.${String(process.pid)}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    await fs.writeFile(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(tmpPath, 0o600);
+    await fs.rename(tmpPath, tokenPath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return token;
 }
 
 /**
@@ -200,21 +329,15 @@ export async function loadOrCreateAuthToken(stateDir: string): Promise<string> {
     }
   }
 
-  await fs.mkdir(stateDir, { recursive: true });
-  const token = generateBearerToken();
-  const tmpPath = path.join(
-    stateDir,
-    `.${AUTH_TOKEN_FILENAME}.${String(process.pid)}.${crypto.randomBytes(6).toString('hex')}.tmp`,
-  );
-  try {
-    await fs.writeFile(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
-    await fs.chmod(tmpPath, 0o600);
-    await fs.rename(tmpPath, tokenPath);
-  } catch (error) {
-    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-  return token;
+  return writeAuthTokenAtomic(stateDir);
+}
+
+/**
+ * Atomically rotates the persisted hex bearer token at `<stateDir>/auth-token`
+ * with mode `0o600`.
+ */
+export async function rotateAuthToken(stateDir: string): Promise<string> {
+  return writeAuthTokenAtomic(stateDir);
 }
 
 function escapeHtmlAttribute(value: string): string {

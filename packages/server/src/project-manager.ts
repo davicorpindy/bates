@@ -7,6 +7,7 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   errors,
+  inferProjectName,
   loadProjectsRegistry,
   registerProject,
   setActiveProject,
@@ -120,6 +121,31 @@ interface WalTailerState {
   timer: NodeJS.Timeout | null;
 }
 
+interface RegistrySignature {
+  full: string;
+  projectsKey: string;
+  activeProjectId: string | null;
+}
+
+function computeRegistrySignature(registry: ProjectsRegistry): RegistrySignature {
+  return {
+    full: JSON.stringify({
+      active_project_id: registry.active_project_id,
+      projects: registry.projects,
+    }),
+    projectsKey: JSON.stringify(
+      registry.projects.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        repo_path: entry.repo_path,
+        db_path: entry.db_path,
+        artifacts_dir: entry.artifacts_dir,
+      })),
+    ),
+    activeProjectId: registry.active_project_id,
+  };
+}
+
 /**
  * Manages the active/default project store plus lazily opened child project
  * SQLite stores, artifact directories, and SSE hubs backed by `projects.json`.
@@ -139,6 +165,13 @@ export class ProjectStoreManager {
   private readonly tailers = new Map<ProjectContext, WalTailerState>();
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
   private defaultSeeded = false;
+  private lastRegistrySignature: string | null = null;
+  private lastRegistryProjectsKey: string | null = null;
+  private lastActiveProjectId: string | null = null;
+  private registryInitPromise: Promise<void> | null = null;
+  private registryPollTimer: NodeJS.Timeout | null = null;
+  private registryPolling = false;
+  private closed = false;
 
   constructor(options: ProjectStoreManagerOptions) {
     this.useRegistry =
@@ -185,6 +218,125 @@ export class ProjectStoreManager {
       initialMcpHandler: options.mcpHandler,
     });
     this.openedContexts.set(defaultId, this.defaultContext);
+
+    if (this.useRegistry && this.walPollIntervalMs > 0) {
+      this.startRegistryWatcher();
+    }
+  }
+
+  private recordRegistryState(
+    registry: ProjectsRegistry,
+    precomputed?: RegistrySignature,
+  ): void {
+    const sig = precomputed ?? computeRegistrySignature(registry);
+    this.lastRegistrySignature = sig.full;
+    this.lastRegistryProjectsKey = sig.projectsKey;
+    this.lastActiveProjectId = sig.activeProjectId;
+  }
+
+  private hasAnySseClients(): boolean {
+    for (const ctx of this.openedContexts.values()) {
+      if (ctx.sseHub.getClientCount() > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private broadcastRegistryEvent(
+    eventType: 'projects.changed' | 'project.switched',
+    payload: Record<string, unknown>,
+  ): void {
+    const seenHubs = new Set<SseHub>();
+    const enrichedPayload = {
+      event_type: eventType,
+      ...payload,
+      timestamp: new Date().toISOString(),
+    };
+    for (const ctx of this.openedContexts.values()) {
+      if (seenHubs.has(ctx.sseHub)) {
+        continue;
+      }
+      seenHubs.add(ctx.sseHub);
+      ctx.sseHub.broadcastCustomEvent(eventType, enrichedPayload);
+    }
+  }
+
+  private startRegistryWatcher(): void {
+    this.registryInitPromise = Promise.resolve()
+      .then(() => loadProjectsRegistry(this.projectsRegistryPath))
+      .then((registry) => {
+        if (!this.closed && this.lastRegistrySignature === null) {
+          this.recordRegistryState(registry);
+        }
+      })
+      .catch(() => undefined);
+
+    this.registryPollTimer = setInterval(() => {
+      void this.pollRegistry();
+    }, this.walPollIntervalMs);
+    this.registryPollTimer.unref();
+  }
+
+  private async pollRegistry(): Promise<void> {
+    if (this.closed || this.registryPolling || !this.hasAnySseClients()) {
+      return;
+    }
+    this.registryPolling = true;
+    try {
+      if (this.registryInitPromise !== null) {
+        await this.registryInitPromise;
+        this.registryInitPromise = null;
+      }
+      if (this.closed || !this.hasAnySseClients()) {
+        return;
+      }
+
+      const registry = await loadProjectsRegistry(this.projectsRegistryPath);
+      if (this.closed) {
+        return;
+      }
+
+      const nextSig = computeRegistrySignature(registry);
+      if (this.lastRegistrySignature === null) {
+        this.recordRegistryState(registry, nextSig);
+        return;
+      }
+
+      if (nextSig.full === this.lastRegistrySignature) {
+        return;
+      }
+
+      if (nextSig.projectsKey !== this.lastRegistryProjectsKey) {
+        this.broadcastRegistryEvent('projects.changed', {
+          active_project_id: registry.active_project_id,
+          projects: registry.projects,
+          source: 'external',
+        });
+      } else if (nextSig.activeProjectId !== this.lastActiveProjectId) {
+        const activeProject =
+          registry.projects.find((entry) => entry.id === registry.active_project_id) ??
+          null;
+        this.broadcastRegistryEvent('project.switched', {
+          active_project_id: registry.active_project_id,
+          project: activeProject,
+          projects: registry.projects,
+          source: 'external',
+        });
+      } else {
+        this.broadcastRegistryEvent('projects.changed', {
+          active_project_id: registry.active_project_id,
+          projects: registry.projects,
+          source: 'external',
+        });
+      }
+
+      this.recordRegistryState(registry, nextSig);
+    } catch {
+      // Keep registry watcher resilient across transient mid-write or I/O errors
+    } finally {
+      this.registryPolling = false;
+    }
   }
 
   private createProjectContext(params: {
@@ -363,6 +515,10 @@ export class ProjectStoreManager {
   }
 
   private async loadSyncedRegistry(): Promise<ProjectsRegistry> {
+    if (this.registryInitPromise !== null) {
+      await this.registryInitPromise;
+      this.registryInitPromise = null;
+    }
     let registry = await loadProjectsRegistry(this.projectsRegistryPath);
     if (!this.defaultSeeded) {
       this.defaultSeeded = true;
@@ -384,7 +540,12 @@ export class ProjectStoreManager {
         if (!this.openedContexts.has(seeded.project.id)) {
           this.openedContexts.set(seeded.project.id, this.defaultContext);
         }
+        this.recordRegistryState(registry);
+      } else if (this.lastRegistrySignature === null) {
+        this.recordRegistryState(registry);
       }
+    } else if (this.lastRegistrySignature === null) {
+      this.recordRegistryState(registry);
     }
     return registry;
   }
@@ -547,7 +708,7 @@ export class ProjectStoreManager {
     }
 
     const projectName =
-      normalizeOptional(input.name) ?? (path.basename(resolvedRepoPath) || 'Bureauhaus');
+      normalizeOptional(input.name) ?? inferProjectName(resolvedRepoPath);
 
     const matchesDefault =
       (this.defaultContext.repoPath.length > 0 &&
@@ -567,6 +728,13 @@ export class ProjectStoreManager {
         this.projectsRegistryPath,
       );
       this.openedContexts.set(project.id, this.defaultContext);
+      this.recordRegistryState(registry);
+      this.broadcastRegistryEvent('projects.changed', {
+        active_project_id: registry.active_project_id,
+        project,
+        projects: registry.projects,
+        source: 'api',
+      });
       return { project, registry };
     }
 
@@ -614,6 +782,14 @@ export class ProjectStoreManager {
         await store.close();
       }
 
+      this.recordRegistryState(registry);
+      this.broadcastRegistryEvent('projects.changed', {
+        active_project_id: registry.active_project_id,
+        project,
+        projects: registry.projects,
+        source: 'api',
+      });
+
       return { project, registry };
     } catch (error) {
       await store.close().catch(() => undefined);
@@ -645,6 +821,13 @@ export class ProjectStoreManager {
       this.projectsRegistryPath,
     );
     await this.getOrOpenContext(project);
+    this.recordRegistryState(registry);
+    this.broadcastRegistryEvent('project.switched', {
+      active_project_id: registry.active_project_id ?? project.id,
+      project,
+      projects: registry.projects,
+      source: 'api',
+    });
 
     return {
       active_project_id: registry.active_project_id ?? project.id,
@@ -693,10 +876,24 @@ export class ProjectStoreManager {
       }
     }
 
+    this.recordRegistryState(nextRegistry);
+    this.broadcastRegistryEvent('projects.changed', {
+      active_project_id: nextRegistry.active_project_id,
+      removed_project_id: normalizedId,
+      projects: nextRegistry.projects,
+      source: 'api',
+    });
+
     return nextRegistry;
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    if (this.registryPollTimer !== null) {
+      clearInterval(this.registryPollTimer);
+      this.registryPollTimer = null;
+    }
+
     const seenHubs = new Set<SseHub>();
     const storesToClose: Store[] = [];
     const seenStores = new Set<Store>();

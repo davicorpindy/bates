@@ -8,7 +8,10 @@ import { SqliteStore } from '@bureauhaus/core';
 import {
   createBureauhausServer,
   injectLocalAuthBootstrapMeta,
+  isLoopbackRemoteAddress,
   loadOrCreateAuthToken,
+  resolveGlobalAuthTokenDir,
+  rotateAuthToken,
   type BureauhausServer,
 } from './index.js';
 
@@ -29,6 +32,7 @@ async function dispatchInProcessRequest(
     url: string;
     headers?: Record<string, string>;
     body?: string;
+    remoteAddress?: string | undefined;
   },
 ): Promise<{
   statusCode: number;
@@ -36,6 +40,12 @@ async function dispatchInProcessRequest(
   body: string;
 }> {
   const socket = new PassThrough();
+  if (options.remoteAddress !== undefined) {
+    Object.defineProperty(socket, 'remoteAddress', {
+      value: options.remoteAddress,
+      configurable: true,
+    });
+  }
   const req = new http.IncomingMessage(socket as unknown as import('node:net').Socket);
   req.method = options.method;
   req.url = options.url;
@@ -295,5 +305,135 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     const jsRes = await fetch(`${addr.url}/assets/app.js`);
     expect(jsRes.status).toBe(200);
     expect(await jsRes.text()).toBe(jsBody);
+  });
+
+  it('resolveGlobalAuthTokenDir honors override, BUREAUHAUS_AUTH_TOKEN_DIR, and ~/.bureauhaus fallback', () => {
+    const prevEnv = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+    try {
+      delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+      expect(resolveGlobalAuthTokenDir()).toBe(path.join(os.homedir(), '.bureauhaus'));
+
+      process.env.BUREAUHAUS_AUTH_TOKEN_DIR = '/tmp/bh-env-auth-dir';
+      expect(resolveGlobalAuthTokenDir()).toBe(path.resolve('/tmp/bh-env-auth-dir'));
+
+      expect(resolveGlobalAuthTokenDir('/tmp/bh-override-auth-dir')).toBe(
+        path.resolve('/tmp/bh-override-auth-dir'),
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+      } else {
+        process.env.BUREAUHAUS_AUTH_TOKEN_DIR = prevEnv;
+      }
+    }
+  });
+
+  it('rotateAuthToken atomically replaces persisted token with mode 0o600', async () => {
+    const stateDir = await makeTempDir();
+    const tokenPath = path.join(stateDir, 'auth-token');
+
+    const initial = await loadOrCreateAuthToken(stateDir);
+    const rotated = await rotateAuthToken(stateDir);
+
+    expect(rotated).toMatch(/^[0-9a-f]{64}$/);
+    expect(rotated).not.toBe(initial);
+    expect((await fs.stat(tokenPath)).mode & 0o777).toBe(0o600);
+    expect((await fs.readFile(tokenPath, 'utf8')).trim()).toBe(rotated);
+    expect(await loadOrCreateAuthToken(stateDir)).toBe(rotated);
+  });
+
+  it('isLoopbackRemoteAddress accepts strict loopback addresses only', () => {
+    expect(isLoopbackRemoteAddress('127.0.0.1')).toBe(true);
+    expect(isLoopbackRemoteAddress('::1')).toBe(true);
+    expect(isLoopbackRemoteAddress('::ffff:127.0.0.1')).toBe(true);
+    expect(isLoopbackRemoteAddress('192.168.1.10')).toBe(false);
+    expect(isLoopbackRemoteAddress('0.0.0.0')).toBe(false);
+    expect(isLoopbackRemoteAddress(undefined)).toBe(false);
+  });
+
+  it('GET /api/auth/local-token succeeds from loopback same-origin and fails closed on cross-origin/cross-site/non-loopback', async () => {
+    const stateDir = await makeTempDir('bureauhaus-local-token-');
+    const artifactsDir = path.join(stateDir, 'artifacts');
+    const persistedToken = await loadOrCreateAuthToken(stateDir);
+    const store = new SqliteStore(':memory:');
+    stores.push(store);
+
+    const srv = createBureauhausServer({
+      store,
+      artifactsDir,
+      bearerToken: persistedToken,
+    });
+    servers.push(srv);
+    const addr = await srv.start();
+    const baseUrl = addr.url;
+
+    // Same-origin loopback fetch (without Origin) -> 200
+    const directRes = await fetch(`${baseUrl}/api/auth/local-token`);
+    expect(directRes.status).toBe(200);
+    expect(directRes.headers.get('cache-control')).toBe('no-store');
+    expect(await directRes.json()).toEqual({ token: persistedToken });
+
+    // Same-origin loopback fetch with matching Origin & Sec-Fetch-Site: same-origin -> 200
+    const sameOriginRes = await fetch(`${baseUrl}/api/auth/local-token`, {
+      headers: {
+        Origin: `http://127.0.0.1:${String(addr.port)}`,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+    });
+    expect(sameOriginRes.status).toBe(200);
+    expect(sameOriginRes.headers.get('cache-control')).toBe('no-store');
+    expect(await sameOriginRes.json()).toEqual({ token: persistedToken });
+
+    // localhost alias matching bound port with Sec-Fetch-Site: none -> 200
+    const localhostRes = await fetch(`http://localhost:${String(addr.port)}/api/auth/local-token`, {
+      headers: {
+        Origin: `http://localhost:${String(addr.port)}`,
+        'Sec-Fetch-Site': 'none',
+      },
+    });
+    expect(localhostRes.status).toBe(200);
+    expect(await localhostRes.json()).toEqual({ token: persistedToken });
+
+    // External Origin -> 403
+    const evilOriginRes = await fetch(`${baseUrl}/api/auth/local-token`, {
+      headers: {
+        Origin: 'http://evil.example',
+      },
+    });
+    expect(evilOriginRes.status).toBe(403);
+    const evilText = await evilOriginRes.text();
+    expect(evilText).not.toContain(persistedToken);
+
+    // Different loopback port Origin -> 403 and no ACAO header
+    const otherPortRes = await fetch(`${baseUrl}/api/auth/local-token`, {
+      headers: {
+        Origin: `http://127.0.0.1:${String(addr.port + 1)}`,
+      },
+    });
+    expect(otherPortRes.status).toBe(403);
+    expect(otherPortRes.headers.get('access-control-allow-origin')).toBeNull();
+    expect(await otherPortRes.text()).not.toContain(persistedToken);
+
+    // Cross-site Sec-Fetch-Site -> 403
+    const crossSiteRes = await fetch(`${baseUrl}/api/auth/local-token`, {
+      headers: {
+        Origin: `http://127.0.0.1:${String(addr.port)}`,
+        'Sec-Fetch-Site': 'cross-site',
+      },
+    });
+    expect(crossSiteRes.status).toBe(403);
+    expect(await crossSiteRes.text()).not.toContain(persistedToken);
+
+    // Non-loopback remoteAddress -> 403
+    const nonLoopbackInProc = await dispatchInProcessRequest(srv.server, {
+      method: 'GET',
+      url: '/api/auth/local-token',
+      headers: {
+        host: `127.0.0.1:${String(addr.port)}`,
+      },
+      remoteAddress: '192.168.1.42',
+    });
+    expect(nonLoopbackInProc.statusCode).toBe(403);
+    expect(nonLoopbackInProc.body).not.toContain(persistedToken);
   });
 });

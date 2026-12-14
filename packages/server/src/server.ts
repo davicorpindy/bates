@@ -13,8 +13,10 @@ import {
   CardColumnSchema,
   CommentKindSchema,
   DecisionStatusSchema,
+  EntityTypeSchema,
   PrioritySchema,
   SemverBumpSchema,
+  WorkMetricsFilterSchema,
   errors,
   isBureauhausError,
   type ActorContext,
@@ -23,10 +25,13 @@ import {
   type CreateCardInput,
   type Decision,
   type DecisionStatus,
+  type EntityType,
   type EventRecord,
   type ListCardsFilter,
   type Store,
   type UpdateCardInput,
+  type WorkMetricsFilter,
+  type WorkMetricsOutput,
 } from '@bureauhaus/core';
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
@@ -53,6 +58,7 @@ import {
   validateBearerToken,
   validateBindHost,
   validateHostHeader,
+  validateLocalTokenSameOrigin,
   validateOriginHeader,
 } from './security.js';
 
@@ -60,6 +66,8 @@ export type { McpHttpHandler, ProjectMcpHandlerFactory } from './project-manager
 
 export const DEFAULT_SERVER_VERSION = '0.1.0-dev' as const;
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
+export const DEFAULT_RECENT_EVENTS_LIMIT = 50;
+export const MAX_RECENT_EVENTS_LIMIT = 200;
 
 export interface HealthUpdateInfo {
   current_version: string;
@@ -337,6 +345,213 @@ function parseOptionalBoolParam(
     field,
     value,
   });
+}
+
+function normalizeOptionalParam(value: string | null): string | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseRecentEventsLimit(value: string | null, field = 'limit'): number {
+  const parsed = parseOptionalIntParam(value, field);
+  if (parsed === undefined) {
+    return DEFAULT_RECENT_EVENTS_LIMIT;
+  }
+  if (parsed < 1) {
+    throw errors.validation(`Query parameter "${field}" must be >= 1`, {
+      field,
+      value: parsed,
+    });
+  }
+  return Math.min(parsed, MAX_RECENT_EVENTS_LIMIT);
+}
+
+function shouldServeEventsAsJson(req: IncomingMessage, requestUrl: URL): boolean {
+  if (
+    requestUrl.searchParams.has('limit') ||
+    requestUrl.searchParams.get('format')?.trim().toLowerCase() === 'json'
+  ) {
+    return true;
+  }
+  const acceptHeader = (req.headers.accept ?? '').toLowerCase();
+  const prefersJson =
+    acceptHeader.includes('application/json') &&
+    !acceptHeader.includes('text/event-stream');
+  return (
+    prefersJson &&
+    req.headers['last-event-id'] === undefined &&
+    !requestUrl.searchParams.has('since_seq')
+  );
+}
+
+async function fetchRecentEvents(
+  store: Store,
+  options: {
+    limit: number;
+    sinceSeq?: number | undefined;
+    entityType?: EntityType | undefined;
+    entityId?: string | undefined;
+    eventType?: string | undefined;
+  },
+): Promise<{ events: EventRecord[]; latest_event_seq: number }> {
+  const effectiveLimit = Math.min(
+    Math.max(options.limit, 1),
+    MAX_RECENT_EVENTS_LIMIT,
+  );
+  const latestSeq = await store.getLatestEventSeq();
+
+  if (options.sinceSeq !== undefined) {
+    const events = await store.listEvents({
+      since_seq: options.sinceSeq,
+      ...(options.entityType !== undefined ? { entity_type: options.entityType } : {}),
+      ...(options.entityId !== undefined ? { entity_id: options.entityId } : {}),
+      ...(options.eventType !== undefined ? { event_type: options.eventType } : {}),
+      limit: effectiveLimit,
+    });
+    return {
+      events: [...events].sort((a, b) => b.seq - a.seq),
+      latest_event_seq: latestSeq,
+    };
+  }
+
+  if (
+    options.entityType !== undefined ||
+    options.entityId !== undefined ||
+    options.eventType !== undefined
+  ) {
+    const filtered = await store.listEvents({
+      ...(options.entityType !== undefined ? { entity_type: options.entityType } : {}),
+      ...(options.entityId !== undefined ? { entity_id: options.entityId } : {}),
+      ...(options.eventType !== undefined ? { event_type: options.eventType } : {}),
+    });
+    return {
+      events: [...filtered].sort((a, b) => b.seq - a.seq).slice(0, effectiveLimit),
+      latest_event_seq: latestSeq,
+    };
+  }
+
+  if (latestSeq === 0) {
+    return { events: [], latest_event_seq: 0 };
+  }
+
+  const startSince = Math.max(0, latestSeq - effectiveLimit);
+  let recent = await store.listEventsSince(startSince);
+  if (recent.length < effectiveLimit && startSince > 0) {
+    recent = await store.listEvents();
+  }
+  return {
+    events: [...recent].sort((a, b) => b.seq - a.seq).slice(0, effectiveLimit),
+    latest_event_seq: latestSeq,
+  };
+}
+
+interface WorkHoursMetricsResponse extends WorkMetricsOutput {
+  summary: {
+    total_elapsed_ms: number;
+    total_active_work_ms: number;
+    total_waiting_ms: number;
+    card_count: number;
+  };
+}
+
+async function computeWorkHoursMetrics(
+  store: Store,
+  filter: WorkMetricsFilter,
+  targetRelease?: string,
+): Promise<WorkHoursMetricsResponse> {
+  if (typeof store.getWorkMetrics !== 'function') {
+    return {
+      cards: [],
+      totals: {
+        card_count: 0,
+        completed_count: 0,
+        elapsed_ms: 0,
+        active_work_ms: 0,
+        waiting_ms: 0,
+        avg_elapsed_ms: null,
+        avg_active_work_ms: null,
+      },
+      summary: {
+        total_elapsed_ms: 0,
+        total_active_work_ms: 0,
+        total_waiting_ms: 0,
+        card_count: 0,
+      },
+    };
+  }
+
+  const storeFilter =
+    targetRelease !== undefined
+      ? ({ ...filter, target_release: targetRelease } as WorkMetricsFilter)
+      : filter;
+  const raw = await store.getWorkMetrics(storeFilter);
+
+  if (targetRelease === undefined) {
+    return {
+      ...raw,
+      summary: {
+        total_elapsed_ms: raw.totals.elapsed_ms,
+        total_active_work_ms: raw.totals.active_work_ms,
+        total_waiting_ms: raw.totals.waiting_ms,
+        card_count: raw.totals.card_count,
+      },
+    };
+  }
+
+  const matchingCards = await store.listCards({
+    target_release: targetRelease,
+    ...(filter.department !== undefined ? { department: filter.department } : {}),
+    ...(filter.repo !== undefined ? { repo: filter.repo } : {}),
+    ...(filter.column !== undefined ? { column: filter.column } : {}),
+  });
+  const matchingIds = new Set(matchingCards.map((c) => c.id));
+  const cards = raw.cards.filter((c) => matchingIds.has(c.card_id));
+
+  let elapsedMs = 0;
+  let activeWorkMs = 0;
+  let waitingMs = 0;
+  let completedCount = 0;
+  let elapsedSampleCount = 0;
+  let activeSampleCount = 0;
+
+  for (const card of cards) {
+    if (card.completed_at !== null) {
+      completedCount += 1;
+    }
+    if (card.elapsed_ms !== null) {
+      elapsedMs += card.elapsed_ms;
+      elapsedSampleCount += 1;
+    }
+    if (card.started_at !== null || card.segments.length > 0) {
+      activeSampleCount += 1;
+    }
+    activeWorkMs += card.active_work_ms;
+    waitingMs += card.waiting_ms;
+  }
+
+  return {
+    cards,
+    totals: {
+      card_count: cards.length,
+      completed_count: completedCount,
+      elapsed_ms: elapsedMs,
+      active_work_ms: activeWorkMs,
+      waiting_ms: waitingMs,
+      avg_elapsed_ms:
+        elapsedSampleCount > 0 ? Math.round(elapsedMs / elapsedSampleCount) : null,
+      avg_active_work_ms:
+        activeSampleCount > 0 ? Math.round(activeWorkMs / activeSampleCount) : null,
+    },
+    summary: {
+      total_elapsed_ms: elapsedMs,
+      total_active_work_ms: activeWorkMs,
+      total_waiting_ms: waitingMs,
+      card_count: cards.length,
+    },
+  };
 }
 
 function parseOptionalColumnsParam(searchParams: URLSearchParams): string[] | undefined {
@@ -629,6 +844,23 @@ export function createBureauhausServer(
     const originHeader = req.headers.origin;
     validateOriginHeader(originHeader, method, options.allowedOrigins);
 
+    if (method === 'GET' && pathname === '/api/auth/local-token') {
+      validateLocalTokenSameOrigin({
+        remoteAddress: req.socket?.remoteAddress,
+        hostHeader: req.headers.host,
+        originHeader,
+        secFetchSiteHeader: req.headers['sec-fetch-site'],
+        boundPort,
+      });
+      if (originHeader !== undefined) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { token });
+      return;
+    }
+
     if (originHeader !== undefined) {
       res.setHeader('Access-Control-Allow-Origin', originHeader);
       res.setHeader('Vary', 'Origin');
@@ -737,7 +969,43 @@ export function createBureauhausServer(
       const snapshot = await ctx.store.getBoardSnapshot(
         parsed.data as BoardSnapshotInput,
       );
-      sendJson(res, 200, snapshot);
+      const eventsLimit = parseRecentEventsLimit(
+        requestUrl.searchParams.get('events_limit'),
+        'events_limit',
+      );
+      const recent = await fetchRecentEvents(ctx.store, { limit: eventsLimit });
+      sendJson(res, 200, {
+        ...snapshot,
+        recent_events: recent.events,
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/metrics/work-hours') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawFilter = {
+        card_id: normalizeOptionalParam(requestUrl.searchParams.get('card_id')),
+        department: normalizeOptionalParam(requestUrl.searchParams.get('department')),
+        repo: normalizeOptionalParam(requestUrl.searchParams.get('repo')),
+        agent_id: normalizeOptionalParam(requestUrl.searchParams.get('agent_id')),
+        column: normalizeOptionalParam(requestUrl.searchParams.get('column')),
+      };
+      const parsedFilter = WorkMetricsFilterSchema.safeParse(rawFilter);
+      if (!parsedFilter.success) {
+        throw errors.validation(
+          'Invalid work-hours metrics query',
+          formatZodIssues(parsedFilter.error),
+        );
+      }
+      const targetRelease = normalizeOptionalParam(
+        requestUrl.searchParams.get('target_release'),
+      );
+      const metrics = await computeWorkHoursMetrics(
+        ctx.store,
+        parsedFilter.data,
+        targetRelease,
+      );
+      sendJson(res, 200, metrics);
       return;
     }
 
@@ -914,6 +1182,44 @@ export function createBureauhausServer(
 
     if (method === 'GET' && pathname === '/api/events') {
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      if (shouldServeEventsAsJson(req, requestUrl)) {
+        const limit = parseRecentEventsLimit(
+          requestUrl.searchParams.get('limit'),
+          'limit',
+        );
+        const sinceSeq = parseOptionalIntParam(
+          requestUrl.searchParams.get('since_seq'),
+          'since_seq',
+        );
+        if (sinceSeq !== undefined && sinceSeq < 0) {
+          throw errors.validation('Query parameter "since_seq" must be >= 0', {
+            since_seq: sinceSeq,
+          });
+        }
+        const rawEntityType = normalizeOptionalParam(
+          requestUrl.searchParams.get('entity_type'),
+        );
+        let entityType: EntityType | undefined;
+        if (rawEntityType !== undefined) {
+          const parsedType = EntityTypeSchema.safeParse(rawEntityType);
+          if (!parsedType.success) {
+            throw errors.validation(
+              'Invalid entity_type query',
+              formatZodIssues(parsedType.error),
+            );
+          }
+          entityType = parsedType.data;
+        }
+        const result = await fetchRecentEvents(ctx.store, {
+          limit,
+          sinceSeq,
+          entityType,
+          entityId: normalizeOptionalParam(requestUrl.searchParams.get('entity_id')),
+          eventType: normalizeOptionalParam(requestUrl.searchParams.get('event_type')),
+        });
+        sendJson(res, 200, result);
+        return;
+      }
       await ctx.sseHub.handleConnection(req, res, requestUrl.searchParams);
       return;
     }
