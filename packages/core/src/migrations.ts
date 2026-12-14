@@ -221,6 +221,24 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: '002_two_way_inbox',
+    description:
+      'Add lease version/seq tracking and card human-edit sync flags for two-way agent inbox',
+    sql: `
+      ALTER TABLE cards ADD COLUMN needs_agent_sync INTEGER NOT NULL DEFAULT 0 CHECK (needs_agent_sync IN (0, 1));
+      ALTER TABLE cards ADD COLUMN last_human_edit_version INTEGER NOT NULL DEFAULT 0 CHECK (last_human_edit_version >= 0);
+      ALTER TABLE cards ADD COLUMN last_human_edit_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_human_edit_seq >= 0);
+      ALTER TABLE cards ADD COLUMN last_agent_sync_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_agent_sync_seq >= 0);
+
+      ALTER TABLE leases ADD COLUMN claimed_card_version INTEGER;
+      ALTER TABLE leases ADD COLUMN acked_card_version INTEGER;
+      ALTER TABLE leases ADD COLUMN claim_seq INTEGER;
+      ALTER TABLE leases ADD COLUMN acked_comment_seq INTEGER NOT NULL DEFAULT 0;
+
+      CREATE INDEX IF NOT EXISTS idx_cards_needs_agent_sync ON cards(needs_agent_sync, "column");
+    `,
+  },
 ];
 
 /**

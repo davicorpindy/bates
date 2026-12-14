@@ -3,6 +3,7 @@ import type {
   ActorContextSchema,
   ActorTypeSchema,
   AgentIdentitySchema,
+  AgentInboxSchema,
   AgentStatusSchema,
   ArtifactSchema,
   AvatarConfigSchema,
@@ -12,6 +13,7 @@ import type {
   BoardSnapshotInputSchema,
   BoardSnapshotOutputSchema,
   CardColumnSchema,
+  CardCommentSchema,
   CardDependencySchema,
   CardSchema,
   ClaimTaskInputSchema,
@@ -43,6 +45,7 @@ import type {
   NextTaskCandidateSchema,
   NextTaskInputSchema,
   NextTaskOutputSchema,
+  PendingFeedbackCardSchema,
   PolicyRuleSummarySchema,
   PostProgressInputSchema,
   PostProgressOutputSchema,
@@ -97,6 +100,9 @@ export type ExportHashRecord = z.infer<typeof ExportHashRecordSchema>;
 export type IdempotencyRecord = z.infer<typeof IdempotencyRecordSchema>;
 
 export type ColumnCounts = z.infer<typeof ColumnCountsSchema>;
+export type CardComment = z.infer<typeof CardCommentSchema>;
+export type AgentInbox = z.infer<typeof AgentInboxSchema>;
+export type PendingFeedbackCard = z.infer<typeof PendingFeedbackCardSchema>;
 export type BoardSnapshotInput = z.infer<typeof BoardSnapshotInputSchema>;
 export type BoardSnapshotCardSummary = z.infer<typeof BoardSnapshotCardSummarySchema>;
 export type BoardSnapshotAgentSummary = z.infer<typeof BoardSnapshotAgentSummarySchema>;

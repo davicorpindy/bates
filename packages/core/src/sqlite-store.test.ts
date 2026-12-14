@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isBureauhausError } from './errors.js';
+import { applyMigrations, MIGRATIONS } from './migrations.js';
 import { EVENT_TYPES } from './schemas.js';
 import { SqliteStore } from './sqlite-store.js';
 import type { PolicyEvaluator, ReceiptVerifier } from './store.js';
@@ -798,6 +799,254 @@ describe('SqliteStore', () => {
       expect(await store.listExportHashes()).toHaveLength(1);
       await store.deleteExportHash('cards/c_flow.md');
       expect(await store.listExportHashes()).toHaveLength(0);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('10. upgrades an existing 001_init DB cleanly with 002_two_way_inbox', async () => {
+    const dbPath = createTempDbPath('upgrade-002.sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL) STRICT;
+      `);
+      const m001 = MIGRATIONS.find((m) => m.id === '001_init');
+      expect(m001).toBeDefined();
+      db.exec(m001!.sql);
+      db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(
+        '001_init',
+        '2026-12-14T00:00:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES ('c_legacy', 'Legacy card', 'ready', 'a0', '2026-12-14T00:00:00.000Z', '2026-12-14T00:00:00.000Z')`,
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    const store = new SqliteStore(dbPath);
+    try {
+      const applied = store.db
+        .prepare('SELECT id FROM schema_migrations ORDER BY id ASC')
+        .all() as Array<{ id: string }>;
+      expect(applied.map((r) => r.id)).toEqual(['001_init', '002_two_way_inbox']);
+
+      const card = await store.getCard('c_legacy');
+      expect(card?.title).toBe('Legacy card');
+
+      const claim = await store.claimCard(
+        { card_id: 'c_legacy', agent_id: 'core-engineer', session_id: 'sess_legacy' },
+        agentActor('core-engineer', 'sess_legacy'),
+      );
+      expect(claim.column).toBe('in_progress');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('11. two-way inbox: human edits, unread comments, ack fencing, sendBackWithFeedback, and nextTask boost', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      await store.createCard(
+        {
+          id: 'c_normal',
+          title: 'Normal P0 card',
+          description: 'Regular work',
+          column: 'ready',
+          priority: 'P0',
+          department: 'core',
+        },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'c_feedback',
+          title: 'Feedback target',
+          description: 'Original spec',
+          column: 'ready',
+          priority: 'P2',
+          department: 'core',
+        },
+        USER_ACTOR,
+      );
+
+      // Claim c_feedback -> version becomes 2
+      const claim1 = await store.claimCard(
+        { card_id: 'c_feedback', agent_id: 'core-engineer', session_id: 'sess_1' },
+        agentActor('core-engineer', 'sess_1'),
+      );
+      expect(claim1.version).toBe(2);
+
+      // Baseline heartbeat has no human edits or comments
+      const hb0 = await store.heartbeatLease(
+        {
+          card_id: 'c_feedback',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          lease_token: claim1.lease_token,
+        },
+        agentActor('core-engineer', 'sess_1'),
+      );
+      expect(hb0.inbox?.card_edited_since_claim).toBe(false);
+      expect(hb0.inbox?.unread_human_comments).toEqual([]);
+
+      // Human edits title/description and leaves a comment while lease is active
+      const updated = await store.updateCard(
+        {
+          id: 'c_feedback',
+          expected_version: 2,
+          title: 'Feedback target (revised)',
+          description: 'Updated acceptance criteria',
+        },
+        USER_ACTOR,
+      );
+      expect(updated.card.version).toBe(3);
+
+      const humanComment = await store.commentOnCard(
+        {
+          card_id: 'c_feedback',
+          body: 'Please also handle empty input',
+          kind: 'review_note',
+        },
+        USER_ACTOR,
+      );
+
+      // Agent heartbeat sees card edit and unread human comment
+      const hb1 = await store.heartbeatLease(
+        {
+          card_id: 'c_feedback',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          lease_token: claim1.lease_token,
+        },
+        agentActor('core-engineer', 'sess_1'),
+      );
+      expect(hb1.inbox).toMatchObject({
+        card_version: 3,
+        card_edited_since_claim: true,
+        updated_title: 'Feedback target (revised)',
+        updated_description: 'Updated acceptance criteria',
+      });
+      expect(hb1.inbox?.unread_human_comments).toHaveLength(1);
+      expect(hb1.inbox?.unread_human_comments[0]?.body).toBe('Please also handle empty input');
+      expect(hb1.inbox?.latest_feedback_seq).toBe(humanComment.event_seq);
+
+      // Snapshot surfaces in_progress card with unread human comments
+      const snapWhileActive = await store.getBoardSnapshot({ department: 'core' });
+      expect(snapWhileActive.pending_feedback_cards?.map((c) => c.card_id)).toEqual([
+        'c_feedback',
+      ]);
+
+      // requestReview without ack fails with CARD_UPDATED_ACK_REQUIRED
+      await expect(
+        store.requestReview(
+          {
+            card_id: 'c_feedback',
+            agent_id: 'core-engineer',
+            session_id: 'sess_1',
+            lease_token: claim1.lease_token,
+          },
+          agentActor('core-engineer', 'sess_1'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'VERSION_CONFLICT',
+        statusCode: 412,
+        details: {
+          reason: 'CARD_UPDATED_ACK_REQUIRED',
+          card_id: 'c_feedback',
+          card_version: 3,
+        },
+      });
+
+      // postProgress with ack_card_version & last_seen_seq clears unread inbox
+      const prog = await store.postProgress(
+        {
+          card_id: 'c_feedback',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          lease_token: claim1.lease_token,
+          summary: 'Incorporated revised criteria',
+          ack_card_version: 3,
+          last_seen_seq: humanComment.event_seq,
+        },
+        agentActor('core-engineer', 'sess_1'),
+      );
+      expect(prog.inbox?.card_edited_since_claim).toBe(false);
+      expect(prog.inbox?.unread_human_comments).toEqual([]);
+
+      // requestReview now succeeds
+      const rev = await store.requestReview(
+        {
+          card_id: 'c_feedback',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          lease_token: claim1.lease_token,
+        },
+        agentActor('core-engineer', 'sess_1'),
+      );
+      expect(rev.column).toBe('review');
+
+      // sendBackWithFeedback moves card from review -> ready, releases lease, sets needs_agent_sync
+      const sentBack = await store.sendBackWithFeedback(
+        {
+          card_id: 'c_feedback',
+          body: 'Missing edge-case test',
+        },
+        USER_ACTOR,
+      );
+      expect(sentBack.card.column).toBe('ready');
+      expect(sentBack.comment.kind).toBe('review_note');
+      expect(sentBack.comment.body).toBe('Missing edge-case test');
+      expect(await store.getActiveLease('c_feedback')).toBeNull();
+
+      // listCardComments returns both human comments
+      const allComments = await store.listCardComments('c_feedback');
+      expect(allComments.map((c) => c.body)).toEqual([
+        'Please also handle empty input',
+        'Missing edge-case test',
+      ]);
+
+      // nextTask boosts P2 c_feedback ahead of P0 c_normal and populates pending_feedback_cards
+      const next = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(next.candidates.map((c) => c.id)).toEqual(['c_feedback', 'c_normal']);
+      expect(next.pending_feedback_cards).toHaveLength(1);
+      expect(next.pending_feedback_cards?.[0]).toMatchObject({
+        card_id: 'c_feedback',
+        column: 'ready',
+        needs_agent_sync: true,
+        unread_comment_count: 2,
+        last_human_comment: 'Missing edge-case test',
+      });
+
+      // Re-claiming clears needs_agent_sync; completeCard works without extra ack
+      const claim2 = await store.claimCard(
+        { card_id: 'c_feedback', agent_id: 'core-engineer', session_id: 'sess_2' },
+        agentActor('core-engineer', 'sess_2'),
+      );
+      const nextAfterClaim = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(nextAfterClaim.pending_feedback_cards).toBeUndefined();
+
+      const done = await store.completeCard(
+        {
+          card_id: 'c_feedback',
+          agent_id: 'core-engineer',
+          session_id: 'sess_2',
+          lease_token: claim2.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('core-engineer', 'sess_2'),
+      );
+      expect(done.column).toBe('done');
     } finally {
       await store.close();
     }

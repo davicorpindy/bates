@@ -15,6 +15,7 @@ import {
   type Card,
   type CardColumn,
   type CardDependency,
+  type CardComment,
   type ClaimTaskInput,
   type ClaimTaskOutput,
   type CommentCardInput,
@@ -54,6 +55,8 @@ import {
   type RequestReviewInput,
   type RequestReviewOutput,
   type SaveIdempotencyRecordInput,
+  type SendBackFeedbackInput,
+  type SendBackFeedbackResult,
   type Store,
   type SweepExpiredLeasesResult,
   type UpdateCardInput,
@@ -499,6 +502,17 @@ class MemoryTestStore implements Store {
 
   async commentOnCard(_input: CommentCardInput, _actor: ActorContext): Promise<CommentOutput> {
     throw errors.validation('commentOnCard not implemented in MemoryTestStore');
+  }
+
+  async listCardComments(_cardId: string, _sinceSeq?: number): Promise<CardComment[]> {
+    return [];
+  }
+
+  async sendBackWithFeedback(
+    _input: SendBackFeedbackInput,
+    _actor: ActorContext,
+  ): Promise<SendBackFeedbackResult> {
+    throw errors.validation('sendBackWithFeedback not implemented in MemoryTestStore');
   }
 
   async requestReview(

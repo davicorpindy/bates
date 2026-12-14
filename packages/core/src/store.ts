@@ -9,6 +9,7 @@ import type {
   BoardSnapshotOutput,
   Card,
   CardColumn,
+  CardComment,
   CardDependency,
   ClaimTaskInput,
   ClaimTaskOutput,
@@ -289,6 +290,19 @@ export interface CommentCardInput {
   idempotency_key?: string | undefined;
 }
 
+export interface SendBackFeedbackInput {
+  card_id: string;
+  body: string;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface SendBackFeedbackResult {
+  card: Card;
+  comment: CardComment;
+  event_seq: number;
+}
+
 export interface ListLeasesFilter {
   card_id?: string | undefined;
   agent_id?: string | undefined;
@@ -480,6 +494,11 @@ export interface Store {
   heartbeatLease(input: HeartbeatInput, actor: ActorContext): Promise<HeartbeatOutput>;
   postProgress(input: PostProgressInput, actor: ActorContext): Promise<PostProgressOutput>;
   commentOnCard(input: CommentCardInput, actor: ActorContext): Promise<CommentOutput>;
+  listCardComments(cardId: string, sinceSeq?: number): Promise<CardComment[]>;
+  sendBackWithFeedback(
+    input: SendBackFeedbackInput,
+    actor: ActorContext,
+  ): Promise<SendBackFeedbackResult>;
   requestReview(
     input: RequestReviewInput,
     actor: ActorContext,
