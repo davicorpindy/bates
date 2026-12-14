@@ -1,0 +1,1645 @@
+import type {
+  ActorContext,
+  ActorType,
+  AgentIdentity,
+  Artifact,
+  BoardSnapshotAgentSummary,
+  BoardSnapshotCardSummary,
+  BoardSnapshotOutput,
+  Card,
+  CardColumn,
+  Department,
+  EventRecord,
+  Lease,
+  Priority,
+  Receipt,
+  SemverBump,
+  VerificationMode,
+} from '@bureauhaus/core';
+
+export const OPS_BOARD_COLUMNS = [
+  'ready',
+  'in_progress',
+  'review',
+  'blocked',
+  'done',
+] as const;
+
+export type OpsBoardColumn = (typeof OPS_BOARD_COLUMNS)[number];
+
+export const SSE_EVENT_TYPES = [
+  'card.created',
+  'card.updated',
+  'card.moved',
+  'card.deleted',
+  'card.claimed',
+  'card.heartbeat',
+  'card.progress',
+  'card.commented',
+  'card.review_requested',
+  'card.completed',
+  'card.released',
+  'card.lease_expired',
+  'card.dead_lettered',
+  'dependency.added',
+  'dependency.removed',
+  'artifact.created',
+  'receipt.verified',
+  'decision.proposed',
+  'decision.approved',
+  'decision.conflict',
+  'decision.retired',
+  'release.created',
+  'release.proposed',
+  'release.shipped',
+  'department.upserted',
+  'agent.upserted',
+  'board.updated',
+  'board.exported',
+  'board.imported',
+  'policy.compiled',
+  'policy.drift_detected',
+] as const;
+
+export const DEPARTMENT_HUES: Record<string, string> = {
+  core: '#2bb3a3',
+  qa: '#e0a63e',
+  art: '#e07a63',
+  sound: '#a394e8',
+  release: '#6fa8dc',
+};
+
+export type ConnectionMode = 'live' | 'reconnecting' | 'preview';
+
+export interface BoardCardView extends BoardSnapshotCardSummary {
+  description: string;
+  branch: string | null;
+  worktree_path: string | null;
+  pr_url: string | null;
+  reclaim_count: number;
+  max_reclaims: number;
+  tags: string[];
+  metadata_json: string;
+  created_at: string;
+  updated_at: string;
+  lease: Lease | null;
+  latest_receipt: Receipt | null;
+  latest_artifact: Artifact | null;
+}
+
+export interface OpsBoardState {
+  snapshot: BoardSnapshotOutput;
+  cards: BoardCardView[];
+  departments: Department[];
+  agents: AgentIdentity[];
+  receiptsByCard: Record<string, Receipt[]>;
+  artifactsByCard: Record<string, Artifact[]>;
+  events: EventRecord[];
+}
+
+export interface CardFilterCriteria {
+  query: string;
+  department: string | null;
+  priority?: Priority | null | undefined;
+}
+
+export interface LeaseCountdown {
+  remainingMs: number;
+  expired: boolean;
+  urgent: boolean;
+  label: string;
+}
+
+export interface ReceiptBadgeInfo {
+  mode: VerificationMode;
+  label: string;
+  commitCount: number;
+  diffstatSummary: string;
+  additions: number | null;
+  deletions: number | null;
+  exitCode: number;
+  passing: boolean;
+}
+
+export interface OccMovePayload {
+  expected_version: number;
+  column: CardColumn;
+  rank?: string | undefined;
+  actor?: ActorContext | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface CreateCardPayload {
+  title: string;
+  description?: string | undefined;
+  column?: CardColumn | undefined;
+  priority?: Priority | undefined;
+  department?: string | null | undefined;
+  repo?: string | null | undefined;
+  target_release?: string | null | undefined;
+  semver_bump?: SemverBump | undefined;
+  tags?: string[] | undefined;
+  depends_on?: string[] | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  token: string;
+}
+
+export class ApiRequestError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(message: string, statusCode: number, code: string) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export const DEFAULT_OPERATOR_ACTOR: ActorContext = {
+  actor_type: 'user',
+  actor_id: 'local-operator',
+};
+
+export function getDepartmentHue(departmentId: string | null): string {
+  if (!departmentId) {
+    return '#6fa8dc';
+  }
+  return DEPARTMENT_HUES[departmentId.toLowerCase()] ?? '#6fa8dc';
+}
+
+export function isOpsBoardColumn(column: CardColumn): column is OpsBoardColumn {
+  return (OPS_BOARD_COLUMNS as readonly string[]).includes(column);
+}
+
+export function isCardReadyAndUnclaimed(card: BoardCardView): boolean {
+  return (
+    card.column === 'ready' &&
+    card.blocked_by.length === 0 &&
+    card.active_lease_agent_id === null
+  );
+}
+
+export function filterCards(
+  cards: ReadonlyArray<BoardCardView>,
+  criteria: CardFilterCriteria,
+): BoardCardView[] {
+  const normalizedQuery = criteria.query.trim().toLowerCase();
+  const normalizedDept = criteria.department?.trim().toLowerCase() ?? null;
+  const priorityFilter = criteria.priority ?? null;
+
+  return cards.filter((card) => {
+    if (normalizedDept !== null && (card.department?.toLowerCase() ?? '') !== normalizedDept) {
+      return false;
+    }
+    if (priorityFilter !== null && card.priority !== priorityFilter) {
+      return false;
+    }
+    if (normalizedQuery.length === 0) {
+      return true;
+    }
+
+    const haystack = [
+      card.id,
+      card.title,
+      card.description,
+      card.department ?? '',
+      card.repo ?? '',
+      card.branch ?? '',
+      card.target_release ?? '',
+      card.active_lease_agent_id ?? '',
+      ...card.tags,
+      ...card.blocked_by,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+export function groupCardsByColumn(
+  cards: ReadonlyArray<BoardCardView>,
+): Record<OpsBoardColumn, BoardCardView[]> {
+  const grouped: Record<OpsBoardColumn, BoardCardView[]> = {
+    ready: [],
+    in_progress: [],
+    review: [],
+    blocked: [],
+    done: [],
+  };
+
+  for (const card of cards) {
+    if (isOpsBoardColumn(card.column)) {
+      grouped[card.column].push(card);
+    }
+  }
+
+  for (const col of OPS_BOARD_COLUMNS) {
+    grouped[col].sort((a, b) => a.rank.localeCompare(b.rank) || a.id.localeCompare(b.id));
+  }
+
+  return grouped;
+}
+
+export function computeLeaseCountdown(
+  leaseExpiresAt: string,
+  nowMs: number = Date.now(),
+): LeaseCountdown {
+  const expiresMs = Date.parse(leaseExpiresAt);
+  if (Number.isNaN(expiresMs)) {
+    return {
+      remainingMs: 0,
+      expired: true,
+      urgent: true,
+      label: 'EXPIRED',
+    };
+  }
+
+  const remainingMs = expiresMs - nowMs;
+  if (remainingMs <= 0) {
+    return {
+      remainingMs: 0,
+      expired: true,
+      urgent: true,
+      label: 'EXPIRED',
+    };
+  }
+
+  const totalSeconds = Math.floor(remainingMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const label =
+    hours > 0
+      ? `${String(hours)}:${pad(minutes)}:${pad(seconds)}`
+      : `${pad(minutes)}:${pad(seconds)}`;
+
+  return {
+    remainingMs,
+    expired: false,
+    urgent: remainingMs <= 120_000,
+    label,
+  };
+}
+
+export function parseDiffstatCounts(diffstat: string): {
+  additions: number | null;
+  deletions: number | null;
+  compact: string;
+} {
+  const plusMatch = /(\d+)\s+insertion/.exec(diffstat) ?? /\+(\d+)/.exec(diffstat);
+  const minusMatch = /(\d+)\s+deletion/.exec(diffstat) ?? /-(\d+)/.exec(diffstat);
+
+  const additions = plusMatch && plusMatch[1] ? Number(plusMatch[1]) : null;
+  const deletions = minusMatch && minusMatch[1] ? Number(minusMatch[1]) : null;
+
+  if (additions !== null || deletions !== null) {
+    return {
+      additions,
+      deletions,
+      compact: `+${String(additions ?? 0)}/-${String(deletions ?? 0)}`,
+    };
+  }
+
+  const firstLine = diffstat
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+
+  return {
+    additions: null,
+    deletions: null,
+    compact: firstLine ?? '0 changes',
+  };
+}
+
+export function formatReceiptBadge(receipt: Receipt): ReceiptBadgeInfo {
+  const diff = parseDiffstatCounts(receipt.diffstat);
+  return {
+    mode: receipt.verification_mode,
+    label: receipt.verification_mode === 'verified' ? 'VERIFIED' : 'AGENT_ASSERTED',
+    commitCount: receipt.commit_shas.length,
+    diffstatSummary: diff.compact,
+    additions: diff.additions,
+    deletions: diff.deletions,
+    exitCode: receipt.test_exit_code,
+    passing: receipt.test_exit_code === 0,
+  };
+}
+
+export function buildOccMovePayload(params: {
+  expectedVersion: number;
+  targetColumn: CardColumn;
+  targetRank?: string | undefined;
+  actor?: ActorContext | undefined;
+  idempotencyKey?: string | undefined;
+}): OccMovePayload {
+  const payload: OccMovePayload = {
+    expected_version: params.expectedVersion,
+    column: params.targetColumn,
+  };
+  if (params.targetRank !== undefined && params.targetRank.length > 0) {
+    payload.rank = params.targetRank;
+  }
+  if (params.actor !== undefined) {
+    payload.actor = params.actor;
+  }
+  if (params.idempotencyKey !== undefined && params.idempotencyKey.length > 0) {
+    payload.idempotency_key = params.idempotencyKey;
+  }
+  return payload;
+}
+
+export function computeNextRankForColumn(
+  columnCards: ReadonlyArray<Pick<BoardCardView, 'id' | 'rank'>>,
+  targetIndex: number,
+  movingCardId?: string,
+): string {
+  const filtered = columnCards.filter((c) => c.id !== movingCardId);
+  if (filtered.length === 0) {
+    return '000010';
+  }
+
+  const clampedIndex = Math.max(0, Math.min(targetIndex, filtered.length));
+  const prev = clampedIndex > 0 ? filtered[clampedIndex - 1] : undefined;
+  const next = clampedIndex < filtered.length ? filtered[clampedIndex] : undefined;
+
+  if (!prev && next) {
+    const num = Number.parseInt(next.rank, 10);
+    if (Number.isFinite(num) && num > 1) {
+      return String(Math.floor(num / 2)).padStart(6, '0');
+    }
+    return `000000_${next.rank}`;
+  }
+
+  if (prev && !next) {
+    const num = Number.parseInt(prev.rank, 10);
+    if (Number.isFinite(num)) {
+      return String(num + 10).padStart(6, '0');
+    }
+    return `${prev.rank}_z`;
+  }
+
+  if (prev && next) {
+    const prevNum = Number.parseInt(prev.rank, 10);
+    const nextNum = Number.parseInt(next.rank, 10);
+    if (Number.isFinite(prevNum) && Number.isFinite(nextNum) && nextNum - prevNum > 1) {
+      return String(Math.floor((prevNum + nextNum) / 2)).padStart(6, '0');
+    }
+    return `${prev.rank}_m`;
+  }
+
+  return '000010';
+}
+
+function safeParseRecord(json: string | null): Record<string, unknown> | null {
+  if (!json) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function summarizeEventTransition(event: EventRecord): {
+  summary: string;
+  transition: string | null;
+} {
+  const before = safeParseRecord(event.before_json);
+  const after = safeParseRecord(event.after_json);
+  const payload = safeParseRecord(event.payload_json);
+
+  const beforeCol = typeof before?.column === 'string' ? before.column : null;
+  const afterCol = typeof after?.column === 'string' ? after.column : null;
+  const beforeVer = typeof before?.version === 'number' ? before.version : null;
+  const afterVer = typeof after?.version === 'number' ? after.version : null;
+
+  let transition: string | null = null;
+  if (beforeCol && afterCol && beforeCol !== afterCol) {
+    transition = `${beforeCol} → ${afterCol}`;
+  } else if (beforeVer !== null && afterVer !== null && beforeVer !== afterVer) {
+    transition = `v${String(beforeVer)} → v${String(afterVer)}`;
+  }
+
+  if (event.event_type === 'card.progress' && typeof payload?.summary === 'string') {
+    return {
+      summary: payload.summary,
+      transition:
+        typeof payload.percent_complete === 'number'
+          ? `${String(payload.percent_complete)}%`
+          : transition,
+    };
+  }
+
+  if (event.event_type === 'card.claimed') {
+    const token = typeof payload?.lease_token === 'number' ? `fence #${String(payload.lease_token)}` : null;
+    return {
+      summary: `Claimed ${event.entity_id}`,
+      transition: transition ?? token,
+    };
+  }
+
+  if (event.event_type === 'card.completed' || event.event_type === 'receipt.verified') {
+    const mode = typeof payload?.verification_mode === 'string' ? payload.verification_mode.toUpperCase() : null;
+    return {
+      summary: `Receipt ${mode ?? 'RECORDED'} on ${event.entity_id}`,
+      transition,
+    };
+  }
+
+  if (event.event_type === 'card.lease_expired') {
+    return {
+      summary: `Lease expired on ${event.entity_id}; requeued`,
+      transition,
+    };
+  }
+
+  if (event.event_type === 'card.dead_lettered') {
+    return {
+      summary: `Card ${event.entity_id} exceeded max reclaims → blocked`,
+      transition,
+    };
+  }
+
+  if (event.event_type === 'card.commented' && typeof payload?.body === 'string') {
+    return {
+      summary: payload.body,
+      transition: typeof payload.kind === 'string' ? payload.kind : transition,
+    };
+  }
+
+  if (after && typeof after.title === 'string' && event.event_type === 'card.created') {
+    return {
+      summary: `Created "${after.title}"`,
+      transition: afterCol ? `→ ${afterCol}` : null,
+    };
+  }
+
+  return {
+    summary: `${event.event_type} · ${event.entity_id}`,
+    transition,
+  };
+}
+
+function emptyColumnCounts(): BoardSnapshotOutput['counts'] {
+  return {
+    backlog: 0,
+    ready: 0,
+    in_progress: 0,
+    review: 0,
+    blocked: 0,
+    done: 0,
+    archived: 0,
+  };
+}
+
+function recalculateSnapshotCounts(cards: ReadonlyArray<BoardCardView>): {
+  counts: BoardSnapshotOutput['counts'];
+  ready_count: number;
+} {
+  const counts = emptyColumnCounts();
+  let readyCount = 0;
+  for (const card of cards) {
+    counts[card.column] += 1;
+    if (isCardReadyAndUnclaimed(card)) {
+      readyCount += 1;
+    }
+  }
+  return { counts, ready_count: readyCount };
+}
+
+function toCardSummary(card: BoardCardView): BoardSnapshotCardSummary {
+  return {
+    id: card.id,
+    title: card.title,
+    column: card.column,
+    priority: card.priority,
+    rank: card.rank,
+    department: card.department,
+    repo: card.repo,
+    target_release: card.target_release,
+    semver_bump: card.semver_bump,
+    version: card.version,
+    blocked_by: card.blocked_by,
+    active_lease_agent_id: card.active_lease_agent_id,
+  };
+}
+
+function parseCardRecord(obj: Record<string, unknown>): Card | null {
+  if (
+    typeof obj.id !== 'string' ||
+    typeof obj.title !== 'string' ||
+    typeof obj.column !== 'string' ||
+    typeof obj.priority !== 'string' ||
+    typeof obj.rank !== 'string' ||
+    typeof obj.version !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    id: obj.id,
+    title: obj.title,
+    description: typeof obj.description === 'string' ? obj.description : '',
+    column: obj.column as CardColumn,
+    priority: obj.priority as Priority,
+    rank: obj.rank,
+    department: typeof obj.department === 'string' ? obj.department : null,
+    repo: typeof obj.repo === 'string' ? obj.repo : null,
+    branch: typeof obj.branch === 'string' ? obj.branch : null,
+    worktree_path: typeof obj.worktree_path === 'string' ? obj.worktree_path : null,
+    pr_url: typeof obj.pr_url === 'string' ? obj.pr_url : null,
+    target_release: typeof obj.target_release === 'string' ? obj.target_release : null,
+    semver_bump: (typeof obj.semver_bump === 'string' ? obj.semver_bump : 'none') as SemverBump,
+    version: obj.version,
+    reclaim_count: typeof obj.reclaim_count === 'number' ? obj.reclaim_count : 0,
+    max_reclaims: typeof obj.max_reclaims === 'number' ? obj.max_reclaims : 3,
+    tags: Array.isArray(obj.tags) ? obj.tags.filter((t): t is string => typeof t === 'string') : [],
+    metadata_json: typeof obj.metadata_json === 'string' ? obj.metadata_json : '{}',
+    created_at: typeof obj.created_at === 'string' ? obj.created_at : new Date().toISOString(),
+    updated_at: typeof obj.updated_at === 'string' ? obj.updated_at : new Date().toISOString(),
+  };
+}
+
+export function cardToView(
+  card: Card,
+  extras?: {
+    blocked_by?: string[] | undefined;
+    active_lease_agent_id?: string | null | undefined;
+    lease?: Lease | null | undefined;
+    latest_receipt?: Receipt | null | undefined;
+    latest_artifact?: Artifact | null | undefined;
+  },
+): BoardCardView {
+  return {
+    id: card.id,
+    title: card.title,
+    column: card.column,
+    priority: card.priority,
+    rank: card.rank,
+    department: card.department,
+    repo: card.repo,
+    target_release: card.target_release,
+    semver_bump: card.semver_bump,
+    version: card.version,
+    blocked_by: extras?.blocked_by ?? [],
+    active_lease_agent_id: extras?.active_lease_agent_id ?? null,
+    description: card.description,
+    branch: card.branch,
+    worktree_path: card.worktree_path,
+    pr_url: card.pr_url,
+    reclaim_count: card.reclaim_count,
+    max_reclaims: card.max_reclaims,
+    tags: card.tags,
+    metadata_json: card.metadata_json,
+    created_at: card.created_at,
+    updated_at: card.updated_at,
+    lease: extras?.lease ?? null,
+    latest_receipt: extras?.latest_receipt ?? null,
+    latest_artifact: extras?.latest_artifact ?? null,
+  };
+}
+
+/**
+ * Pure projection reducer that applies a typed SSE EventRecord to the current
+ * OpsBoardState idempotently using `latest_event_seq`.
+ */
+export function applySseEventToSnapshot(
+  state: OpsBoardState,
+  event: EventRecord,
+): OpsBoardState {
+  if (event.seq <= state.snapshot.latest_event_seq) {
+    return state;
+  }
+
+  let nextCards = [...state.cards];
+  const nextEvents = [event, ...state.events.filter((e) => e.id !== event.id)].slice(0, 200);
+  const nextReceiptsByCard = { ...state.receiptsByCard };
+  const nextArtifactsByCard = { ...state.artifactsByCard };
+  const afterObj = safeParseRecord(event.after_json);
+  const payloadObj = safeParseRecord(event.payload_json);
+
+  if (event.entity_type === 'card') {
+    if (event.event_type === 'card.deleted') {
+      nextCards = nextCards.filter((c) => c.id !== event.entity_id);
+    } else if (afterObj) {
+      const parsedCard = parseCardRecord(afterObj);
+      const existingIndex = nextCards.findIndex((c) => c.id === event.entity_id);
+
+      if (parsedCard) {
+        const existing = existingIndex >= 0 ? nextCards[existingIndex] : undefined;
+        let nextLease = existing?.lease ?? null;
+        let nextLeaseAgent = existing?.active_lease_agent_id ?? null;
+
+        if (event.event_type === 'card.claimed') {
+          nextLeaseAgent = event.actor_id;
+          nextLease = {
+            id: typeof payloadObj?.lease_id === 'string' ? payloadObj.lease_id : `lease_${event.id}`,
+            card_id: parsedCard.id,
+            agent_id: event.actor_id,
+            session_id: event.session_id ?? 'live-session',
+            lease_token:
+              typeof payloadObj?.lease_token === 'number'
+                ? payloadObj.lease_token
+                : (existing?.lease?.lease_token ?? 0) + 1,
+            lease_expires_at:
+              typeof payloadObj?.lease_expires_at === 'string'
+                ? payloadObj.lease_expires_at
+                : new Date(Date.now() + 900_000).toISOString(),
+            last_heartbeat_at: event.created_at,
+            latest_artifact_id: existing?.latest_artifact?.id ?? null,
+            status: 'active',
+            created_at: event.created_at,
+          };
+        } else if (
+          event.event_type === 'card.released' ||
+          event.event_type === 'card.completed' ||
+          event.event_type === 'card.lease_expired' ||
+          event.event_type === 'card.dead_lettered'
+        ) {
+          nextLeaseAgent = null;
+          nextLease = null;
+        }
+
+        const merged = cardToView(parsedCard, {
+          blocked_by: existing?.blocked_by ?? [],
+          active_lease_agent_id: nextLeaseAgent,
+          lease: nextLease,
+          latest_receipt: existing?.latest_receipt ?? null,
+          latest_artifact: existing?.latest_artifact ?? null,
+        });
+
+        if (existingIndex >= 0) {
+          nextCards[existingIndex] = merged;
+        } else {
+          nextCards.push(merged);
+        }
+      } else if (existingIndex >= 0) {
+        const existing = nextCards[existingIndex];
+        if (existing) {
+          const updated: BoardCardView = {
+            ...existing,
+            column:
+              typeof afterObj.column === 'string'
+                ? (afterObj.column as CardColumn)
+                : existing.column,
+            version:
+              typeof afterObj.version === 'number' ? afterObj.version : existing.version + 1,
+            updated_at: event.created_at,
+          };
+          if (event.event_type === 'card.lease_expired' || event.event_type === 'card.dead_lettered') {
+            updated.active_lease_agent_id = null;
+            updated.lease = null;
+            if (typeof afterObj.reclaim_count === 'number') {
+              updated.reclaim_count = afterObj.reclaim_count;
+            }
+          }
+          nextCards[existingIndex] = updated;
+        }
+      }
+    } else if (event.event_type === 'card.heartbeat') {
+      const idx = nextCards.findIndex((c) => c.id === event.entity_id);
+      const existing = idx >= 0 ? nextCards[idx] : undefined;
+      if (existing && existing.lease) {
+        nextCards[idx] = {
+          ...existing,
+          lease: {
+            ...existing.lease,
+            last_heartbeat_at: event.created_at,
+            lease_expires_at:
+              typeof payloadObj?.lease_expires_at === 'string'
+                ? payloadObj.lease_expires_at
+                : existing.lease.lease_expires_at,
+          },
+        };
+      }
+    }
+  } else if (event.entity_type === 'artifact' && afterObj && typeof afterObj.card_id === 'string') {
+    const artifactCardId = afterObj.card_id;
+    const artifact: Artifact = {
+      id: typeof afterObj.id === 'string' ? afterObj.id : event.entity_id,
+      card_id: artifactCardId,
+      agent_id: typeof afterObj.agent_id === 'string' ? afterObj.agent_id : event.actor_id,
+      kind: typeof afterObj.kind === 'string' ? afterObj.kind : 'log',
+      mime_type: typeof afterObj.mime_type === 'string' ? afterObj.mime_type : 'text/plain',
+      sha256: typeof afterObj.sha256 === 'string' ? afterObj.sha256 : '0'.repeat(64),
+      byte_size: typeof afterObj.byte_size === 'number' ? afterObj.byte_size : 0,
+      storage_path: typeof afterObj.storage_path === 'string' ? afterObj.storage_path : '',
+      label: typeof afterObj.label === 'string' ? afterObj.label : null,
+      created_at: typeof afterObj.created_at === 'string' ? afterObj.created_at : event.created_at,
+    };
+    const existingArtifacts = nextArtifactsByCard[artifactCardId] ?? [];
+    nextArtifactsByCard[artifactCardId] = [artifact, ...existingArtifacts];
+    nextCards = nextCards.map((c) =>
+      c.id === artifactCardId ? { ...c, latest_artifact: artifact } : c,
+    );
+  } else if (event.entity_type === 'receipt' && afterObj && typeof afterObj.card_id === 'string') {
+    const receiptCardId = afterObj.card_id;
+    const receipt: Receipt = {
+      id: typeof afterObj.id === 'string' ? afterObj.id : event.entity_id,
+      card_id: receiptCardId,
+      agent_id: typeof afterObj.agent_id === 'string' ? afterObj.agent_id : event.actor_id,
+      lease_token: typeof afterObj.lease_token === 'number' ? afterObj.lease_token : 1,
+      branch: typeof afterObj.branch === 'string' ? afterObj.branch : 'main',
+      commit_shas: Array.isArray(afterObj.commit_shas)
+        ? afterObj.commit_shas.filter((s): s is string => typeof s === 'string')
+        : [],
+      diffstat: typeof afterObj.diffstat === 'string' ? afterObj.diffstat : '',
+      test_command: typeof afterObj.test_command === 'string' ? afterObj.test_command : '',
+      test_exit_code: typeof afterObj.test_exit_code === 'number' ? afterObj.test_exit_code : 0,
+      test_output_tail:
+        typeof afterObj.test_output_tail === 'string' ? afterObj.test_output_tail : '',
+      artifact_ids: Array.isArray(afterObj.artifact_ids)
+        ? afterObj.artifact_ids.filter((s): s is string => typeof s === 'string')
+        : [],
+      verification_mode:
+        afterObj.verification_mode === 'verified' ? 'verified' : 'agent_asserted',
+      verification_details: null,
+      verified_at: typeof afterObj.verified_at === 'string' ? afterObj.verified_at : null,
+      created_at: typeof afterObj.created_at === 'string' ? afterObj.created_at : event.created_at,
+    };
+    const existingReceipts = nextReceiptsByCard[receiptCardId] ?? [];
+    nextReceiptsByCard[receiptCardId] = [receipt, ...existingReceipts];
+    nextCards = nextCards.map((c) =>
+      c.id === receiptCardId ? { ...c, latest_receipt: receipt } : c,
+    );
+  }
+
+  const { counts, ready_count } = recalculateSnapshotCounts(nextCards);
+
+  const activeAgents: BoardSnapshotAgentSummary[] = nextCards
+    .filter((c) => c.column === 'in_progress' && c.active_lease_agent_id !== null)
+    .map((c) => ({
+      id: c.active_lease_agent_id as string,
+      display_name: c.active_lease_agent_id as string,
+      department_id: c.department,
+      status: 'working' as const,
+      current_card_id: c.id,
+    }));
+
+  return {
+    ...state,
+    snapshot: {
+      counts,
+      cards: nextCards.map(toCardSummary),
+      ready_count,
+      active_agents:
+        activeAgents.length > 0 ? activeAgents : state.snapshot.active_agents,
+      latest_event_seq: event.seq,
+      truncated: state.snapshot.truncated,
+    },
+    cards: nextCards,
+    receiptsByCard: nextReceiptsByCard,
+    artifactsByCard: nextArtifactsByCard,
+    events: nextEvents,
+  };
+}
+
+export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
+  const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+
+  const departments: Department[] = [
+    {
+      id: 'core',
+      name: 'Core Systems',
+      hue: '#2bb3a3',
+      wip_limit: 4,
+      model_policy_json: JSON.stringify({ preferred_tier: 'cheap', require_tests_before_done: true }),
+      budget_cap_usd: 40,
+      room_zone_json: JSON.stringify({ x: 0, y: 0, width: 12, height: 10, sign_label: 'CORE' }),
+      created_at: iso(-86_400_000 * 4),
+    },
+    {
+      id: 'qa',
+      name: 'Verification & QA',
+      hue: '#e0a63e',
+      wip_limit: 3,
+      model_policy_json: JSON.stringify({ preferred_tier: 'cheap', require_tests_before_done: true }),
+      budget_cap_usd: 25,
+      room_zone_json: JSON.stringify({ x: 12, y: 0, width: 10, height: 10, sign_label: 'QA' }),
+      created_at: iso(-86_400_000 * 4),
+    },
+    {
+      id: 'art',
+      name: 'Pixel Studio',
+      hue: '#e07a63',
+      wip_limit: 2,
+      model_policy_json: JSON.stringify({ preferred_tier: 'neon', require_tests_before_done: false }),
+      budget_cap_usd: 30,
+      room_zone_json: JSON.stringify({ x: 0, y: 10, width: 12, height: 10, sign_label: 'ART' }),
+      created_at: iso(-86_400_000 * 4),
+    },
+    {
+      id: 'sound',
+      name: 'Telemetry & Audio',
+      hue: '#a394e8',
+      wip_limit: 2,
+      model_policy_json: JSON.stringify({ preferred_tier: 'cheap' }),
+      budget_cap_usd: 15,
+      room_zone_json: JSON.stringify({ x: 12, y: 10, width: 10, height: 10, sign_label: 'SOUND' }),
+      created_at: iso(-86_400_000 * 4),
+    },
+  ];
+
+  const demoArtifacts: Record<string, Artifact[]> = {
+    t_007: [
+      {
+        id: 'art_ops_preview',
+        card_id: 't_007',
+        agent_id: 'claude-sonnet-4',
+        kind: 'screenshot',
+        mime_type: 'image/png',
+        sha256: '4b9c21d7e812fa9140a3d5278e83c4b11a0848a0d5c89e4b3c02b2a4d772ef91',
+        byte_size: 48210,
+        storage_path: '.bureauhaus/artifacts/art_ops_preview.png',
+        label: 'dark-matte-ops-board.png',
+        created_at: iso(-240_000),
+      },
+    ],
+    t_009: [
+      {
+        id: 'art_cli_transcript',
+        card_id: 't_009',
+        agent_id: 'codex-mini',
+        kind: 'log',
+        mime_type: 'text/plain',
+        sha256: '9f32e1b8c401763da7c9b6447c3211a8492e16c8d30f4e01b92a11c348905f20',
+        byte_size: 3840,
+        storage_path: '.bureauhaus/artifacts/art_cli_transcript.log',
+        label: 'cli-smoke-trace.log',
+        created_at: iso(-540_000),
+      },
+    ],
+  };
+
+  const demoReceipts: Record<string, Receipt[]> = {
+    t_006: [
+      {
+        id: 'rcpt_006_1',
+        card_id: 't_006',
+        agent_id: 'gemini-flash-2',
+        lease_token: 4,
+        branch: 'feat/t006-http-sse-server',
+        commit_shas: ['a41e88c9d2f1087c11a20e3f92b411c8a91e0421', 'f82c10d3e7b90a1241c82b71d0e54f2238a910bb'],
+        diffstat: '7 files changed, 642 insertions(+), 19 deletions(-)',
+        test_command: 'npm run test:run -- packages/server/test/server.test.ts',
+        test_exit_code: 0,
+        test_output_tail:
+          '✓ packages/server/test/server.test.ts (18 tests) 142ms\n  ✓ rejects non-loopback Host headers (DNS rebinding guard)\n  ✓ enforces Bearer auth on mutating /api/* routes\n  ✓ replays missed SSE frames via Last-Event-ID',
+        artifact_ids: [],
+        verification_mode: 'verified',
+        verification_details: {
+          git_rev_parse: 'verified_in_worktree',
+          commits_verified: 2,
+          working_tree_clean: true,
+        },
+        verified_at: iso(-1_200_000),
+        created_at: iso(-1_210_000),
+      },
+    ],
+    t_010: [
+      {
+        id: 'rcpt_010_1',
+        card_id: 't_010',
+        agent_id: 'codex-o4-mini',
+        lease_token: 2,
+        branch: 'feat/t010-sse-reconnect-jitter',
+        commit_shas: ['c19b47a0e228f13d8120c99301e4a520b4f2e117'],
+        diffstat: '3 files changed, 148 insertions(+), 41 deletions(-)',
+        test_command: 'npm run test:run -- packages/server/test/sse.test.ts',
+        test_exit_code: 1,
+        test_output_tail:
+          'FAIL packages/server/test/sse.test.ts > replays buffered frames during handshake\nAssertionError: expected 2 to deeply equal 3\n  at packages/server/test/sse.test.ts:118:24',
+        artifact_ids: [],
+        verification_mode: 'agent_asserted',
+        verification_details: null,
+        verified_at: null,
+        created_at: iso(-420_000),
+      },
+    ],
+    t_005: [
+      {
+        id: 'rcpt_005_1',
+        card_id: 't_005',
+        agent_id: 'claude-haiku-3.5',
+        lease_token: 3,
+        branch: 'feat/t005-export-drift',
+        commit_shas: ['91d03f12a7e4c5b20193884d1a0bc93e12f801ab', '24c8b118f0912d3a884c11b0c82e7791da098b32', '77e01a4c90b128e110c4a32100b8d1290f4a199e'],
+        diffstat: '9 files changed, 915 insertions(+), 34 deletions(-)',
+        test_command: 'npm run test:run -- packages/export/test/export.test.ts',
+        test_exit_code: 0,
+        test_output_tail: '✓ packages/export/test/export.test.ts (24 tests) 218ms\nTest Files  1 passed (1)\n     Tests  24 passed (24)',
+        artifact_ids: [],
+        verification_mode: 'verified',
+        verification_details: {
+          git_rev_parse: 'verified_in_worktree',
+          commits_verified: 3,
+          working_tree_clean: true,
+        },
+        verified_at: iso(-7_200_000),
+        created_at: iso(-7_210_000),
+      },
+    ],
+  };
+
+  const demoLeases: Record<string, Lease> = {
+    t_007: {
+      id: 'lease_t007',
+      card_id: 't_007',
+      agent_id: 'claude-sonnet-4',
+      session_id: 'sess_ui_91b2',
+      lease_token: 7,
+      lease_expires_at: iso(680_000),
+      last_heartbeat_at: iso(-25_000),
+      latest_artifact_id: 'art_ops_preview',
+      status: 'active',
+      created_at: iso(-1_500_000),
+    },
+    t_009: {
+      id: 'lease_t009',
+      card_id: 't_009',
+      agent_id: 'codex-mini',
+      session_id: 'sess_cli_44a8',
+      lease_token: 3,
+      lease_expires_at: iso(95_000),
+      last_heartbeat_at: iso(-18_000),
+      latest_artifact_id: 'art_cli_transcript',
+      status: 'active',
+      created_at: iso(-1_100_000),
+    },
+  };
+
+  const rawCards: Array<{
+    card: Card;
+    blocked_by: string[];
+    active_lease_agent_id: string | null;
+  }> = [
+    {
+      card: {
+        id: 't_011',
+        title: 'Wire MCP HTTP transport & session scoping',
+        description:
+          'Mount /mcp Streamable HTTP endpoint onto createBureauhausServer with Bearer auth, per-session actor attribution, and tool schema validation.',
+        column: 'ready',
+        priority: 'P0',
+        rank: '000010',
+        department: 'core',
+        repo: 'bureauhaus',
+        branch: null,
+        worktree_path: null,
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'minor',
+        version: 2,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['mcp', 'transport', 'p0'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 2),
+        updated_at: iso(-3_600_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_012',
+        title: 'Dogfood cutover: migrate bureauhaus-kanban into SQLite',
+        description:
+          'Run import_kanban against /Users/walter/Projects/bureauhaus-kanban, verify zero hash drift, and lock legacy board read-only.',
+        column: 'ready',
+        priority: 'P1',
+        rank: '000020',
+        department: 'qa',
+        repo: 'bureauhaus',
+        branch: null,
+        worktree_path: null,
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'patch',
+        version: 1,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['cutover', 'migration'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000),
+        updated_at: iso(-1_800_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_007',
+        title: 'Build dark-matte Ops Board UI, receipt inspector & actor activity log',
+        description:
+          'Editorial dark-matte Kanban surface with OCC drag-and-drop moves, live lease countdowns, monospace ReceiptInspector, and live SSE ActivityLog.',
+        column: 'in_progress',
+        priority: 'P0',
+        rank: '000010',
+        department: 'art',
+        repo: 'bureauhaus',
+        branch: 'feat/t007-ops-board-ui',
+        worktree_path: '.worktrees/t_007',
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'minor',
+        version: 4,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['ui', 'dark-matte', 'sse'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 2),
+        updated_at: iso(-120_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: 'claude-sonnet-4',
+    },
+    {
+      card: {
+        id: 't_009',
+        title: 'CLI `bh next`, `bh claim`, `bh complete` terminal workflow',
+        description:
+          'Ergonomic CLI commands wrapping SQLite/HTTP store with JSON output mode and exit codes for headless coding agents.',
+        column: 'in_progress',
+        priority: 'P1',
+        rank: '000020',
+        department: 'core',
+        repo: 'bureauhaus',
+        branch: 'feat/t009-cli-workflow',
+        worktree_path: '.worktrees/t_009',
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'minor',
+        version: 3,
+        reclaim_count: 1,
+        max_reclaims: 3,
+        tags: ['cli', 'dx'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000),
+        updated_at: iso(-300_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: 'codex-mini',
+    },
+    {
+      card: {
+        id: 't_006',
+        title: 'Local HTTP + SSE server with DNS-rebinding & Bearer guards',
+        description:
+          '127.0.0.1 HTTP + SSE server enforcing Host/Origin checks, timing-safe Bearer auth on mutations, and Last-Event-ID replay.',
+        column: 'review',
+        priority: 'P0',
+        rank: '000010',
+        department: 'core',
+        repo: 'bureauhaus',
+        branch: 'feat/t006-http-sse-server',
+        worktree_path: '.worktrees/t_006',
+        pr_url: 'https://github.com/bureauhaus/bureauhaus/pull/14',
+        target_release: 'v0.2.0',
+        semver_bump: 'minor',
+        version: 5,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['security', 'sse', 'http'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 3),
+        updated_at: iso(-1_200_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_010',
+        title: 'SSE reconnect jitter & backpressure frame buffer',
+        description:
+          'Ensure slow SSE clients drop gracefully without stalling broadcast loops and replay buffered frames atomically after catch-up.',
+        column: 'review',
+        priority: 'P1',
+        rank: '000020',
+        department: 'sound',
+        repo: 'bureauhaus',
+        branch: 'feat/t010-sse-reconnect-jitter',
+        worktree_path: '.worktrees/t_010',
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'patch',
+        version: 3,
+        reclaim_count: 1,
+        max_reclaims: 3,
+        tags: ['sse', 'telemetry'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000),
+        updated_at: iso(-420_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_008',
+        title: 'Bayer 4x4 <DitherTransition> & optional RGB fringe shader',
+        description:
+          'Ordered 4x4 Bayer threshold transition between Ops Board and Studio views with reduced-motion bypass and RGB fringe preference.',
+        column: 'blocked',
+        priority: 'P1',
+        rank: '000010',
+        department: 'art',
+        repo: 'bureauhaus',
+        branch: null,
+        worktree_path: null,
+        pr_url: null,
+        target_release: 'v0.2.0',
+        semver_bump: 'minor',
+        version: 2,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['shader', 'dither'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 2),
+        updated_at: iso(-900_000),
+      },
+      blocked_by: ['t_007'],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_014',
+        title: 'Dead-letter recovery probe for stale Docker sandboxes',
+        description:
+          'Investigate orphaned worker leases in headless Linux containers where SIGKILL bypasses release_task cleanup.',
+        column: 'blocked',
+        priority: 'P2',
+        rank: '000020',
+        department: 'qa',
+        repo: 'bureauhaus',
+        branch: 'fix/t014-dead-letter',
+        worktree_path: null,
+        pr_url: null,
+        target_release: 'v0.3.0',
+        semver_bump: 'patch',
+        version: 6,
+        reclaim_count: 3,
+        max_reclaims: 3,
+        tags: ['dead-letter', 'leases'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 3),
+        updated_at: iso(-2_400_000),
+      },
+      blocked_by: ['t_006', 't_009'],
+      active_lease_agent_id: null,
+    },
+    {
+      card: {
+        id: 't_005',
+        title: 'Deterministic markdown/TOML exporter & 3-way hash drift detector',
+        description:
+          'Write canonical board.toml, cards/*.md, and SHA-256 export_hashes table so git edits round-trip cleanly without silent overwrites.',
+        column: 'done',
+        priority: 'P0',
+        rank: '000010',
+        department: 'core',
+        repo: 'bureauhaus',
+        branch: 'feat/t005-export-drift',
+        worktree_path: null,
+        pr_url: 'https://github.com/bureauhaus/bureauhaus/pull/11',
+        target_release: 'v0.1.0',
+        semver_bump: 'minor',
+        version: 7,
+        reclaim_count: 0,
+        max_reclaims: 3,
+        tags: ['export', 'git-sync'],
+        metadata_json: '{}',
+        created_at: iso(-86_400_000 * 5),
+        updated_at: iso(-7_200_000),
+      },
+      blocked_by: [],
+      active_lease_agent_id: null,
+    },
+  ];
+
+  const cards: BoardCardView[] = rawCards.map(({ card, blocked_by, active_lease_agent_id }) =>
+    cardToView(card, {
+      blocked_by,
+      active_lease_agent_id,
+      lease: demoLeases[card.id] ?? null,
+      latest_receipt: demoReceipts[card.id]?.[0] ?? null,
+      latest_artifact: demoArtifacts[card.id]?.[0] ?? null,
+    }),
+  );
+
+  const agents: AgentIdentity[] = [
+    {
+      id: 'claude-sonnet-4',
+      display_name: 'Claude Sonnet 4',
+      department_id: 'art',
+      seat_id: 'seat_art_01',
+      avatar_seed: 'sonnet-art-01',
+      avatar_config_json: '{}',
+      status: 'working',
+      current_card_id: 't_007',
+      latest_artifact_id: 'art_ops_preview',
+      last_seen_at: iso(-25_000),
+    },
+    {
+      id: 'codex-mini',
+      display_name: 'Codex Mini',
+      department_id: 'core',
+      seat_id: 'seat_core_02',
+      avatar_seed: 'codex-core-02',
+      avatar_config_json: '{}',
+      status: 'working',
+      current_card_id: 't_009',
+      latest_artifact_id: 'art_cli_transcript',
+      last_seen_at: iso(-18_000),
+    },
+  ];
+
+  const events: EventRecord[] = [
+    {
+      seq: 48,
+      id: 'evt_048',
+      event_type: 'card.progress',
+      entity_type: 'card',
+      entity_id: 't_007',
+      actor_type: 'agent',
+      actor_id: 'claude-sonnet-4',
+      agent_model: 'claude-sonnet-4-20250514',
+      session_id: 'sess_ui_91b2',
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: JSON.stringify({
+        summary: 'Mounted monospace ReceiptInspector & SSE ActivityLog dock',
+        percent_complete: 85,
+      }),
+      created_at: iso(-25_000),
+    },
+    {
+      seq: 47,
+      id: 'evt_047',
+      event_type: 'card.dead_lettered',
+      entity_type: 'card',
+      entity_id: 't_014',
+      actor_type: 'system',
+      actor_id: 'lease-sweeper',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'in_progress', version: 5, reclaim_count: 2 }),
+      after_json: JSON.stringify({ column: 'blocked', version: 6, reclaim_count: 3 }),
+      payload_json: JSON.stringify({ reason: 'max_reclaims_exhausted' }),
+      created_at: iso(-180_000),
+    },
+    {
+      seq: 46,
+      id: 'evt_046',
+      event_type: 'card.review_requested',
+      entity_type: 'card',
+      entity_id: 't_010',
+      actor_type: 'agent',
+      actor_id: 'codex-o4-mini',
+      agent_model: 'o4-mini',
+      session_id: 'sess_snd_09e1',
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'in_progress', version: 2 }),
+      after_json: JSON.stringify({ column: 'review', version: 3 }),
+      payload_json: JSON.stringify({ verification_mode: 'agent_asserted' }),
+      created_at: iso(-420_000),
+    },
+    {
+      seq: 45,
+      id: 'evt_045',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: 't_011',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'backlog', version: 1 }),
+      after_json: JSON.stringify({ column: 'ready', version: 2 }),
+      payload_json: JSON.stringify({ priority: 'P0' }),
+      created_at: iso(-900_000),
+    },
+    {
+      seq: 44,
+      id: 'evt_044',
+      event_type: 'receipt.verified',
+      entity_type: 'receipt',
+      entity_id: 'rcpt_006_1',
+      actor_type: 'system',
+      actor_id: 'git-receipt-verifier',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: JSON.stringify({ verification_mode: 'verified', card_id: 't_006' }),
+      created_at: iso(-1_200_000),
+    },
+  ];
+
+  const { counts, ready_count } = recalculateSnapshotCounts(cards);
+
+  return {
+    snapshot: {
+      counts,
+      cards: cards.map(toCardSummary),
+      ready_count,
+      active_agents: agents.map((a) => ({
+        id: a.id,
+        display_name: a.display_name,
+        department_id: a.department_id,
+        status: a.status,
+        current_card_id: a.current_card_id,
+      })),
+      latest_event_seq: 48,
+      truncated: false,
+    },
+    cards,
+    departments,
+    agents,
+    receiptsByCard: demoReceipts,
+    artifactsByCard: demoArtifacts,
+    events,
+  };
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
+}
+
+function buildUrl(baseUrl: string, path: string): string {
+  const base = normalizeBaseUrl(baseUrl);
+  return `${base}${path}`;
+}
+
+async function fetchJson<T>(
+  url: string,
+  init: RequestInit & { token?: string | undefined } = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('Accept', 'application/json');
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (init.token && init.token.trim().length > 0) {
+    headers.set('Authorization', `Bearer ${init.token.trim()}`);
+  }
+
+  const response = await fetch(url, {
+    ...init,
+    headers,
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok) {
+    let message = `HTTP ${String(response.status)} ${response.statusText}`;
+    let code = `HTTP_${String(response.status)}`;
+    if (contentType.includes('application/json')) {
+      const errBody = (await response.json().catch(() => null)) as {
+        error?: { message?: string; code?: string };
+      } | null;
+      if (errBody?.error?.message) {
+        message = errBody.error.message;
+      }
+      if (errBody?.error?.code) {
+        code = errBody.error.code;
+      }
+    }
+    throw new ApiRequestError(message, response.status, code);
+  }
+
+  if (!contentType.includes('application/json')) {
+    throw new ApiRequestError(
+      'Expected JSON response from Bureauhaus API (server may be offline)',
+      503,
+      'NON_JSON_RESPONSE',
+    );
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBoardState> {
+  const [snapshot, rawCards] = await Promise.all([
+    fetchJson<BoardSnapshotOutput>(
+      buildUrl(config.baseUrl, '/api/board?include_done=true&limit=200'),
+    ),
+    fetchJson<Card[]>(buildUrl(config.baseUrl, '/api/cards?limit=500')),
+  ]);
+
+  const summaryById = new Map<string, BoardSnapshotCardSummary>(
+    snapshot.cards.map((s) => [s.id, s]),
+  );
+
+  const cardsToInspectReceipts = rawCards.filter(
+    (c) => c.column === 'review' || c.column === 'done',
+  );
+  const receiptEntries = await Promise.all(
+    cardsToInspectReceipts.slice(0, 40).map(async (c) => {
+      try {
+        const list = await fetchJson<Receipt[]>(
+          buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(c.id)}/receipts`),
+        );
+        return [c.id, list] as const;
+      } catch {
+        return [c.id, [] as Receipt[]] as const;
+      }
+    }),
+  );
+
+  const receiptsByCard: Record<string, Receipt[]> = {};
+  for (const [cardId, list] of receiptEntries) {
+    if (list.length > 0) {
+      receiptsByCard[cardId] = list;
+    }
+  }
+
+  const cards: BoardCardView[] = rawCards.map((card) => {
+    const summary = summaryById.get(card.id);
+    const receipts = receiptsByCard[card.id];
+    return cardToView(card, {
+      blocked_by: summary?.blocked_by ?? [],
+      active_lease_agent_id: summary?.active_lease_agent_id ?? null,
+      latest_receipt: receipts?.[0] ?? null,
+    });
+  });
+
+  const deptIds = new Set<string>(['core', 'qa', 'art', 'sound']);
+  for (const c of cards) {
+    if (c.department) {
+      deptIds.add(c.department);
+    }
+  }
+
+  const departments: Department[] = Array.from(deptIds).map((id) => ({
+    id,
+    name: id.toUpperCase(),
+    hue: getDepartmentHue(id),
+    wip_limit: 0,
+    model_policy_json: '{}',
+    budget_cap_usd: null,
+    room_zone_json: '{}',
+    created_at: new Date().toISOString(),
+  }));
+
+  const agents: AgentIdentity[] = snapshot.active_agents.map((a) => ({
+    id: a.id,
+    display_name: a.display_name,
+    department_id: a.department_id,
+    seat_id: null,
+    avatar_seed: a.id,
+    avatar_config_json: '{}',
+    status: a.status,
+    current_card_id: a.current_card_id,
+    latest_artifact_id: null,
+    last_seen_at: new Date().toISOString(),
+  }));
+
+  return {
+    snapshot,
+    cards,
+    departments,
+    agents,
+    receiptsByCard,
+    artifactsByCard: {},
+    events: [],
+  };
+}
+
+export async function fetchCardReceipts(
+  config: ApiClientConfig,
+  cardId: string,
+): Promise<Receipt[]> {
+  return fetchJson<Receipt[]>(
+    buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(cardId)}/receipts`),
+  );
+}
+
+export async function patchCardWithOcc(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: OccMovePayload,
+): Promise<{ card: Card; event: EventRecord }> {
+  return fetchJson<{ card: Card; event: EventRecord }>(
+    buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(cardId)}`),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+    },
+  );
+}
+
+export async function createCardOnServer(
+  config: ApiClientConfig,
+  payload: CreateCardPayload,
+): Promise<{ card: Card; depends_on: string[]; event: EventRecord }> {
+  return fetchJson<{ card: Card; depends_on: string[]; event: EventRecord }>(
+    buildUrl(config.baseUrl, '/api/cards'),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+    },
+  );
+}
+
+export function subscribeToBoardEvents(params: {
+  baseUrl: string;
+  sinceSeq: number;
+  onEvent: (event: EventRecord) => void;
+  onStatusChange: (status: 'open' | 'error') => void;
+}): () => void {
+  const url = buildUrl(
+    params.baseUrl,
+    `/api/events?since_seq=${String(Math.max(0, params.sinceSeq))}`,
+  );
+  const source = new EventSource(url);
+
+  const handleMessage = (raw: MessageEvent<string>) => {
+    try {
+      const parsed: unknown = JSON.parse(raw.data);
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'seq' in parsed &&
+        'event_type' in parsed
+      ) {
+        params.onEvent(parsed as EventRecord);
+      }
+    } catch {
+      // Ignore malformed SSE payload frames
+    }
+  };
+
+  source.onopen = () => {
+    params.onStatusChange('open');
+  };
+
+  source.onerror = () => {
+    params.onStatusChange('error');
+  };
+
+  source.onmessage = handleMessage;
+  for (const eventType of SSE_EVENT_TYPES) {
+    source.addEventListener(eventType, handleMessage as EventListener);
+  }
+
+  return () => {
+    source.close();
+  };
+}
+
+export function getActorBadgeColor(actorType: ActorType): {
+  bg: string;
+  text: string;
+  border: string;
+} {
+  switch (actorType) {
+    case 'user':
+      return {
+        bg: 'rgba(224, 166, 62, 0.14)',
+        text: '#e0a63e',
+        border: 'rgba(224, 166, 62, 0.36)',
+      };
+    case 'agent':
+      return {
+        bg: 'rgba(43, 179, 163, 0.14)',
+        text: '#2bb3a3',
+        border: 'rgba(43, 179, 163, 0.36)',
+      };
+    case 'system':
+      return {
+        bg: 'rgba(163, 148, 232, 0.14)',
+        text: '#a394e8',
+        border: 'rgba(163, 148, 232, 0.36)',
+      };
+  }
+}
