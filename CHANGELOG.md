@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0-dev]
+
+- **Open-Loft Pixel Studio Redesign (`t_077`)**: Redesigned Pixel Studio into an open-loft cutaway diorama (`design/studio-loft`) with panoramic skyline glazing, open suites, and layered floor/wall lighting while preserving single celestial/cloud drift direction (`t_049`) and calm avatars/nameplates (`t_050`).
+- **Project Manager API & UI (`t_073`)**: Added full project management endpoints and `ProjectManagerModal` supporting add by folder or file path, inline rename, confirmed removal, DB/card/agent/decision details, detected agent configs, and one-click Sync Agent Files.
+- **Agent Auto-Detection & Governance Sync (`t_074`)**: Added dot-folder and instruction file auto-detection (`.claude/`, `.gemini/`, `.codex/`, `.cursor/rules/bureauhaus.mdc`, `.agents/`, `CODEX.md`), `GovernanceBanner` one-click Quick Approve, and automatic instruction sync on project add and decision approve/retire.
+- **Pixel Studio Live Clock Default (`t_075`)**: Set Pixel Studio's default lighting mode to Live Clock so studio lighting tracks local time out of the box.
+- **Reworked `<DitherTransition>` & CRT RGB Fringe (`t_076`)**: Upgraded `<DitherTransition>` with a shimmer wave and cross-column/lane remount celebration triggering, and enabled CRT RGB Fringe by default with a tooltip and live toggle preview.
+
 ## [0.9.6-dev]
 
 - Fixed: `b8s service install` on Windows no longer needs Administrator — the scheduled task's logon trigger and principal are now scoped to the current user (`DOMAIN\user`), fixing `schtasks: Access is denied` (t_072).
