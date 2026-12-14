@@ -31,10 +31,15 @@ export type DitherColorRamp = readonly [
   highlight: string,
 ];
 
-export const DEFAULT_DITHER_DURATION_MS = 900;
+export const DEFAULT_DITHER_DURATION_MS = 1050;
 export const DITHER_MIDPOINT_FLIP = 0.45;
-export const DEFAULT_DITHER_CELL_SIZE = 7;
+export const DEFAULT_DITHER_CELL_SIZE = 5;
 export const MAX_DITHER_DPR = 1.5;
+
+export const FRINGE_PEAK_RED = 'rgba(255, 62, 95, 0.78)';
+export const FRINGE_PEAK_CYAN = 'rgba(48, 224, 255, 0.78)';
+export const FRINGE_MID_RED = 'rgba(255, 62, 95, 0.42)';
+export const FRINGE_MID_CYAN = 'rgba(48, 224, 255, 0.42)';
 export const DEFAULT_MAX_CONCURRENT_WAVES = 3;
 export const DEFAULT_STAGGER_MS = 180;
 
@@ -98,9 +103,11 @@ const HALFTONE_4X4: readonly (readonly number[])[] = [
   [15, 10, 9, 14],
 ];
 
-const WAVE_HALF_WIDTH = 0.34;
-const WAVE_FRONT_START = -0.35;
-const WAVE_FRONT_END = 1.55;
+const WAVE_LEAD_HALF_WIDTH = 0.25;
+const WAVE_CREST_TAIL_WIDTH = 0.2;
+const WAVE_WAKE_WIDTH = 0.58;
+const WAVE_FRONT_START = -0.22;
+const WAVE_FRONT_END = 1.72;
 const RING_WAVELENGTH_CELLS = 5.5;
 
 function positiveMod(value: number, modulus: number): number {
@@ -226,6 +233,7 @@ export interface WaveFrontSample {
   band: 0 | 1 | 2;
   scale: number;
   density: number;
+  glint: boolean;
 }
 
 export function computeWaveFrontSample(
@@ -239,25 +247,70 @@ export function computeWaveFrontSample(
   pattern: DitherPattern,
 ): WaveFrontSample {
   if (!Number.isFinite(progress) || progress <= 0 || progress >= 1) {
-    return { active: false, band: 0, scale: 0, density: 0 };
+    return { active: false, band: 0, scale: 0, density: 0, glint: false };
   }
 
   const p = clamp01(progress);
   const front = WAVE_FRONT_START + p * (WAVE_FRONT_END - WAVE_FRONT_START);
   const diagonal = clamp01(nx) * 0.75 + clamp01(ny) * 0.45;
-  const dist = Math.abs(diagonal - front);
-  const density = Math.max(0, 1 - dist / WAVE_HALF_WIDTH);
+  const signedDelta = diagonal - front;
+
+  let rawDensity = 0;
+  let cellPhase = 0;
+  let shimmerOsc = 0;
+
+  if (signedDelta > 0) {
+    if (signedDelta < WAVE_LEAD_HALF_WIDTH) {
+      rawDensity = 1 - signedDelta / WAVE_LEAD_HALF_WIDTH;
+    }
+  } else {
+    const wakeDist = -signedDelta;
+    const crestDensity =
+      wakeDist < WAVE_CREST_TAIL_WIDTH
+        ? 1 - wakeDist / WAVE_CREST_TAIL_WIDTH
+        : 0;
+
+    let wakeDensity = 0;
+    if (wakeDist < WAVE_WAKE_WIDTH) {
+      const wakeBase = Math.pow(1 - wakeDist / WAVE_WAKE_WIDTH, 1.3);
+      cellPhase = (positiveMod(cellX * 7 + cellY * 13, 16) + 0.5) / 16;
+      shimmerOsc =
+        0.5 +
+        0.5 *
+          Math.sin(
+            p * Math.PI * 6 +
+              cellPhase * Math.PI * 2 +
+              (cellX - cellY) * 0.45,
+          );
+      wakeDensity = wakeBase * (0.58 + 0.42 * shimmerOsc);
+    }
+
+    rawDensity = Math.max(crestDensity, wakeDensity);
+  }
+
+  const startEnvelope = p < 0.08 ? p / 0.08 : 1;
+  const endEnvelope = p > 0.88 ? (1 - p) / 0.12 : 1;
+  const density = clamp01(rawDensity * Math.min(startEnvelope, endEnvelope));
 
   if (density <= 0) {
-    return { active: false, band: 0, scale: 0, density: 0 };
+    return { active: false, band: 0, scale: 0, density: 0, glint: false };
   }
 
   const threshold = getThreshold(pattern, cellX, cellY, widthCells, heightCells);
   const active = density >= threshold;
-  const band: 0 | 1 | 2 = density > 0.72 ? 2 : density > 0.4 ? 1 : 0;
-  const scale = active ? 0.45 + density * 0.55 : 0;
+  const band: 0 | 1 | 2 = density > 0.7 ? 2 : density > 0.36 ? 1 : 0;
+  const scale = active ? clamp01(0.45 + density * 0.55) : 0;
+  const glint =
+    active &&
+    ((band === 2 &&
+      density >= 0.84 &&
+      positiveMod(cellX * 5 + cellY * 3 + Math.floor(p * 12), 4) === 0) ||
+      (band === 1 &&
+        signedDelta <= -0.1 &&
+        shimmerOsc > 0.86 &&
+        positiveMod(cellX * 3 + cellY * 5 + Math.floor(p * 10), 5) === 0));
 
-  return { active, band, scale, density };
+  return { active, band, scale, density, glint };
 }
 
 export interface Dither2DContext {
@@ -310,7 +363,8 @@ export function renderDitherFrame(
 
   const widthCells = Math.max(1, Math.ceil(width / cellSize));
   const heightCells = Math.max(1, Math.ceil(height / cellSize));
-  const fringeOffset = Math.max(2, Math.round(cellSize * 0.4));
+  const peakFringeOffset = Math.max(2, Math.round(cellSize * 0.55));
+  const midFringeOffset = Math.max(1, Math.round(peakFringeOffset * 0.65));
 
   for (let cellY = 0; cellY < heightCells; cellY += 1) {
     const y = cellY * cellSize;
@@ -335,18 +389,39 @@ export function renderDitherFrame(
 
       const blockSize = Math.max(1, Math.round(cellSize * sample.scale));
       const offset = Math.round((cellSize - blockSize) / 2);
-      const drawX = x + offset;
+      const scanlineShift =
+        fringe && sample.band === 2 ? (cellY % 2 === 0 ? -1 : 1) : 0;
+      const drawX = x + offset + scanlineShift;
       const drawY = y + offset;
 
       if (fringe && sample.band === 2) {
-        ctx.fillStyle = 'rgba(255, 70, 70, 0.55)';
-        ctx.fillRect(drawX - fringeOffset, drawY, blockSize, blockSize);
-        ctx.fillStyle = 'rgba(70, 200, 255, 0.55)';
-        ctx.fillRect(drawX + fringeOffset, drawY, blockSize, blockSize);
+        ctx.fillStyle = FRINGE_PEAK_RED;
+        ctx.fillRect(drawX - peakFringeOffset, drawY, blockSize, blockSize);
+        ctx.fillStyle = FRINGE_PEAK_CYAN;
+        ctx.fillRect(drawX + peakFringeOffset, drawY, blockSize, blockSize);
+      } else if (fringe && sample.band === 1) {
+        ctx.fillStyle = FRINGE_MID_RED;
+        ctx.fillRect(drawX - midFringeOffset, drawY, blockSize, blockSize);
+        ctx.fillStyle = FRINGE_MID_CYAN;
+        ctx.fillRect(drawX + midFringeOffset, drawY, blockSize, blockSize);
       }
 
       ctx.fillStyle = palette[sample.band];
       ctx.fillRect(drawX, drawY, blockSize, blockSize);
+
+      if (sample.glint) {
+        ctx.fillStyle = palette[2];
+        const centerX = drawX + Math.floor(blockSize / 2);
+        const centerY = drawY + Math.floor(blockSize / 2);
+        if (sample.band === 2) {
+          ctx.fillRect(drawX - 1, centerY, blockSize + 2, 1);
+          ctx.fillRect(centerX, drawY - 1, 1, blockSize + 2);
+        } else {
+          const arm = Math.max(1, Math.floor(blockSize / 2));
+          ctx.fillRect(centerX - arm, centerY, arm * 2 + 1, 1);
+          ctx.fillRect(centerX, centerY - arm, 1, arm * 2 + 1);
+        }
+      }
     }
   }
 }
@@ -567,6 +642,7 @@ export interface DitherTransitionPlanInput {
   nextKey: string | number;
   reducedMotion: boolean;
   durationMs?: number | undefined;
+  animateOnMount?: boolean | undefined;
 }
 
 export type DitherTransitionAction =
@@ -577,7 +653,7 @@ export type DitherTransitionAction =
 export function resolveDitherTransitionAction(
   input: DitherTransitionPlanInput,
 ): DitherTransitionAction {
-  if (input.prevKey === input.nextKey) {
+  if (!input.animateOnMount && input.prevKey === input.nextKey) {
     return { kind: 'none' };
   }
 
@@ -591,4 +667,25 @@ export function resolveDitherTransitionAction(
   }
 
   return { kind: 'animate', trigger: input.trigger };
+}
+
+export interface CelebrationTarget {
+  id: string;
+  state: string;
+  celebrationKey: string;
+}
+
+export function detectTransitionCelebrationKeys(
+  prevStates: ReadonlyMap<string, string>,
+  currentTargets: ReadonlyArray<CelebrationTarget>,
+  shouldCelebrate: (prevState: string | undefined, nextState: string) => boolean,
+): string[] {
+  const keys: string[] = [];
+  for (const target of currentTargets) {
+    const prevState = prevStates.get(target.id);
+    if (shouldCelebrate(prevState, target.state)) {
+      keys.push(target.celebrationKey);
+    }
+  }
+  return keys;
 }

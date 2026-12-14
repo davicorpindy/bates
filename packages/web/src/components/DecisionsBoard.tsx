@@ -23,7 +23,8 @@ import {
   User,
 } from 'lucide-react';
 import { buildProjectScopedUrl } from '../api/client.js';
-import { DitherTransition } from './DitherTransition.js';
+import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
+import type { CelebrationTarget } from './dither-engine.js';
 import {
   countPendingDecisions,
   getPendingDecisions,
@@ -573,6 +574,16 @@ function getSeverityColors(severity: BudgetSeverity): {
   };
 }
 
+export function shouldCelebrateDecisionApproved(
+  prevStatus: string | undefined,
+  nextStatus: string,
+): boolean {
+  return (
+    (prevStatus === 'proposed' || prevStatus === 'conflict') &&
+    nextStatus === 'active'
+  );
+}
+
 export function DecisionsBoard({
   apiBaseUrl,
   bearerToken,
@@ -587,6 +598,20 @@ export function DecisionsBoard({
   const [decisions, setDecisions] = useState<Decision[]>(() =>
     initialDecisions ? [...initialDecisions] : createDemoDecisions(),
   );
+  const celebrationTargets = useMemo<CelebrationTarget[]>(
+    () =>
+      decisions.map((decision) => ({
+        id: decision.id,
+        state: decision.status,
+        celebrationKey: `${decision.id}:active:${String(decision.version)}`,
+      })),
+    [decisions],
+  );
+  const {
+    isCelebrating,
+    resolveCelebration,
+    resetBaseline: resetCelebrationBaseline,
+  } = useCelebrationKeys(celebrationTargets, shouldCelebrateDecisionApproved);
   const [serverBytesUsed, setServerBytesUsed] = useState<number | null>(
     initialBytesUsed ?? null,
   );
@@ -685,6 +710,9 @@ export function DecisionsBoard({
             markNewlyArrived(arrivedIds);
           } else {
             hasLoadedLiveOnceRef.current = true;
+            resetCelebrationBaseline(
+              payload.decisions.map((d) => ({ id: d.id, state: d.status })),
+            );
           }
           setDecisions(payload.decisions);
           if (payload.compiled_preview_bytes !== undefined) {
@@ -708,7 +736,7 @@ export function DecisionsBoard({
         }
       }
     },
-    [apiBaseUrl, bearerToken, markNewlyArrived, projectId],
+    [apiBaseUrl, bearerToken, markNewlyArrived, projectId, resetCelebrationBaseline],
   );
 
   useEffect(() => {
@@ -1271,24 +1299,35 @@ export function DecisionsBoard({
                         const bNew = newlyArrivedIds.has(b.id) ? 1 : 0;
                         return bNew - aNew;
                       })
-                      .map((decision) => (
-                        <DecisionCard
-                          key={decision.id}
-                          decision={decision}
-                          lane={col}
-                          conflictingDecision={
-                            decision.conflicts_with_id
-                              ? decisionById.get(decision.conflicts_with_id) ?? null
-                              : null
-                          }
-                          nowMs={nowMs}
-                          rgbFringe={rgbFringe}
-                          isMutating={mutatingId === decision.id}
-                          isNewlyArrived={newlyArrivedIds.has(decision.id)}
-                          onApprove={() => void mutateDecision(decision, 'approve')}
-                          onRetire={() => void mutateDecision(decision, 'retire')}
-                        />
-                      ))
+                      .map((decision) => {
+                        const approvedKey = `${decision.id}:active:${String(decision.version)}`;
+                        const animateApprovedOnMount =
+                          decision.status === 'active' &&
+                          isCelebrating(approvedKey);
+
+                        return (
+                          <DecisionCard
+                            key={decision.id}
+                            decision={decision}
+                            lane={col}
+                            conflictingDecision={
+                              decision.conflicts_with_id
+                                ? decisionById.get(decision.conflicts_with_id) ?? null
+                                : null
+                            }
+                            nowMs={nowMs}
+                            rgbFringe={rgbFringe}
+                            animateApprovedOnMount={animateApprovedOnMount}
+                            onApprovedDitherResolve={() =>
+                              resolveCelebration(approvedKey)
+                            }
+                            isMutating={mutatingId === decision.id}
+                            isNewlyArrived={newlyArrivedIds.has(decision.id)}
+                            onApprove={() => void mutateDecision(decision, 'approve')}
+                            onRetire={() => void mutateDecision(decision, 'retire')}
+                          />
+                        );
+                      })
                   )}
                 </div>
               </section>
@@ -1306,6 +1345,8 @@ function DecisionCard({
   conflictingDecision,
   nowMs,
   rgbFringe,
+  animateApprovedOnMount,
+  onApprovedDitherResolve,
   isMutating,
   isNewlyArrived = false,
   onApprove,
@@ -1316,6 +1357,8 @@ function DecisionCard({
   conflictingDecision: Decision | null;
   nowMs: number;
   rgbFringe: boolean;
+  animateApprovedOnMount: boolean;
+  onApprovedDitherResolve: () => void;
   isMutating: boolean;
   isNewlyArrived?: boolean;
   onApprove: () => void;
@@ -1354,6 +1397,8 @@ function DecisionCard({
             ? `${decision.id}:active:${String(decision.version)}`
             : decision.id
         }
+        animateOnMount={animateApprovedOnMount}
+        onResolve={onApprovedDitherResolve}
         department={departmentProp}
         fringe={rgbFringe}
         className="rounded p-3"
