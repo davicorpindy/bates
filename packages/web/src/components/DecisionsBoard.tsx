@@ -1,0 +1,1311 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  ActorContext,
+  Decision,
+  DecisionScope,
+} from '@bureauhaus/core';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileCode2,
+  FileWarning,
+  GitCompare,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  User,
+} from 'lucide-react';
+import { DitherTransition } from './DitherTransition.js';
+
+export const DEFAULT_CODEX_BUDGET_BYTES = 32 * 1024;
+export const CODEX_BUDGET_WARNING_PERCENT = 85;
+export const CODEX_BUDGET_EXCEEDED_PERCENT = 100;
+
+export const DECISION_COLUMNS = [
+  'proposed',
+  'conflict',
+  'active',
+  'drift',
+] as const;
+
+export type DecisionColumn = (typeof DECISION_COLUMNS)[number];
+export type BudgetSeverity = 'nominal' | 'warning' | 'exceeded';
+
+export interface DecisionColumnBuckets {
+  proposed: Decision[];
+  conflict: Decision[];
+  active: Decision[];
+  drift: Decision[];
+}
+
+export interface CodexBudgetMetrics {
+  bytesUsed: number;
+  budgetBytes: number;
+  remainingBytes: number;
+  percentUsed: number;
+  barPercent: number;
+  severity: BudgetSeverity;
+  formattedUsed: string;
+  formattedBudget: string;
+}
+
+export interface DecisionsBoardProps {
+  apiBaseUrl?: string | undefined;
+  bearerToken?: string | undefined;
+  rgbFringe?: boolean | undefined;
+  initialDecisions?: ReadonlyArray<Decision> | undefined;
+  initialBytesUsed?: number | undefined;
+  budgetBytes?: number | undefined;
+  onDecisionUpdated?: ((decision: Decision) => void) | undefined;
+}
+
+interface DecisionsListApiResponse {
+  decisions: Decision[];
+  compiled_preview_bytes?: number | undefined;
+  budget_bytes?: number | undefined;
+}
+
+const DEFAULT_OPERATOR_ACTOR: ActorContext = {
+  actor_type: 'user',
+  actor_id: 'local-operator',
+};
+
+const SCOPE_ORDER: Readonly<Record<DecisionScope, number>> = {
+  global: 0,
+  repo: 1,
+  department: 2,
+  model: 3,
+};
+
+const SCOPE_HEADINGS: Readonly<Record<DecisionScope, string>> = {
+  global: 'Global Policy',
+  repo: 'Repository Rules',
+  department: 'Department Rules',
+  model: 'Model Rules',
+};
+
+const COLUMN_META: Readonly<
+  Record<DecisionColumn, { title: string; subtitle: string; accent: string }>
+> = {
+  proposed: {
+    title: 'Proposed',
+    subtitle: 'Awaiting manual approval',
+    accent: '#6fa8dc',
+  },
+  conflict: {
+    title: 'Conflict',
+    subtitle: 'Blocked by active contradiction',
+    accent: '#e07a63',
+  },
+  active: {
+    title: 'Active',
+    subtitle: 'Compiled into AGENTS.md',
+    accent: '#2bb3a3',
+  },
+  drift: {
+    title: 'Drift',
+    subtitle: 'On-disk hash mismatch',
+    accent: '#e0a63e',
+  },
+};
+
+const BYTE_FORMATTER = new Intl.NumberFormat('en-US');
+
+/**
+ * Partition decisions into the four governance lanes:
+ * Proposed, Conflict, Active, and Drift (`policy_drift`).
+ * Retired decisions are excluded from active governance lanes.
+ */
+export function partitionDecisionColumns(
+  decisions: ReadonlyArray<Decision>,
+): DecisionColumnBuckets {
+  const buckets: DecisionColumnBuckets = {
+    proposed: [],
+    conflict: [],
+    active: [],
+    drift: [],
+  };
+
+  for (const decision of decisions) {
+    if (decision.status === 'retired') {
+      continue;
+    }
+    if (decision.status === 'conflict') {
+      buckets.conflict.push(decision);
+      continue;
+    }
+    if (decision.rule_kind === 'policy_drift') {
+      buckets.drift.push(decision);
+      continue;
+    }
+    if (decision.status === 'active') {
+      buckets.active.push(decision);
+      continue;
+    }
+    if (decision.status === 'proposed') {
+      buckets.proposed.push(decision);
+    }
+  }
+
+  return buckets;
+}
+
+/**
+ * Compute Codex instruction byte budget utilization and amber/coral warning thresholds.
+ * Turns `warning` (amber) above 85% and `exceeded` (coral) above 100%.
+ */
+export function computeCodexBudgetMetrics(
+  bytesUsed: number,
+  budgetBytes: number = DEFAULT_CODEX_BUDGET_BYTES,
+): CodexBudgetMetrics {
+  const safeBudget =
+    Number.isFinite(budgetBytes) && budgetBytes > 0
+      ? Math.floor(budgetBytes)
+      : DEFAULT_CODEX_BUDGET_BYTES;
+  const safeUsed =
+    Number.isFinite(bytesUsed) && bytesUsed >= 0 ? Math.floor(bytesUsed) : 0;
+
+  const percentUsed = (safeUsed / safeBudget) * 100;
+  const barPercent = Math.min(100, Math.max(0, percentUsed));
+  const remainingBytes = safeBudget - safeUsed;
+
+  let severity: BudgetSeverity = 'nominal';
+  if (percentUsed > CODEX_BUDGET_EXCEEDED_PERCENT) {
+    severity = 'exceeded';
+  } else if (percentUsed > CODEX_BUDGET_WARNING_PERCENT) {
+    severity = 'warning';
+  }
+
+  return {
+    bytesUsed: safeUsed,
+    budgetBytes: safeBudget,
+    remainingBytes,
+    percentUsed,
+    barPercent,
+    severity,
+    formattedUsed: `${BYTE_FORMATTER.format(safeUsed)} B`,
+    formattedBudget: `${BYTE_FORMATTER.format(safeBudget)} B`,
+  };
+}
+
+/**
+ * Return true when a non-retired decision's `review_after` timestamp has elapsed.
+ */
+export function isDecisionStale(
+  decision: Decision,
+  nowMs: number = Date.now(),
+): boolean {
+  if (decision.status === 'retired' || decision.review_after === null) {
+    return false;
+  }
+  const reviewAfterMs = Date.parse(decision.review_after);
+  if (Number.isNaN(reviewAfterMs)) {
+    return false;
+  }
+  return reviewAfterMs <= nowMs;
+}
+
+/**
+ * Format a deterministic canonical rule statement string for display and inspection.
+ */
+export function formatRuleStatement(decision: Decision): string {
+  const scopeLabel =
+    decision.scope_target !== null && decision.scope_target.trim().length > 0
+      ? `${decision.scope}:${decision.scope_target.trim()}`
+      : decision.scope;
+
+  return `[${scopeLabel}] ${decision.rule_kind} ${decision.rule_key} = ${decision.rule_value}`;
+}
+
+function collapseInlineText(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\s+/g, ' ').trim();
+}
+
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function formatAgentsPreviewBullet(decision: Decision): string {
+  const title = collapseInlineText(decision.title);
+  const kind = collapseInlineText(decision.rule_kind);
+  const key = collapseInlineText(decision.rule_key);
+  const value = collapseInlineText(decision.rule_value);
+  const target =
+    decision.scope_target !== null && decision.scope_target.length > 0
+      ? ` [${collapseInlineText(decision.scope_target)}]`
+      : '';
+  const normalizedRationale = collapseInlineText(decision.rationale);
+  const clippedRationale =
+    normalizedRationale.length > 120
+      ? `${normalizedRationale.slice(0, 117).trimEnd()}... ([details](docs/decisions/${decision.id}.md))`
+      : normalizedRationale;
+  const suffix = clippedRationale.length > 0 ? `: ${clippedRationale}` : '';
+
+  return `- **${title}**${target} (\`${kind}\` \`${key}\` = \`${value}\`)${suffix}`;
+}
+
+function compileAgentsMarkdownPreview(decisions: ReadonlyArray<Decision>): {
+  markdown: string;
+  bytesUsed: number;
+} {
+  const active = decisions
+    .filter((d) => d.status === 'active')
+    .sort((a, b) => {
+      const scopeDiff = SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope];
+      if (scopeDiff !== 0) return scopeDiff;
+      const targetDiff = compareStrings(a.scope_target ?? '', b.scope_target ?? '');
+      if (targetDiff !== 0) return targetDiff;
+      const keyDiff = compareStrings(a.rule_key, b.rule_key);
+      if (keyDiff !== 0) return keyDiff;
+      return compareStrings(a.id, b.id);
+    });
+
+  const lines: string[] = [
+    '<!-- bureauhaus:generated preview -->',
+    '> Generated by Bureauhaus Policy Compiler; edit via Decisions board.',
+    '',
+    '# AGENTS.md',
+    '',
+  ];
+
+  if (active.length === 0) {
+    lines.push('_No active policy decisions._');
+  } else {
+    const scopes: ReadonlyArray<DecisionScope> = ['global', 'repo', 'department', 'model'];
+    for (const scope of scopes) {
+      const group = active.filter((d) => d.scope === scope);
+      if (group.length === 0) continue;
+      lines.push(`## ${SCOPE_HEADINGS[scope]}`, '');
+      for (const decision of group) {
+        lines.push(formatAgentsPreviewBullet(decision));
+      }
+      lines.push('');
+    }
+  }
+
+  const markdown = `${lines.join('\n').trimEnd()}\n`;
+  const bytesUsed = new TextEncoder().encode(markdown).length;
+  return { markdown, bytesUsed };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isDecisionRecord(value: unknown): value is Decision {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.title === 'string' &&
+    typeof value.scope === 'string' &&
+    typeof value.rule_kind === 'string' &&
+    typeof value.rule_key === 'string' &&
+    typeof value.rule_value === 'string' &&
+    typeof value.status === 'string' &&
+    typeof value.version === 'number'
+  );
+}
+
+function parseDecisionsListResponse(raw: unknown): DecisionsListApiResponse | null {
+  if (!isRecord(raw) || !Array.isArray(raw.decisions)) {
+    return null;
+  }
+  const decisions = raw.decisions.filter(isDecisionRecord);
+  return {
+    decisions,
+    compiled_preview_bytes:
+      typeof raw.compiled_preview_bytes === 'number'
+        ? raw.compiled_preview_bytes
+        : undefined,
+    budget_bytes:
+      typeof raw.budget_bytes === 'number' ? raw.budget_bytes : undefined,
+  };
+}
+
+function parseApiErrorMessage(raw: unknown): string | null {
+  if (!isRecord(raw) || !isRecord(raw.error)) {
+    return null;
+  }
+  return typeof raw.error.message === 'string' ? raw.error.message : null;
+}
+
+function parseMutationDecision(raw: unknown): Decision | null {
+  if (!isRecord(raw) || !isDecisionRecord(raw.decision)) {
+    return null;
+  }
+  return raw.decision;
+}
+
+function normalizeBaseUrl(baseUrl: string | undefined): string {
+  const trimmed = (baseUrl ?? '').trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
+}
+
+function buildApiUrl(baseUrl: string | undefined, path: string): string {
+  return `${normalizeBaseUrl(baseUrl)}${path}`;
+}
+
+function formatShortDate(iso: string | null): string {
+  if (!iso) return 'none';
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toISOString().slice(0, 10);
+}
+
+function truncateHash(hash: string | null | undefined): string {
+  if (!hash) return 'unknown';
+  if (hash.length <= 16) return hash;
+  return `${hash.slice(0, 10)}…${hash.slice(-6)}`;
+}
+
+export function createDemoDecisions(nowMs: number = Date.now()): Decision[] {
+  const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+
+  return [
+    {
+      id: 'dec_require_tests',
+      title: 'Require passing test receipt before Done',
+      rationale:
+        'All cards moving into Done must carry a receipt with test_exit_code === 0.',
+      scope: 'global',
+      scope_target: null,
+      rule_kind: 'require',
+      rule_key: 'tests-before-done',
+      rule_value: 'true',
+      status: 'active',
+      conflicts_with_id: null,
+      review_after: iso(86_400_000 * 30),
+      source_hash: null,
+      proposed_by_actor_type: 'user',
+      proposed_by_actor_id: 'local-operator',
+      approved_by: 'local-operator',
+      approved_at: iso(-86_400_000 * 6),
+      version: 2,
+      created_at: iso(-86_400_000 * 7),
+      updated_at: iso(-86_400_000 * 6),
+    },
+    {
+      id: 'dec_prefer_cheap_models',
+      title: 'Default Core workers to cheap model tier',
+      rationale:
+        'Keep high-volume Core implementation tasks on Flash-tier models unless escalated.',
+      scope: 'department',
+      scope_target: 'core',
+      rule_kind: 'allow',
+      rule_key: 'preferred_tier',
+      rule_value: 'cheap',
+      status: 'active',
+      conflicts_with_id: null,
+      review_after: iso(-86_400_000 * 2),
+      source_hash: null,
+      proposed_by_actor_type: 'user',
+      proposed_by_actor_id: 'local-operator',
+      approved_by: 'local-operator',
+      approved_at: iso(-86_400_000 * 14),
+      version: 1,
+      created_at: iso(-86_400_000 * 15),
+      updated_at: iso(-86_400_000 * 14),
+    },
+    {
+      id: 'dec_typecheck_gate',
+      title: 'Enforce strict typecheck before review handoff',
+      rationale:
+        'Run tsc -p tsconfig.typecheck.json --noEmit on every worktree prior to request_review.',
+      scope: 'repo',
+      scope_target: 'bureauhaus',
+      rule_kind: 'require',
+      rule_key: 'typecheck-before-review',
+      rule_value: 'true',
+      status: 'proposed',
+      conflicts_with_id: null,
+      review_after: iso(86_400_000 * 21),
+      source_hash: null,
+      proposed_by_actor_type: 'agent',
+      proposed_by_actor_id: 'claude-sonnet-4',
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: iso(-3_600_000 * 4),
+      updated_at: iso(-3_600_000 * 4),
+    },
+    {
+      id: 'dec_worktree_cap',
+      title: 'Cap concurrent isolated worktrees per host',
+      rationale:
+        'Limit parallel worktrees to 6 to keep disk churn and Vite/SQLite builds responsive.',
+      scope: 'global',
+      scope_target: null,
+      rule_kind: 'budget',
+      rule_key: 'max-worktrees',
+      rule_value: '6',
+      status: 'proposed',
+      conflicts_with_id: null,
+      review_after: null,
+      source_hash: null,
+      proposed_by_actor_type: 'user',
+      proposed_by_actor_id: 'local-operator',
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: iso(-3_600_000 * 2),
+      updated_at: iso(-3_600_000 * 2),
+    },
+    {
+      id: 'dec_core_neon_override',
+      title: 'Switch Core workers to Neon tier by default',
+      rationale:
+        'Agent proposed upgrading all Core implementation cards to Neon tier.',
+      scope: 'department',
+      scope_target: 'core',
+      rule_kind: 'allow',
+      rule_key: 'preferred_tier',
+      rule_value: 'neon',
+      status: 'conflict',
+      conflicts_with_id: 'dec_prefer_cheap_models',
+      review_after: null,
+      source_hash: null,
+      proposed_by_actor_type: 'agent',
+      proposed_by_actor_id: 'codex-o4-mini',
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: iso(-1_800_000),
+      updated_at: iso(-1_800_000),
+    },
+    {
+      id: 'dec_drift_agents_md',
+      title: 'Policy drift detected: AGENTS.md',
+      rationale:
+        'On-disk AGENTS.md was hand-edited outside Bureauhaus. Preserved disk contents; reconcile via Decisions board.',
+      scope: 'global',
+      scope_target: null,
+      rule_kind: 'policy_drift',
+      rule_key: 'drift:AGENTS.md',
+      rule_value:
+        '9c4e1a8f7b204d65e1098a3c4f7d22b1e0a8c7d5f4b3a2910e6d5c4b3a2f1e09',
+      status: 'proposed',
+      conflicts_with_id: null,
+      review_after: null,
+      source_hash:
+        '9c4e1a8f7b204d65e1098a3c4f7d22b1e0a8c7d5f4b3a2910e6d5c4b3a2f1e09',
+      proposed_by_actor_type: 'system',
+      proposed_by_actor_id: 'policy-reconciler',
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: iso(-900_000),
+      updated_at: iso(-900_000),
+    },
+  ];
+}
+
+function getSeverityColors(severity: BudgetSeverity): {
+  stroke: string;
+  bg: string;
+  border: string;
+} {
+  if (severity === 'exceeded') {
+    return {
+      stroke: '#e07a63',
+      bg: 'rgba(224, 122, 99, 0.14)',
+      border: 'rgba(224, 122, 99, 0.45)',
+    };
+  }
+  if (severity === 'warning') {
+    return {
+      stroke: '#e0a63e',
+      bg: 'rgba(224, 166, 62, 0.14)',
+      border: 'rgba(224, 166, 62, 0.45)',
+    };
+  }
+  return {
+    stroke: '#2bb3a3',
+    bg: 'rgba(43, 179, 163, 0.12)',
+    border: 'rgba(43, 179, 163, 0.35)',
+  };
+}
+
+export function DecisionsBoard({
+  apiBaseUrl,
+  bearerToken,
+  rgbFringe = true,
+  initialDecisions,
+  initialBytesUsed,
+  budgetBytes = DEFAULT_CODEX_BUDGET_BYTES,
+  onDecisionUpdated,
+}: DecisionsBoardProps) {
+  const [decisions, setDecisions] = useState<Decision[]>(() =>
+    initialDecisions ? [...initialDecisions] : createDemoDecisions(),
+  );
+  const [serverBytesUsed, setServerBytesUsed] = useState<number | null>(
+    initialBytesUsed ?? null,
+  );
+  const [effectiveBudgetBytes, setEffectiveBudgetBytes] = useState<number>(budgetBytes);
+  const [connectionState, setConnectionState] = useState<'live' | 'preview'>('preview');
+  const [loading, setLoading] = useState<boolean>(false);
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [scopeFilter, setScopeFilter] = useState<DecisionScope | 'all'>('all');
+
+  useEffect(() => {
+    setEffectiveBudgetBytes(budgetBytes);
+  }, [budgetBytes]);
+
+  useEffect(() => {
+    if (initialBytesUsed !== undefined) {
+      setServerBytesUsed(initialBytesUsed);
+    }
+  }, [initialBytesUsed]);
+
+  const fetchDecisions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const headers = new Headers({ Accept: 'application/json' });
+      if (bearerToken && bearerToken.trim().length > 0) {
+        headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
+      }
+      const response = await fetch(buildApiUrl(apiBaseUrl, '/api/decisions'), {
+        method: 'GET',
+        headers,
+      });
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        setConnectionState('preview');
+        return;
+      }
+      const rawJson: unknown = await response.json();
+      const payload = parseDecisionsListResponse(rawJson);
+      if (payload !== null) {
+        setDecisions(payload.decisions);
+        if (payload.compiled_preview_bytes !== undefined) {
+          setServerBytesUsed(payload.compiled_preview_bytes);
+        } else {
+          setServerBytesUsed(null);
+        }
+        if (payload.budget_bytes !== undefined) {
+          setEffectiveBudgetBytes(payload.budget_bytes);
+        }
+        setConnectionState('live');
+        setActionError(null);
+      }
+    } catch {
+      setConnectionState('preview');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiBaseUrl, bearerToken]);
+
+  useEffect(() => {
+    void fetchDecisions();
+  }, [fetchDecisions]);
+
+  const compiledPreview = useMemo(
+    () => compileAgentsMarkdownPreview(decisions),
+    [decisions],
+  );
+
+  const activeBytesUsed =
+    serverBytesUsed !== null ? serverBytesUsed : compiledPreview.bytesUsed;
+
+  const budgetMetrics = useMemo(
+    () => computeCodexBudgetMetrics(activeBytesUsed, effectiveBudgetBytes),
+    [activeBytesUsed, effectiveBudgetBytes],
+  );
+
+  const severityColors = getSeverityColors(budgetMetrics.severity);
+
+  const visibleDecisions = useMemo(() => {
+    if (scopeFilter === 'all') {
+      return decisions;
+    }
+    return decisions.filter((d) => d.scope === scopeFilter);
+  }, [decisions, scopeFilter]);
+
+  const columns = useMemo(
+    () => partitionDecisionColumns(visibleDecisions),
+    [visibleDecisions],
+  );
+
+  const decisionById = useMemo(
+    () => new Map<string, Decision>(decisions.map((d) => [d.id, d])),
+    [decisions],
+  );
+
+  const applyLocalTransition = useCallback(
+    (decision: Decision, targetStatus: 'active' | 'retired'): Decision => {
+      const nowIso = new Date().toISOString();
+      const updated: Decision = {
+        ...decision,
+        status: targetStatus,
+        approved_by:
+          targetStatus === 'active'
+            ? DEFAULT_OPERATOR_ACTOR.actor_id
+            : decision.approved_by,
+        approved_at: targetStatus === 'active' ? nowIso : decision.approved_at,
+        conflicts_with_id: targetStatus === 'active' ? null : decision.conflicts_with_id,
+        version: decision.version + 1,
+        updated_at: nowIso,
+      };
+      setDecisions((prev) => prev.map((d) => (d.id === decision.id ? updated : d)));
+      setServerBytesUsed(null);
+      onDecisionUpdated?.(updated);
+      return updated;
+    },
+    [onDecisionUpdated],
+  );
+
+  const mutateDecision = useCallback(
+    async (decision: Decision, action: 'approve' | 'retire') => {
+      if (action === 'approve' && decision.status === 'conflict') {
+        setActionError(
+          `Cannot approve ${decision.id}: unresolved conflict with ${decision.conflicts_with_id ?? 'active rule'}.`,
+        );
+        return;
+      }
+
+      setActionError(null);
+
+      if (connectionState === 'preview') {
+        applyLocalTransition(decision, action === 'approve' ? 'active' : 'retired');
+        return;
+      }
+
+      setMutatingId(decision.id);
+      try {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        });
+        if (bearerToken && bearerToken.trim().length > 0) {
+          headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
+        }
+
+        const response = await fetch(
+          buildApiUrl(
+            apiBaseUrl,
+            `/api/decisions/${encodeURIComponent(decision.id)}/${action}`,
+          ),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              expected_version: decision.version,
+              actor: DEFAULT_OPERATOR_ACTOR,
+            }),
+          },
+        );
+
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok) {
+          let message = `Failed to ${action} ${decision.id} (HTTP ${String(response.status)})`;
+          if (contentType.includes('application/json')) {
+            const rawErr: unknown = await response.json().catch(() => null);
+            const parsedMessage = parseApiErrorMessage(rawErr);
+            if (parsedMessage !== null) {
+              message = parsedMessage;
+            }
+          }
+          setActionError(message);
+          return;
+        }
+
+        const rawMutation: unknown = await response.json();
+        const updatedDecision = parseMutationDecision(rawMutation);
+        if (updatedDecision === null) {
+          setActionError(`Unexpected response payload when trying to ${action} ${decision.id}`);
+          return;
+        }
+        setDecisions((prev) =>
+          prev.map((d) => (d.id === updatedDecision.id ? updatedDecision : d)),
+        );
+        onDecisionUpdated?.(updatedDecision);
+        void fetchDecisions();
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Network error while trying to ${action} ${decision.id}`,
+        );
+      } finally {
+        setMutatingId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      applyLocalTransition,
+      bearerToken,
+      connectionState,
+      fetchDecisions,
+      onDecisionUpdated,
+    ],
+  );
+
+  const retiredCount = useMemo(
+    () => decisions.filter((d) => d.status === 'retired').length,
+    [decisions],
+  );
+
+  const nowMs = Date.now();
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
+      <header className="border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h1
+                  className="text-sm font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                  style={{ fontFamily: 'var(--bh-font-display)' }}
+                >
+                  Decisions Governance
+                </h1>
+                <span
+                  className="rounded border px-1.5 py-0.5 text-[10px] uppercase"
+                  style={{
+                    fontFamily: 'var(--bh-font-mono)',
+                    borderColor:
+                      connectionState === 'live'
+                        ? 'rgba(43, 179, 163, 0.4)'
+                        : 'var(--bh-border-hairline)',
+                    backgroundColor:
+                      connectionState === 'live'
+                        ? 'rgba(43, 179, 163, 0.12)'
+                        : 'var(--bh-bg-elevated)',
+                    color:
+                      connectionState === 'live'
+                        ? '#2bb3a3'
+                        : 'var(--bh-text-muted)',
+                  }}
+                >
+                  {connectionState === 'live' ? 'LIVE API' : 'OFFLINE PREVIEW'}
+                </span>
+                {retiredCount > 0 && (
+                  <span
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {String(retiredCount)} retired
+                  </span>
+                )}
+              </div>
+              <p
+                className="mt-0.5 text-[11px] text-[var(--bh-text-muted)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                Manual policy approval · conflict trapping · 32 KiB Codex budget
+              </p>
+            </div>
+
+            <div
+              className="flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5 text-[10px]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              role="group"
+              aria-label="Filter decisions by scope"
+            >
+              {(['all', 'global', 'repo', 'department', 'model'] as const).map(
+                (scope) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    onClick={() => setScopeFilter(scope)}
+                    className={`rounded px-2 py-1 uppercase transition-colors ${
+                      scopeFilter === scope
+                        ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                        : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    }`}
+                  >
+                    {scope}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className="min-w-[260px] rounded border px-3 py-2"
+              style={{
+                borderColor: severityColors.border,
+                backgroundColor: 'var(--bh-bg-canvas)',
+              }}
+              data-budget-severity={budgetMetrics.severity}
+            >
+              <div
+                className="flex items-center justify-between gap-3 text-[10px]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <span className="font-medium uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                  Codex Budget
+                </span>
+                <span
+                  className="font-medium tabular-nums"
+                  style={{ color: severityColors.stroke }}
+                >
+                  {budgetMetrics.formattedUsed} / {budgetMetrics.formattedBudget} (
+                  {budgetMetrics.percentUsed.toFixed(1)}%)
+                </span>
+              </div>
+
+              <div
+                className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
+                role="progressbar"
+                aria-label="Codex AGENTS.md byte budget"
+                aria-valuemin={0}
+                aria-valuemax={budgetMetrics.budgetBytes}
+                aria-valuenow={budgetMetrics.bytesUsed}
+              >
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{
+                    width: `${String(budgetMetrics.barPercent)}%`,
+                    backgroundColor: severityColors.stroke,
+                  }}
+                />
+              </div>
+
+              {budgetMetrics.severity !== 'nominal' && (
+                <div
+                  className="mt-1.5 flex items-center gap-1.5 text-[10px]"
+                  style={{
+                    fontFamily: 'var(--bh-font-mono)',
+                    color: severityColors.stroke,
+                  }}
+                >
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span>
+                    {budgetMetrics.severity === 'exceeded'
+                      ? 'Budget exceeded (>100%): AGENTS.md compile blocked'
+                      : 'Approaching 32 KiB cap (>85%): retire stale rules'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              aria-expanded={drawerOpen}
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-2 text-[11px] font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-dept-core)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
+              <span>AGENTS.md Preview</span>
+              {drawerOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void fetchDecisions()}
+              disabled={loading}
+              title="Refresh decisions"
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-2 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              />
+              <span>Sync</span>
+            </button>
+          </div>
+        </div>
+
+        {actionError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <div className="flex items-center gap-2">
+              <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-[10px] uppercase underline hover:opacity-80"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {drawerOpen && (
+          <section
+            aria-label="Compiled AGENTS.md rule preview"
+            className="mt-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+          >
+            <div
+              className="mb-2 flex items-center justify-between gap-2 text-[10px] text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              <span className="uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                Compiled AGENTS.md Preview ({String(columns.active.length)} active rules)
+              </span>
+              <span className="tabular-nums">
+                {BYTE_FORMATTER.format(compiledPreview.bytesUsed)} B UTF-8
+              </span>
+            </div>
+            <pre
+              className="max-h-56 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              {compiledPreview.markdown}
+            </pre>
+          </section>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-x-auto overflow-y-hidden p-4">
+        <div className="grid h-full min-w-[960px] grid-cols-4 gap-3">
+          {DECISION_COLUMNS.map((col) => {
+            const meta = COLUMN_META[col];
+            const items = columns[col];
+
+            return (
+              <section
+                key={col}
+                aria-label={`${meta.title} lane`}
+                className="flex h-full min-h-0 flex-col rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]"
+              >
+                <header className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: meta.accent }}
+                      />
+                      <h2
+                        className="text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                        style={{ fontFamily: 'var(--bh-font-display)' }}
+                      >
+                        {meta.title}
+                      </h2>
+                      <span
+                        className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        {String(items.length)}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-0.5 text-[10px] text-[var(--bh-text-muted)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      {meta.subtitle}
+                    </p>
+                  </div>
+                </header>
+
+                <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+                  {items.length === 0 ? (
+                    <div
+                      className="flex h-24 items-center justify-center rounded border border-dashed border-[var(--bh-border-hairline)] px-3 text-center text-[11px] text-[var(--bh-text-muted)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      No {meta.title.toLowerCase()} decisions
+                    </div>
+                  ) : (
+                    items.map((decision) => (
+                      <DecisionCard
+                        key={decision.id}
+                        decision={decision}
+                        lane={col}
+                        conflictingDecision={
+                          decision.conflicts_with_id
+                            ? decisionById.get(decision.conflicts_with_id) ?? null
+                            : null
+                        }
+                        nowMs={nowMs}
+                        rgbFringe={rgbFringe}
+                        isMutating={mutatingId === decision.id}
+                        onApprove={() => void mutateDecision(decision, 'approve')}
+                        onRetire={() => void mutateDecision(decision, 'retire')}
+                      />
+                    ))
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DecisionCard({
+  decision,
+  lane,
+  conflictingDecision,
+  nowMs,
+  rgbFringe,
+  isMutating,
+  onApprove,
+  onRetire,
+}: {
+  decision: Decision;
+  lane: DecisionColumn;
+  conflictingDecision: Decision | null;
+  nowMs: number;
+  rgbFringe: boolean;
+  isMutating: boolean;
+  onApprove: () => void;
+  onRetire: () => void;
+}) {
+  const stale = isDecisionStale(decision, nowMs);
+  const isConflict = decision.status === 'conflict';
+  const isDrift = decision.rule_kind === 'policy_drift';
+  const isApproved = decision.status === 'active';
+
+  const departmentProp =
+    decision.scope === 'department' && decision.scope_target
+      ? decision.scope_target
+      : 'core';
+
+  return (
+    <article
+      aria-label={`Decision ${decision.id}: ${decision.title}`}
+      data-decision-id={decision.id}
+      data-decision-status={decision.status}
+      className={`rounded border bg-[var(--bh-bg-elevated)] transition-colors ${
+        isConflict
+          ? 'border-[rgba(224,122,99,0.5)]'
+          : isDrift
+            ? 'border-[rgba(224,166,62,0.45)]'
+            : 'border-[var(--bh-border-hairline)]'
+      }`}
+    >
+      <DitherTransition
+        trigger={isApproved ? 'decision_approved' : null}
+        activeKey={
+          isApproved
+            ? `${decision.id}:active:${String(decision.version)}`
+            : decision.id
+        }
+        department={departmentProp}
+        fringe={rgbFringe}
+        className="rounded p-3"
+      >
+        <div
+          className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="font-medium text-[var(--bh-text-secondary)]">
+              {decision.id}
+            </span>
+            <span className="text-[var(--bh-text-muted)] tabular-nums">
+              v{String(decision.version)}
+            </span>
+            <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[9px] uppercase text-[var(--bh-text-secondary)]">
+              {decision.scope}
+              {decision.scope_target ? `:${decision.scope_target}` : ''}
+            </span>
+          </div>
+
+          <span
+            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] uppercase"
+            style={{
+              borderColor:
+                decision.proposed_by_actor_type === 'agent'
+                  ? 'rgba(111, 168, 220, 0.4)'
+                  : decision.proposed_by_actor_type === 'user'
+                    ? 'rgba(43, 179, 163, 0.4)'
+                    : 'rgba(224, 166, 62, 0.4)',
+              color:
+                decision.proposed_by_actor_type === 'agent'
+                  ? '#6fa8dc'
+                  : decision.proposed_by_actor_type === 'user'
+                    ? '#2bb3a3'
+                    : '#e0a63e',
+              backgroundColor: 'var(--bh-bg-canvas)',
+            }}
+            title={`Proposed by ${decision.proposed_by_actor_type}: ${decision.proposed_by_actor_id}`}
+          >
+            {decision.proposed_by_actor_type === 'agent' ? (
+              <Bot className="h-2.5 w-2.5" />
+            ) : (
+              <User className="h-2.5 w-2.5" />
+            )}
+            {decision.proposed_by_actor_type}
+          </span>
+        </div>
+
+        <h3 className="mt-2 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)]">
+          {decision.title}
+        </h3>
+
+        <div
+          className="mt-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1.5 text-[10px]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1 text-[var(--bh-text-secondary)]">
+            <span className="text-[#6fa8dc]">{decision.rule_kind}</span>
+            <span className="text-[var(--bh-text-primary)]">{decision.rule_key}</span>
+            <span className="text-[var(--bh-text-muted)]">=</span>
+            <span className="break-all text-[#2bb3a3]">{decision.rule_value}</span>
+          </div>
+          <div className="mt-1 truncate text-[9px] text-[var(--bh-text-muted)]">
+            {formatRuleStatement(decision)}
+          </div>
+        </div>
+
+        {decision.rationale.trim().length > 0 && (
+          <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--bh-text-secondary)]">
+            {decision.rationale}
+          </p>
+        )}
+
+        {(stale || decision.review_after !== null) && (
+          <div
+            className="mt-2 flex items-center justify-between gap-2 text-[10px]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <span
+              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums"
+              style={{
+                borderColor: stale
+                  ? 'rgba(224, 166, 62, 0.5)'
+                  : 'var(--bh-border-hairline)',
+                backgroundColor: stale
+                  ? 'rgba(224, 166, 62, 0.14)'
+                  : 'var(--bh-bg-canvas)',
+                color: stale ? '#e0a63e' : 'var(--bh-text-muted)',
+              }}
+            >
+              <Clock className="h-2.5 w-2.5" />
+              {stale
+                ? `STALE · review_after ${formatShortDate(decision.review_after)}`
+                : `review ${formatShortDate(decision.review_after)}`}
+            </span>
+          </div>
+        )}
+
+        {isConflict && (
+          <div
+            className="mt-2.5 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] p-2 text-[10px] text-[#e07a63]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <div className="flex items-center justify-between gap-2 font-semibold uppercase">
+              <span className="inline-flex items-center gap-1">
+                <ShieldAlert className="h-3 w-3" />
+                Blocking Conflict
+              </span>
+              <span className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.45)] px-1 py-0.5 text-[9px]">
+                <Lock className="h-2.5 w-2.5" />
+                Approval Locked
+              </span>
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 text-[var(--bh-text-primary)]">
+              <GitCompare className="h-3 w-3 shrink-0 text-[#e07a63]" />
+              <span>
+                Conflicts with:{' '}
+                <strong>{decision.conflicts_with_id ?? 'active rule'}</strong>
+                {conflictingDecision ? ` (${conflictingDecision.title})` : ''}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {isDrift && (
+          <div
+            className="mt-2.5 rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] p-2 text-[10px] text-[#e0a63e]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <div className="flex items-center justify-between gap-2 font-semibold uppercase">
+              <span className="inline-flex items-center gap-1">
+                <FileWarning className="h-3 w-3" />
+                On-Disk Hash Mismatch
+              </span>
+              <span>{decision.rule_key}</span>
+            </div>
+            <div className="mt-1 text-[var(--bh-text-secondary)]">
+              Disk SHA-256:{' '}
+              <code className="text-[var(--bh-text-primary)]">
+                {truncateHash(decision.source_hash ?? decision.rule_value)}
+              </code>
+            </div>
+          </div>
+        )}
+
+        <footer
+          className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--bh-border-hairline)] pt-2.5 text-[10px]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          <span className="truncate text-[var(--bh-text-muted)]">
+            {isApproved && decision.approved_by
+              ? `approved by ${decision.approved_by}`
+              : `by ${decision.proposed_by_actor_id}`}
+          </span>
+
+          {(lane === 'proposed' || lane === 'drift') &&
+            decision.status === 'proposed' && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={onApprove}
+                className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-2.5 py-1 font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.22)] disabled:opacity-50"
+              >
+                <Check className="h-3 w-3" />
+                {isMutating ? 'Approving…' : 'Approve'}
+              </button>
+            )}
+
+          {isConflict && (
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                title={`Blocked until conflict with ${decision.conflicts_with_id ?? 'active rule'} is resolved`}
+                className="inline-flex cursor-not-allowed items-center gap-1 rounded border border-[rgba(224,122,99,0.4)] bg-[rgba(224,122,99,0.08)] px-2.5 py-1 font-medium text-[#e07a63] opacity-65"
+              >
+                <Lock className="h-3 w-3" />
+                Approve Blocked
+              </button>
+              <span className="text-[9px] text-[#e07a63]">
+                Resolve {decision.conflicts_with_id ?? 'conflict'} first
+              </span>
+            </div>
+          )}
+
+          {isApproved && (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
+                <ShieldCheck className="h-3 w-3" />
+                Active
+              </span>
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={onRetire}
+                className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[#e07a63] hover:text-[#e07a63] disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                {isMutating ? 'Retiring…' : 'Retire'}
+              </button>
+            </div>
+          )}
+        </footer>
+      </DitherTransition>
+    </article>
+  );
+}
