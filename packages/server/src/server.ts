@@ -117,6 +117,7 @@ export interface BureauhausServer {
   start(): Promise<BureauhausServerAddress>;
   stop(): Promise<void>;
   broadcastEvent(event: EventRecord): void;
+  broadcastCustomEvent(eventType: string, payload: unknown): void;
   getPort(): number | null;
   getToken(): string;
 }
@@ -1590,6 +1591,10 @@ export function createBureauhausServer(
 
     broadcastEvent(event: EventRecord): void {
       projectManager.getDefaultContext().sseHub.broadcast(event);
+    },
+
+    broadcastCustomEvent(eventType: string, payload: unknown): void {
+      projectManager.getDefaultContext().sseHub.broadcastCustomEvent(eventType, payload);
     },
 
     getPort(): number | null {

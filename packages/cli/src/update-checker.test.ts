@@ -2,13 +2,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runCli } from './index.js';
+import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
 import {
   UPDATE_CHECK_CACHE_TTL_MS,
   checkForUpdates,
   detectInstallMode,
   formatUpdateNotice,
   isNewerSemver,
+  resolveGlobalUpdateCachePath,
+  resolveInstalledVersion,
+  resolveUpdateCacheTtlMs,
   runSelfUpdate,
   type CommandRunner,
 } from './update-checker.js';
@@ -226,8 +229,21 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(dirtyCalls).toEqual(['git status --porcelain']);
     expect(dirtyStderr.join('\n')).toContain('dirty working tree');
 
-    // Clean git-clone runs pull, npm install, build, build:web
+    // Clean git-clone runs pull, npm install, build, build:web, and best-effort npm link
     const cleanCalls: string[] = [];
+    const cleanStdout: string[] = [];
+    const cleanCachePath = path.join(gitCloneDir, 'update-check.json');
+    await fs.writeFile(
+      cleanCachePath,
+      JSON.stringify({
+        current_version: '0.5.0-dev',
+        latest_version: '0.6.0',
+        update_available: true,
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+        checked_at: new Date().toISOString(),
+      }),
+      'utf8',
+    );
     const cleanRunner: CommandRunner = async (cmd, args) => {
       cleanCalls.push(`${cmd} ${args.join(' ')}`);
       return { exitCode: 0, stdout: '', stderr: '' };
@@ -235,20 +251,37 @@ describe('@bureauhaus/cli update-checker', () => {
     const cleanRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.5.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      cachePath: cleanCachePath,
+      env: {},
+      fetchFn: vi.fn<typeof fetch>(),
       runCmd: cleanRunner,
-      stdout: () => undefined,
+      stdout: (line) => cleanStdout.push(line),
       stderr: () => undefined,
     });
     expect(cleanRes.exitCode).toBe(0);
     expect(cleanRes.updated).toBe(true);
+    expect(cleanRes.linked).toBe(true);
     expect(cleanCalls).toEqual([
       'git status --porcelain',
       'git pull --ff-only',
       'npm install',
       'npm run build',
       'npm run build:web',
+      'npm link --workspace=@bureauhaus/cli',
     ]);
+    expect(cleanStdout.join('\n')).toContain(
+      'Updated to v0.6.0. Restart any open MCP or serve sessions to load the new build.',
+    );
+
+    // Cache is refreshed with update_available: false so stale notices vanish
+    const refreshedCache = JSON.parse(await fs.readFile(cleanCachePath, 'utf8')) as {
+      update_available: boolean;
+      current_version: string;
+      latest_version: string;
+    };
+    expect(refreshedCache.update_available).toBe(false);
+    expect(refreshedCache.current_version).toBe('0.6.0');
+    expect(refreshedCache.latest_version).toBe('0.6.0');
 
     // npm mode runs npm install -g @bureauhaus/cli@latest
     const npmCalls: string[] = [];
@@ -269,6 +302,203 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(npmCalls).toEqual(['npm install -g @bureauhaus/cli@latest']);
   });
 
+  it('supports prerelease-aware GitHub releases fallback, ignoring drafts, and error fallback on 404', async () => {
+    const dir = await makeTempDir();
+    const cachePath = path.join(dir, 'update-check.json');
+
+    // 1. /releases/latest returns 404 -> falls back to /releases?per_page=10
+    const prereleaseFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            tag_name: 'v0.10.0',
+            draft: true,
+            prerelease: false,
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
+          },
+          {
+            tag_name: 'v0.9.0-alpha.5',
+            draft: false,
+            prerelease: true,
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-alpha.5',
+          },
+          {
+            tag_name: 'v0.9.0-rc.1',
+            draft: false,
+            prerelease: true,
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.1',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const preResult = await checkForUpdates({
+      currentVersion: '0.9.0-dev',
+      cachePath,
+      env: {},
+      fetchFn: prereleaseFetch,
+    });
+    expect(prereleaseFetch).toHaveBeenCalledTimes(2);
+    expect(preResult.source).toBe('network');
+    expect(preResult.latest_version).toBe('0.9.0-rc.1');
+    expect(preResult.update_available).toBe(true);
+    expect(preResult.release_url).toBe(
+      'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.1',
+    );
+
+    // 2. Prerelease currentVersion with older stable on /releases/latest still discovers newer prerelease
+    const olderLatestFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.8.0',
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.8.0',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            tag_name: 'v0.9.0-rc.2',
+            draft: false,
+            prerelease: true,
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.2',
+          },
+          {
+            tag_name: 'v0.8.0',
+            draft: false,
+            prerelease: false,
+            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.8.0',
+          },
+        ]),
+        { status: 200 },
+      );
+    });
+    const newerPre = await checkForUpdates({
+      currentVersion: '0.9.0-dev',
+      env: {},
+      fetchFn: olderLatestFetch,
+    });
+    expect(olderLatestFetch).toHaveBeenCalledTimes(2);
+    expect(newerPre.latest_version).toBe('0.9.0-rc.2');
+    expect(newerPre.update_available).toBe(true);
+
+    // 3. Both endpoints returning 404 fail cleanly as source: 'error'
+    const both404Fetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 }));
+    const errRes = await checkForUpdates({
+      currentVersion: '0.9.0-dev',
+      env: {},
+      fetchFn: both404Fetch,
+    });
+    expect(errRes.source).toBe('error');
+    expect(errRes.update_available).toBe(false);
+    expect(errRes.latest_version).toBeNull();
+  });
+
+  it('supports --no-link, --no-restart, best-effort npm link warning, and restartServiceFn', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-git-opts-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.9.0-dev' }),
+      'utf8',
+    );
+
+    // Best-effort npm link failure emits warning without aborting update
+    const linkFailStderr: string[] = [];
+    const linkFailRestart = vi.fn(async () => true);
+    const linkFailStdout: string[] = [];
+    const linkFailRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        if (cmd === 'npm' && args[0] === 'link') {
+          return { exitCode: 13, stdout: '', stderr: 'EACCES permission denied' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      restartServiceFn: linkFailRestart,
+      stdout: (line) => linkFailStdout.push(line),
+      stderr: (line) => linkFailStderr.push(line),
+    });
+    expect(linkFailRes.exitCode).toBe(0);
+    expect(linkFailRes.updated).toBe(true);
+    expect(linkFailRes.linked).toBe(false);
+    expect(linkFailRes.restarted).toBe(true);
+    expect(linkFailRestart).toHaveBeenCalledTimes(1);
+    expect(linkFailStderr.join('\n')).toContain(
+      'Warning: npm link --workspace=@bureauhaus/cli exited 13',
+    );
+    expect(linkFailStdout.join('\n')).toContain('Restarted Bureauhaus background OS service.');
+
+    // noLink + noRestart skip both npm link and restartServiceFn
+    const skipCalls: string[] = [];
+    const skipRestart = vi.fn(async () => true);
+    const skipRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      noLink: true,
+      noRestart: true,
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        skipCalls.push(`${cmd} ${args.join(' ')}`);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      restartServiceFn: skipRestart,
+      stdout: () => undefined,
+      stderr: () => undefined,
+    });
+    expect(skipRes.exitCode).toBe(0);
+    expect(skipRes.updated).toBe(true);
+    expect(skipRes.linked).toBe(false);
+    expect(skipRes.restarted).toBe(false);
+    expect(skipRestart).not.toHaveBeenCalled();
+    expect(skipCalls).toEqual([
+      'git status --porcelain',
+      'git pull --ff-only',
+      'npm install',
+      'npm run build',
+      'npm run build:web',
+    ]);
+  });
+
+  it('resolves installed version, global cache path, and configurable TTL', async () => {
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.9.0-dev');
+
+    const pkgDir = await makeTempDir('bureauhaus-ver-');
+    await fs.writeFile(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: 'v1.4.0-rc.2' }),
+      'utf8',
+    );
+    expect(resolveInstalledVersion('0.1.0-dev', pkgDir)).toBe('1.4.0-rc.2');
+
+    const emptyDir = await makeTempDir('bureauhaus-no-pkg-');
+    expect(resolveInstalledVersion('0.1.0-fallback', emptyDir)).toBe('0.1.0-fallback');
+
+    expect(resolveGlobalUpdateCachePath('/custom/cache.json', { BUREAUHAUS_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/custom/cache.json');
+    expect(resolveGlobalUpdateCachePath(undefined, { BUREAUHAUS_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/env/cache.json');
+    expect(resolveGlobalUpdateCachePath(undefined, {})).toBe(
+      path.join(os.homedir(), '.bureauhaus', 'update-check.json'),
+    );
+
+    expect(resolveUpdateCacheTtlMs({})).toBe(6 * 60 * 60 * 1_000);
+    expect(resolveUpdateCacheTtlMs({ BUREAUHAUS_UPDATE_CHECK_TTL_MS: '120000' })).toBe(120_000);
+    expect(resolveUpdateCacheTtlMs({ BUREAUHAUS_UPDATE_CHECK_TTL_MS: 'invalid' })).toBe(
+      6 * 60 * 60 * 1_000,
+    );
+  });
+
   it('supports `bureauhaus update --check` through CLI using cached release metadata', async () => {
     const workDir = await makeTempDir('bureauhaus-cli-upd-');
     const cachePath = path.join(workDir, '.bureauhaus', 'update-check.json');
@@ -276,10 +506,10 @@ describe('@bureauhaus/cli update-checker', () => {
     await fs.writeFile(
       cachePath,
       JSON.stringify({
-        current_version: '0.1.0-dev',
-        latest_version: '0.6.0',
+        current_version: BUREAUHAUS_CLI_VERSION,
+        latest_version: '0.10.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -288,7 +518,9 @@ describe('@bureauhaus/cli update-checker', () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const prevDisable = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
     delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cachePath;
     try {
       const code = await runCli(['update', '--check'], {
         cwd: workDir,
@@ -297,22 +529,32 @@ describe('@bureauhaus/cli update-checker', () => {
       });
       expect(code).toBe(0);
       expect(stderr).toEqual([]);
-      expect(stdout.join('\n')).toContain('Update available: v0.1.0-dev -> v0.6.0');
+      expect(stdout.join('\n')).toContain(
+        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.10.0`,
+      );
     } finally {
       if (prevDisable !== undefined) {
         process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevDisable;
+      } else {
+        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+      }
+      if (prevCacheFile !== undefined) {
+        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+      } else {
+        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
       }
     }
 
     const notice = formatUpdateNotice({
-      current_version: '0.1.0-dev',
-      latest_version: '0.6.0',
+      current_version: '0.9.0-dev',
+      latest_version: '0.10.0',
       update_available: true,
-      release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+      release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
       checked_at: new Date().toISOString(),
       source: 'cache',
     });
-    expect(notice).toContain('Bureauhaus v0.6.0 is available');
+    expect(notice).toContain('Bureauhaus v0.10.0 is available');
+    expect(notice).toContain('b8s update');
     expect(notice).toContain('bureauhaus update');
   });
 });
