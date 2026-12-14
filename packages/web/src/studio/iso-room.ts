@@ -1137,10 +1137,41 @@ function renderCutawaySlabAndDropShadow(
   );
 }
 
+interface PanoramaWindowSpan {
+  readonly totalPanoTiles: number;
+  readonly winPanoLeft: number;
+  readonly winPanoRight: number;
+  readonly toLocalTile: (panoTile: number) => number;
+}
+
+function getWindowPanoramaSpan(win: IsoWindowSpec, layout: IsoStudioLayout): PanoramaWindowSpan {
+  const neTiles = Math.max(0, layout.interiorMaxGy - layout.interiorMinGy);
+  const nwTiles = Math.max(0, layout.interiorMaxGx - layout.interiorMinGx);
+  const totalPanoTiles = Math.max(1, neTiles + nwTiles);
+
+  if (win.wall === 'NE') {
+    const winEndTile = win.startTile + win.lengthTiles;
+    return {
+      totalPanoTiles,
+      winPanoLeft: layout.interiorMaxGy - winEndTile,
+      winPanoRight: layout.interiorMaxGy - win.startTile,
+      toLocalTile: (panoTile) => layout.interiorMaxGy - panoTile,
+    };
+  }
+
+  return {
+    totalPanoTiles,
+    winPanoLeft: neTiles + (win.startTile - layout.interiorMinGx),
+    winPanoRight: neTiles + (win.startTile + win.lengthTiles - layout.interiorMinGx),
+    toLocalTile: (panoTile) => layout.interiorMinGx + (panoTile - neTiles),
+  };
+}
+
 function renderIsoSkylineWindow(
   ctx: IsoCanvasContext,
   win: IsoWindowSpec,
   wallCoord: number,
+  layout: IsoStudioLayout,
   timeState: TimeOfDayLighting,
   frameTick: number,
   originX: number,
@@ -1253,60 +1284,77 @@ function renderIsoSkylineWindow(
     }
   }
 
-  // Sun / crescent moon + halo
-  const celU = uStart + clamp01(timeState.celestialX) * uSpan * 0.72 + uSpan * 0.1;
-  const celZ = sill + (1 - clamp01(timeState.celestialY)) * winH * 0.56 + winH * 0.28;
-  const haloQuad = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    celU - 0.07 * scale,
-    0.26 * scale,
-    celZ - 1.5 * scale,
-    5.5 * scale,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(
-    ctx,
-    haloQuad[0],
-    haloQuad[1],
-    haloQuad[2],
-    haloQuad[3],
-    hexWithAlpha(timeState.celestialHaloColor, 0.36),
-    undefined,
-    bounds,
-  );
-  const bodyQuad = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    celU,
-    0.14 * scale,
-    celZ,
-    3 * scale,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(ctx, bodyQuad[0], bodyQuad[1], bodyQuad[2], bodyQuad[3], timeState.celestialColor, undefined, bounds);
-  if (timeState.celestialBody === 'moon') {
-    const cutQuad = wallRectToIsoQuad(
-      win.wall,
-      wallCoord,
-      celU + 0.05 * scale,
-      0.08 * scale,
-      celZ + 0.8 * scale,
-      1.8 * scale,
-      originX,
-      originY,
+  // Shared building-wide NW + NE exterior panorama projection for sun/moon + wind
+  const pano = getWindowPanoramaSpan(win, layout);
+  const celPanoTile = clamp01(timeState.celestialX) * pano.totalPanoTiles;
+
+  if (celPanoTile >= pano.winPanoLeft && celPanoTile < pano.winPanoRight) {
+    const celCenterU = pano.toLocalTile(celPanoTile) * scale;
+    const celZ = sill + (1 - clamp01(timeState.celestialY)) * winH * 0.56 + winH * 0.28;
+    const uEnd = uStart + uSpan;
+    const zTop = sill + winH;
+
+    const drawWindowClampedRect = (
+      rectU: number,
+      rectWidth: number,
+      rectZ: number,
+      rectHeight: number,
+      color: string,
+    ) => {
+      const clampedU0 = Math.max(uStart, rectU);
+      const clampedU1 = Math.min(uEnd, rectU + rectWidth);
+      const clampedZ0 = Math.max(sill, rectZ);
+      const clampedZ1 = Math.min(zTop, rectZ + rectHeight);
+      if (clampedU1 <= clampedU0 || clampedZ1 <= clampedZ0) return;
+      const quad = wallRectToIsoQuad(
+        win.wall,
+        wallCoord,
+        clampedU0,
+        clampedU1 - clampedU0,
+        clampedZ0,
+        clampedZ1 - clampedZ0,
+        originX,
+        originY,
+      );
+      drawIsoParallelogram(ctx, quad[0], quad[1], quad[2], quad[3], color, undefined, bounds);
+    };
+
+    drawWindowClampedRect(
+      celCenterU - 0.13 * scale,
+      0.26 * scale,
+      celZ - 1.5 * scale,
+      5.5 * scale,
+      hexWithAlpha(timeState.celestialHaloColor, 0.36),
     );
-    drawIsoParallelogram(ctx, cutQuad[0], cutQuad[1], cutQuad[2], cutQuad[3], timeState.skyGradient[0], undefined, bounds);
+    drawWindowClampedRect(
+      celCenterU - 0.07 * scale,
+      0.14 * scale,
+      celZ,
+      3 * scale,
+      timeState.celestialColor,
+    );
+    if (timeState.celestialBody === 'moon') {
+      // Keep crescent shadow side facing screen-right on both NW (+gx) and NE (+gy) walls.
+      const cutU = win.wall === 'NE' ? celCenterU - 0.07 * scale : celCenterU - 0.01 * scale;
+      drawWindowClampedRect(
+        cutU,
+        0.08 * scale,
+        celZ + 0.8 * scale,
+        1.8 * scale,
+        timeState.skyGradient[0],
+      );
+    }
   }
 
-  // Drifting stylized clouds
-  const driftNorm = ((frameTick * 0.008 + timeState.cloudDriftOffset + win.startTile * 0.13) % 1);
+  // Drifting stylized clouds (unified left-to-right screen-space wind across NW & NE walls)
+  const cw = Math.min(0.45 * scale, uSpan * 0.24);
+  const cloudTravelSpan = Math.max(0, uSpan - cw - 0.08 * uSpan);
+  const rawDrift = frameTick * 0.008 + timeState.cloudDriftOffset + pano.winPanoLeft * 0.07;
   for (let c = 0; c < 2; c += 1) {
-    const cu = uStart + ((driftNorm + c * 0.48) % 0.72) * uSpan + 0.04 * uSpan;
+    const screenPhase = (((rawDrift + c * 0.5) % 1) + 1) % 1;
+    const localProgress = win.wall === 'NE' ? 1 - screenPhase : screenPhase;
+    const cu = uStart + 0.04 * uSpan + localProgress * cloudTravelSpan;
     const cz = sill + winH * (0.64 - c * 0.14);
-    const cw = Math.min(0.45 * scale, uSpan * 0.24);
     const cloudBase = wallRectToIsoQuad(win.wall, wallCoord, cu, cw, cz, 2.0 * scale, originX, originY);
     drawIsoParallelogram(ctx, cloudBase[0], cloudBase[1], cloudBase[2], cloudBase[3], timeState.cloudColor, undefined, bounds);
     const cloudTop = wallRectToIsoQuad(
@@ -1587,7 +1635,7 @@ function renderBackPerimeterWalls(
   // Exterior-only panoramic skyline windows (strictly NW & NE perimeter walls)
   for (const win of layout.windows) {
     const wallCoord = win.wall === 'NW' ? minGy : minGx;
-    renderIsoSkylineWindow(ctx, win, wallCoord, timeState, frameTick, originX, originY, scale, bounds);
+    renderIsoSkylineWindow(ctx, win, wallCoord, layout, timeState, frameTick, originX, originY, scale, bounds);
   }
 
   // Architectural brass & slate wall sconce fixtures along open NW/NE wall piers
