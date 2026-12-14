@@ -22,14 +22,39 @@ interface SuiteSample {
 
 const SUITE_SAMPLES: readonly SuiteSample[] = [
   { id: 'core', sample: { x: 2, y: 5 }, doorwayX: [3, 4], roomEdgeY: 6, corridorEdgeY: 7 },
-  { id: 'qa', sample: { x: 10, y: 4 }, doorwayX: [9, 10], roomEdgeY: 6, corridorEdgeY: 7 },
-  { id: 'art', sample: { x: 14, y: 5 }, doorwayX: [14, 15], roomEdgeY: 6, corridorEdgeY: 7 },
-  { id: 'sound', sample: { x: 4, y: 10 }, doorwayX: [3, 4], roomEdgeY: 8, corridorEdgeY: 7 },
-  { id: 'cafe', sample: { x: 9, y: 9 }, doorwayX: [7, 8, 9, 10], roomEdgeY: 8, corridorEdgeY: 7 },
-  { id: 'ops', sample: { x: 14, y: 11 }, doorwayX: [13, 14], roomEdgeY: 8, corridorEdgeY: 7 },
+  { id: 'qa', sample: { x: 10, y: 4 }, doorwayX: [7, 8, 9, 10, 11], roomEdgeY: 6, corridorEdgeY: 7 },
+  { id: 'art', sample: { x: 14, y: 5 }, doorwayX: [12, 13, 14, 15, 16], roomEdgeY: 6, corridorEdgeY: 7 },
+  { id: 'sound', sample: { x: 4, y: 10 }, doorwayX: [3, 4, 5], roomEdgeY: 8, corridorEdgeY: 7 },
+  { id: 'cafe', sample: { x: 9, y: 9 }, doorwayX: [9, 10], roomEdgeY: 8, corridorEdgeY: 7 },
+  { id: 'ops', sample: { x: 14, y: 11 }, doorwayX: [12, 13, 14], roomEdgeY: 8, corridorEdgeY: 7 },
 ];
 
 describe('studio pathfinding: strict wall/partition collision & doorway routing', () => {
+  it('fits all furniture inside its suite and leaves every open tile connected to the hall', () => {
+    const scene = createDefaultIsoStudioSceneLayout();
+    const grid = buildIsoWalkableGrid(scene);
+    const occupied = new Set<string>();
+    for (const prop of scene.props) {
+      const { footprintW, footprintD } = ISO_PROP_CATALOG[prop.propType];
+      for (let y = prop.tileY; y < prop.tileY + footprintD; y += 1) {
+        for (let x = prop.tileX; x < prop.tileX + footprintW; x += 1) {
+          expect(grid.zones[y]?.[x], prop.id).toBe(prop.roomId);
+          const key = `${x},${y}`;
+          expect(occupied.has(key), prop.id).toBe(false);
+          occupied.add(key);
+        }
+      }
+    }
+
+    for (let y = scene.interiorMinGy; y < scene.interiorMaxGy; y += 1) {
+      for (let x = scene.interiorMinGx; x < scene.interiorMaxGx; x += 1) {
+        if (!isTileWalkable(grid, x, y)) continue;
+        const path = findGridPath(grid, { x: 8, y: 7 }, { x, y });
+        expect(path.at(-1), `${x},${y}`).toEqual({ x, y });
+      }
+    }
+  });
+
   it('blocks every suite-to-suite wall, non-doorway corridor edge, diagonal, and out-of-bounds step', () => {
     const scene = createDefaultIsoStudioSceneLayout();
     const grid = buildIsoWalkableGrid(scene);
@@ -52,7 +77,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
     }
 
     // Corridor boundaries (y=6|7 for upper suites, y=7|8 for lower suites): ONLY doorway tiles open
-    const upperDoorwayX = new Set([3, 4, 9, 10, 14, 15]);
+    const upperDoorwayX = new Set([3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     for (let x = 1; x <= 16; x += 1) {
       const expectedOpen =
         upperDoorwayX.has(x) && isTileWalkable(grid, x, 6) && isTileWalkable(grid, x, 7);
@@ -60,7 +85,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
       expect(canTraverseStep(grid, { x, y: 7 }, { x, y: 6 })).toBe(expectedOpen);
     }
 
-    const lowerDoorwayX = new Set([3, 4, 7, 8, 9, 10, 13, 14]);
+    const lowerDoorwayX = new Set([3, 4, 5, 9, 10, 12, 13, 14]);
     for (let x = 1; x <= 16; x += 1) {
       const expectedOpen =
         lowerDoorwayX.has(x) && isTileWalkable(grid, x, 7) && isTileWalkable(grid, x, 8);
@@ -190,7 +215,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
       expect(grid.zones[approach.y]?.[approach.x]).toBe(prop.roomId);
 
       const path = findGridPath(grid, corridorHub, approach);
-      expect(path.length).toBeGreaterThan(1);
+      expect(path.length, prop.id).toBeGreaterThan(1);
       expect(path[path.length - 1]).toEqual(approach);
       for (let i = 1; i < path.length; i += 1) {
         expect(canTraverseStep(grid, path[i - 1]!, path[i]!)).toBe(true);

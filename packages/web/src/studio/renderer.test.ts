@@ -256,7 +256,7 @@ describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability,
     expect(canTraverseStep(grid, { x: 6, y: 5 }, { x: 7, y: 5 })).toBe(false);
     expect(canTraverseStep(grid, { x: 9, y: 6 }, { x: 9, y: 7 })).toBe(true);
     expect(canTraverseStep(grid, { x: 6, y: 7 }, { x: 6, y: 8 })).toBe(false);
-    expect(canTraverseStep(grid, { x: 7, y: 7 }, { x: 7, y: 8 })).toBe(true);
+    expect(canTraverseStep(grid, { x: 9, y: 7 }, { x: 9, y: 8 })).toBe(true);
 
     // Solid props from ISO_PROP_CATALOG block their footprint, while walkable pendant lamps stay open
     const coreDesk = isoScene.props.find((p) => p.id === 'core-desk-1')!;
@@ -284,7 +284,7 @@ describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability,
     const isoScene = createDefaultIsoStudioSceneLayout();
     const grid = buildIsoWalkableGrid(isoScene);
 
-    // Route from Core (2,5) to QA (10,4): must exit Core door (3..4,6->7) -> corridor y=7 -> QA door (9..10,7->6)
+    // Route from Core (2,5) to QA (10,4): must exit Core door (3..4,6->7) -> corridor y=7 -> QA opening (7..11,7->6)
     const coreToQa = findGridPath(grid, { x: 2, y: 5 }, { x: 10, y: 4 });
     expect(coreToQa.length).toBeGreaterThan(8);
     expect(coreToQa[0]).toEqual({ x: 2, y: 5 });
@@ -428,6 +428,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
         baseCtx.fillStyle = val;
         if (typeof val === 'string') {
           if (val === '#060708') drawOrder.push('pass1:backdrop');
+          if (val === STUDIO_PALETTE.screen.bg) drawOrder.push('pass3:screen');
           if (val.startsWith('rgba(10, 14, 34,')) drawOrder.push('pass2:prop_shadow');
         }
       },
@@ -436,7 +437,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       baseCtx.ellipse?.(x, y, rx, ry, rot, sa, ea, acw);
       const s = typeof baseCtx.fillStyle === 'string' ? baseCtx.fillStyle : '';
       if (s === 'rgba(7, 10, 22, 0.36)') drawOrder.push('pass2:avatar_shadow');
-      if (s.includes('255, 211, 130')) drawOrder.push('pass4:light_pool');
+      if (s.includes('255, 211, 130')) drawOrder.push('pass2:light_pool');
     };
 
     sim.render(instrumentedCtx, { scale: 1, hourOfDay: 23.0, showNameplates: true });
@@ -449,10 +450,11 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(firstPropShadow).toBeGreaterThan(firstBackdrop);
     expect(firstAvatarShadow).toBeGreaterThan(firstBackdrop);
 
-    // Last lighting ellipse occurs after Pass 2/3 shadows
-    const lastLightPool = drawOrder.lastIndexOf('pass4:light_pool');
+    // The floor receives the light after cast shadows, before opaque monitors.
+    const lastLightPool = drawOrder.lastIndexOf('pass2:light_pool');
     expect(lastLightPool).toBeGreaterThan(firstPropShadow);
     expect(lastLightPool).toBeGreaterThan(firstAvatarShadow);
+    expect(drawOrder.indexOf('pass3:screen')).toBeGreaterThan(lastLightPool);
   });
 
   it('drives working -> desk type/read, idle -> fridge doorOpen cyan spill -> espresso, blocked, and celebrate', () => {
@@ -624,8 +626,8 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(sim.getActor('agent-worker')?.latestArtifact?.id).toBe('art_101');
     expect(sim.getActor('agent-worker')?.activeLease?.lease_token).toBe(3);
 
-    // Step until worker sits at core-desk-1 (~6 ticks) and idle agent reaches cafe-fridge (~14 ticks)
-    sim.step(20);
+    // Step until worker sits at core-desk-1 and idle agent reaches cafe-fridge
+    sim.step(28);
 
     const workerAtDesk = sim.getActor('agent-worker')!;
     expect(['type', 'read']).toContain(workerAtDesk.state);
