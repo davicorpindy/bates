@@ -2,6 +2,7 @@ import type { ErrorCode } from './errors.js';
 import type {
   ActorContext,
   AgentIdentity,
+  AgentRole,
   AgentStatus,
   Artifact,
   BoardMeta,
@@ -441,6 +442,8 @@ export interface UpsertAgentInput {
   current_card_id?: string | null | undefined;
   latest_artifact_id?: string | null | undefined;
   last_seen_at?: string | undefined;
+  role?: AgentRole | null | undefined;
+  harness?: string | null | undefined;
 }
 
 // ============================================================================

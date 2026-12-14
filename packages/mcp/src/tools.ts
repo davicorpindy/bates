@@ -5,6 +5,7 @@ import {
   MCP_TOOL_SCHEMAS,
   isBureauhausError,
   type ActorContext,
+  type AgentRole,
   type CommentCardInput,
   type CreateCardInput,
   type CreateTaskOutput,
@@ -15,12 +16,15 @@ import {
 
 export interface BureauhausMcpOptions {
   onEvent?: ((event: EventRecord) => void) | undefined;
+  getDetectedHarness?: (() => string) | undefined;
 }
 
 interface ActorFields {
   agent_id: string;
   session_id?: string | undefined;
   agent_model?: string | undefined;
+  role?: AgentRole | undefined;
+  harness?: string | undefined;
 }
 
 interface MutationOutcome<T> {
@@ -28,12 +32,23 @@ interface MutationOutcome<T> {
   event_seq: number;
 }
 
-function buildAgentActor(args: ActorFields): ActorContext {
+function buildAgentActor(
+  args: ActorFields,
+  getDetectedHarness?: () => string,
+): ActorContext {
+  const detectedHarness = getDetectedHarness?.();
+  const resolvedHarness =
+    args.harness ??
+    (detectedHarness !== undefined && detectedHarness.length > 0
+      ? detectedHarness
+      : undefined);
   return {
     actor_type: 'agent',
     actor_id: args.agent_id,
     ...(args.session_id !== undefined ? { session_id: args.session_id } : {}),
     ...(args.agent_model !== undefined ? { agent_model: args.agent_model } : {}),
+    ...(args.role !== undefined ? { role: args.role } : {}),
+    ...(resolvedHarness !== undefined ? { harness: resolvedHarness } : {}),
   };
 }
 
@@ -166,6 +181,7 @@ export function registerBureauhausTools(
   options?: BureauhausMcpOptions,
 ): void {
   const onEvent = options?.onEvent;
+  const getDetectedHarness = options?.getDetectedHarness;
 
   server.registerTool(
     'board_snapshot',
@@ -206,7 +222,10 @@ export function registerBureauhausTools(
     },
     (args) =>
       runMutation(store, MCP_TOOL_SCHEMAS.claim_task.output, onEvent, async () => {
-        const output = await store.claimCard(args, buildAgentActor(args));
+        const output = await store.claimCard(
+          args,
+          buildAgentActor(args, getDetectedHarness),
+        );
         return { output, event_seq: output.event_seq };
       }),
   );
@@ -222,7 +241,10 @@ export function registerBureauhausTools(
     },
     (args) =>
       runMutation(store, MCP_TOOL_SCHEMAS.heartbeat.output, onEvent, async () => {
-        const output = await store.heartbeatLease(args, buildAgentActor(args));
+        const output = await store.heartbeatLease(
+          args,
+          buildAgentActor(args, getDetectedHarness),
+        );
         return { output, event_seq: output.event_seq };
       }),
   );
@@ -242,7 +264,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.post_progress.output,
         onEvent,
         async () => {
-          const output = await store.postProgress(args, buildAgentActor(args));
+          const output = await store.postProgress(
+            args,
+            buildAgentActor(args, getDetectedHarness),
+          );
           return { output, event_seq: output.event_seq };
         },
       ),
@@ -270,7 +295,10 @@ export function registerBureauhausTools(
             ? { idempotency_key: args.idempotency_key }
             : {}),
         };
-        const output = await store.commentOnCard(input, buildAgentActor(args));
+        const output = await store.commentOnCard(
+          input,
+          buildAgentActor(args, getDetectedHarness),
+        );
         return { output, event_seq: output.event_seq };
       }),
   );
@@ -290,7 +318,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.request_review.output,
         onEvent,
         async () => {
-          const output = await store.requestReview(args, buildAgentActor(args));
+          const output = await store.requestReview(
+            args,
+            buildAgentActor(args, getDetectedHarness),
+          );
           return { output, event_seq: output.event_seq };
         },
       ),
@@ -311,7 +342,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.complete_task.output,
         onEvent,
         async () => {
-          const output = await store.completeCard(args, buildAgentActor(args));
+          const output = await store.completeCard(
+            args,
+            buildAgentActor(args, getDetectedHarness),
+          );
           return { output, event_seq: output.event_seq };
         },
       ),
@@ -332,7 +366,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.release_task.output,
         onEvent,
         async () => {
-          const output = await store.releaseCard(args, buildAgentActor(args));
+          const output = await store.releaseCard(
+            args,
+            buildAgentActor(args, getDetectedHarness),
+          );
           return { output, event_seq: output.event_seq };
         },
       ),
@@ -381,7 +418,10 @@ export function registerBureauhausTools(
             ? { idempotency_key: args.idempotency_key }
             : {}),
         };
-        const created = await store.createCard(input, buildAgentActor(args));
+        const created = await store.createCard(
+          input,
+          buildAgentActor(args, getDetectedHarness),
+        );
         const output: CreateTaskOutput = {
           card: created.card,
           depends_on: created.depends_on,
@@ -423,7 +463,10 @@ export function registerBureauhausTools(
               ? { idempotency_key: args.idempotency_key }
               : {}),
           };
-          const output = await store.proposeDecision(input, buildAgentActor(args));
+          const output = await store.proposeDecision(
+            input,
+            buildAgentActor(args, getDetectedHarness),
+          );
           return { output, event_seq: output.event_seq };
         },
       ),

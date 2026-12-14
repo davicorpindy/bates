@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   errors,
   type Decision,
@@ -13,6 +15,24 @@ export const DEFAULT_CODEX_BUDGET_BYTES = 32 * 1024;
 export const POLICY_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 
 export type PolicyFileName = (typeof POLICY_FILE_NAMES)[number];
+
+export const BUREAUHAUS_BLOCK_BEGIN = '<!-- bureauhaus:begin -->';
+export const BUREAUHAUS_BLOCK_END = '<!-- bureauhaus:end -->';
+
+export interface CompileHarnessContractOptions {
+  harness?: string | undefined;
+}
+
+export interface SyncHarnessInstructionOptions {
+  harness?: string | undefined;
+  maxBytes?: number | undefined;
+}
+
+export interface SyncHarnessInstructionResult {
+  updatedFiles: string[];
+  harness: string;
+  bytesByFile: Record<string, number>;
+}
 
 export interface CompilePolicyOptions {
   maxBytes?: number | undefined;
@@ -281,5 +301,246 @@ export function compilePolicyFiles(
     bytesUsed,
     budgetBytes,
     decisionIds,
+  };
+}
+
+/**
+ * Compile the universal Bureauhaus PM + `poteto-mode` cheap-tier subagent
+ * operating contract into concise Markdown suitable for MCP instructions and
+ * managed `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` blocks.
+ */
+export function compileHarnessContractMarkdown(
+  options: CompileHarnessContractOptions = {},
+): string {
+  const harnessLabel =
+    options.harness !== undefined && options.harness.trim().length > 0
+      ? collapseInlineText(options.harness)
+      : undefined;
+
+  const lines: string[] = [
+    '## Bureauhaus Agent Operating Contract (`poteto-mode`)',
+    '',
+    ...(harnessLabel !== undefined ? [`- **Active Harness:** \`${harnessLabel}\``] : []),
+    '- **Role Hierarchy (PM vs Subagent):** The primary/coordinator agent MUST act as **PM** (`role: "pm"`) — direct, plan, delegate, track cards in Bureauhaus, and verify read-only; NEVER write implementation code directly.',
+    '- **Subagent Execution (`poteto-mode` + Cheap Tier):** Delegate implementation to subagents (`role: "subagent"`) on **cheap models** (`flash` / `flash_lite`, reserving `pro`/Neon strictly for visual/3D design or frozen core architecture). Workers MUST follow `poteto-mode`: state goal/change/oracle in-your-own-words, ground before editing, `Prove It Works` after final edit, `Explain the Number` with exact counts, and `deslop` diffs.',
+    '- **Mandatory Bureauhaus MCP Telemetry:** Across all harnesses (Antigravity, Claude Code, Codex, Gemini CLI), both PM and subagents MUST register and emit live activity via Bureauhaus MCP (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and process two-way `inbox` checks (`last_seen_seq`, `ack_card_version`).',
+  ];
+
+  return `${lines.join('\n')}\n`;
+}
+
+function renderManagedBlockBody(
+  fileName: PolicyFileName,
+  contractMd: string,
+  decisions: ReadonlyArray<Decision>,
+  totalDecisionCount: number,
+  rationaleThreshold: number,
+): string {
+  const lines: string[] = [
+    BUREAUHAUS_BLOCK_BEGIN,
+    contractMd.trimEnd(),
+    '',
+    fileName === 'AGENTS.md'
+      ? '### Active Policy Decisions'
+      : '### Active Global Invariants (see `AGENTS.md`)',
+    '',
+  ];
+
+  if (totalDecisionCount === 0) {
+    lines.push('_No active policy decisions._');
+  } else {
+    for (const decision of decisions) {
+      lines.push(formatDecisionBullet(decision, rationaleThreshold));
+    }
+    if (decisions.length < totalDecisionCount) {
+      const remaining = totalDecisionCount - decisions.length;
+      lines.push(`- _And ${remaining} more active decision(s); query MCP \`get_policy\`._`);
+    }
+  }
+
+  lines.push(BUREAUHAUS_BLOCK_END);
+  return lines.join('\n');
+}
+
+function spliceManagedBlock(
+  existingContent: string | null,
+  managedBlock: string,
+  fileName: PolicyFileName,
+): string {
+  if (existingContent === null) {
+    return `${managedBlock}\n`;
+  }
+
+  const beginIdx = existingContent.indexOf(BUREAUHAUS_BLOCK_BEGIN);
+  const endIdx = existingContent.indexOf(BUREAUHAUS_BLOCK_END);
+
+  if ((beginIdx === -1) !== (endIdx === -1) || (beginIdx !== -1 && endIdx < beginIdx)) {
+    throw errors.validation(
+      `Malformed Bureauhaus managed block markers in ${fileName}`,
+      { file: fileName },
+    );
+  }
+
+  if (beginIdx === -1) {
+    if (existingContent.length === 0) {
+      return `${managedBlock}\n`;
+    }
+    const separator = existingContent.endsWith('\n\n')
+      ? ''
+      : existingContent.endsWith('\n')
+        ? '\n'
+        : '\n\n';
+    return `${existingContent}${separator}${managedBlock}\n`;
+  }
+
+  const before = existingContent.slice(0, beginIdx);
+  const after = existingContent.slice(endIdx + BUREAUHAUS_BLOCK_END.length);
+  return `${before}${managedBlock}${after}`;
+}
+
+function renderBoundedManagedContent(
+  fileName: PolicyFileName,
+  existingContent: string | null,
+  contractMd: string,
+  decisions: ReadonlyArray<Decision>,
+  budgetBytes: number,
+  rationaleThreshold: number,
+): string {
+  const fullBlock = renderManagedBlockBody(
+    fileName,
+    contractMd,
+    decisions,
+    decisions.length,
+    rationaleThreshold,
+  );
+  const fullContent = spliceManagedBlock(existingContent, fullBlock, fileName);
+  if (Buffer.byteLength(fullContent, 'utf8') <= budgetBytes) {
+    return fullContent;
+  }
+
+  // Binary search the maximum prefix of decisions that keeps the whole file <= budgetBytes.
+  let low = 0;
+  let high = decisions.length;
+  let bestContent: string | null = null;
+
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const block = renderManagedBlockBody(
+      fileName,
+      contractMd,
+      decisions.slice(0, mid),
+      decisions.length,
+      rationaleThreshold,
+    );
+    const candidate = spliceManagedBlock(existingContent, block, fileName);
+    if (Buffer.byteLength(candidate, 'utf8') <= budgetBytes) {
+      bestContent = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  if (bestContent !== null) {
+    return bestContent;
+  }
+
+  const minBlock = renderManagedBlockBody(
+    fileName,
+    contractMd,
+    [],
+    decisions.length,
+    rationaleThreshold,
+  );
+  const minContent = spliceManagedBlock(existingContent, minBlock, fileName);
+  const minBytes = Buffer.byteLength(minContent, 'utf8');
+  throw errors.policyDenied(
+    `${fileName} exceeds ${budgetBytes}-byte instruction cap (${minBytes} bytes) even after trimming decisions`,
+    {
+      file: fileName,
+      bytes_used: minBytes,
+      budget_bytes: budgetBytes,
+    },
+  );
+}
+
+/**
+ * Idempotently create or update the `<!-- bureauhaus:begin --> ... <!-- bureauhaus:end -->`
+ * managed block in `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` while preserving all
+ * user-written content outside the markers and enforcing the 32 KiB cap per file.
+ */
+export function syncHarnessInstructionFiles(
+  repoPath: string,
+  activeDecisions: readonly Decision[],
+  options: SyncHarnessInstructionOptions = {},
+): SyncHarnessInstructionResult {
+  const budgetBytes = options.maxBytes ?? DEFAULT_CODEX_BUDGET_BYTES;
+  if (!Number.isInteger(budgetBytes) || budgetBytes <= 0) {
+    throw errors.validation('maxBytes must be a positive integer', {
+      max_bytes: budgetBytes,
+    });
+  }
+
+  const harness =
+    options.harness !== undefined && options.harness.trim().length > 0
+      ? collapseInlineText(options.harness)
+      : 'universal';
+
+  const sortedDecisions = activeDecisions
+    .filter((decision) => decision.status === 'active')
+    .sort(compareDecisionsDeterministically);
+  const globalDecisions = sortedDecisions.filter((decision) => decision.scope === 'global');
+
+  const contractMd = compileHarnessContractMarkdown({ harness });
+  const updatedFiles: string[] = [];
+  const bytesByFile: Record<string, number> = {};
+
+  fs.mkdirSync(repoPath, { recursive: true });
+
+  const plannedWrites: Array<{
+    fileName: PolicyFileName;
+    absPath: string;
+    existing: string | null;
+    next: string;
+    bytes: number;
+  }> = [];
+
+  for (const fileName of POLICY_FILE_NAMES) {
+    const absPath = path.join(repoPath, fileName);
+    let existing: string | null = null;
+    try {
+      existing = fs.readFileSync(absPath, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        throw error;
+      }
+    }
+
+    const scopedDecisions = fileName === 'AGENTS.md' ? sortedDecisions : globalDecisions;
+    const next = renderBoundedManagedContent(
+      fileName,
+      existing,
+      contractMd,
+      scopedDecisions,
+      budgetBytes,
+      DEFAULT_DETAILED_RATIONALE_THRESHOLD,
+    );
+    const bytes = Buffer.byteLength(next, 'utf8');
+    plannedWrites.push({ fileName, absPath, existing, next, bytes });
+  }
+
+  for (const item of plannedWrites) {
+    bytesByFile[item.fileName] = item.bytes;
+    if (item.existing !== item.next) {
+      fs.writeFileSync(item.absPath, item.next, 'utf8');
+      updatedFiles.push(item.fileName);
+    }
+  }
+
+  return {
+    updatedFiles,
+    harness,
+    bytesByFile,
   };
 }

@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
-    "@bureauhaus/core": "*"
+    "@bureauhaus/core": "*",
+    "@bureauhaus/policy": "*"
   }
 }

@@ -241,6 +241,14 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_cards_needs_agent_sync ON cards(needs_agent_sync, "column");
     `,
   },
+  {
+    id: '003_agent_role_harness',
+    description: 'Add optional role and harness columns to agents table',
+    sql: `
+      ALTER TABLE agents ADD COLUMN role TEXT CHECK (role IS NULL OR role IN ('pm', 'subagent'));
+      ALTER TABLE agents ADD COLUMN harness TEXT;
+    `,
+  },
 ];
 
 export interface ApplyMigrationsOptions {

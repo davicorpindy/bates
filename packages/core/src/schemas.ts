@@ -34,6 +34,8 @@ export const RELEASE_STATUSES = ['planned', 'proposed', 'shipped'] as const;
 
 export const AGENT_STATUSES = ['idle', 'working', 'blocked', 'offline'] as const;
 
+export const AGENT_ROLES = ['pm', 'subagent'] as const;
+
 export const ENTITY_TYPES = [
   'card',
   'dependency',
@@ -104,6 +106,7 @@ export const DecisionStatusSchema = z.enum(DECISION_STATUSES);
 export const ReleaseBumpSchema = z.enum(RELEASE_BUMPS);
 export const ReleaseStatusSchema = z.enum(RELEASE_STATUSES);
 export const AgentStatusSchema = z.enum(AGENT_STATUSES);
+export const AgentRoleSchema = z.enum(AGENT_ROLES);
 export const EntityTypeSchema = z.enum(ENTITY_TYPES);
 export const CommentKindSchema = z.enum(COMMENT_KINDS);
 
@@ -140,6 +143,8 @@ export const ActorContextSchema = z.object({
   actor_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),
   session_id: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
 });
 
 export const CardSchema = z.object({
@@ -327,6 +332,8 @@ export const AgentIdentitySchema = z.object({
   current_card_id: NonEmptyStringSchema.nullable(),
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   last_seen_at: IsoTimestampSchema,
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
 });
 
 export const BoardMetaSchema = z.object({
@@ -431,6 +438,8 @@ export const BoardSnapshotAgentSummarySchema = z.object({
   department_id: NonEmptyStringSchema.nullable(),
   status: AgentStatusSchema,
   current_card_id: NonEmptyStringSchema.nullable(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
 });
 
 export const BoardSnapshotOutputSchema = z.object({
@@ -488,6 +497,8 @@ export const ClaimTaskInputSchema = z.object({
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   department: NonEmptyStringSchema.optional(),
   lease_ttl_seconds: z.number().int().min(30).max(86400).optional(),
   expected_version: z.number().int().min(1).optional(),
@@ -514,6 +525,8 @@ export const HeartbeatInputSchema = z.object({
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   extend_seconds: z.number().int().min(30).max(86400).optional(),
   latest_artifact_id: NonEmptyStringSchema.optional(),
   progress_note: NonEmptyStringSchema.optional(),
@@ -540,6 +553,8 @@ export const PostProgressInputSchema = z.object({
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   summary: NonEmptyStringSchema,
   percent_complete: z.number().min(0).max(100).optional(),
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
@@ -565,6 +580,8 @@ export const CommentInputSchema = z.object({
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   body: NonEmptyStringSchema,
   kind: CommentKindSchema.optional(),
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
@@ -585,6 +602,8 @@ export const RequestReviewInputSchema = z.object({
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   expected_version: z.number().int().min(1).optional(),
   summary: NonEmptyStringSchema.optional(),
   pr_url: NonEmptyStringSchema.optional(),
@@ -611,6 +630,8 @@ export const CompleteTaskInputSchema = z.object({
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   expected_version: z.number().int().min(1).optional(),
   receipt: ReceiptSubmissionSchema,
   summary: NonEmptyStringSchema.optional(),
@@ -636,6 +657,8 @@ export const ReleaseTaskInputSchema = z.object({
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   expected_version: z.number().int().min(1).optional(),
   target_column: z.enum(['backlog', 'ready', 'blocked']).optional(),
   reason: NonEmptyStringSchema.optional(),
@@ -655,6 +678,8 @@ export const CreateTaskInputSchema = z.object({
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   id: NonEmptyStringSchema.optional(),
   title: NonEmptyStringSchema,
   description: z.string().optional(),
@@ -684,6 +709,8 @@ export const ProposeDecisionInputSchema = z.object({
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),
+  role: AgentRoleSchema.optional(),
+  harness: NonEmptyStringSchema.optional(),
   title: NonEmptyStringSchema,
   rationale: z.string(),
   scope: DecisionScopeSchema,

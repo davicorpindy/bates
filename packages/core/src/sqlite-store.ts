@@ -54,6 +54,8 @@ import type {
   ActorContext,
   AgentIdentity,
   AgentInbox,
+  AgentRole,
+  AgentStatus,
   Artifact,
   BoardMeta,
   BoardSnapshotAgentSummary,
@@ -227,6 +229,31 @@ interface ReceiptRow {
   created_at: string;
 }
 
+interface AgentRow {
+  id: string;
+  display_name: string;
+  department_id: string | null;
+  seat_id: string | null;
+  avatar_seed: string;
+  avatar_config_json: string;
+  status: AgentStatus;
+  current_card_id: string | null;
+  latest_artifact_id: string | null;
+  last_seen_at: string;
+  role: AgentRole | null;
+  harness: string | null;
+}
+
+interface BoardSnapshotAgentRow {
+  id: string;
+  display_name: string;
+  department_id: string | null;
+  status: AgentStatus;
+  current_card_id: string | null;
+  role: AgentRole | null;
+  harness: string | null;
+}
+
 function mapCardRow(row: CardRow): Card {
   return {
     id: row.id,
@@ -291,6 +318,45 @@ function mapReceiptRow(row: ReceiptRow): Receipt {
 
 function mapPlainObject<T extends object>(row: T): T {
   return { ...row };
+}
+
+function inferAgentRole(agentId: string): AgentRole {
+  return /^pm\b|pm-|overlord|coordinator/i.test(agentId) ? 'pm' : 'subagent';
+}
+
+function rowToAgentIdentitySync(row: AgentRow): AgentIdentity {
+  return {
+    id: row.id,
+    display_name: row.display_name,
+    department_id: row.department_id,
+    seat_id: row.seat_id,
+    avatar_seed: row.avatar_seed,
+    avatar_config_json: row.avatar_config_json,
+    status: row.status,
+    current_card_id: row.current_card_id,
+    latest_artifact_id: row.latest_artifact_id,
+    last_seen_at: row.last_seen_at,
+    ...(row.role !== null ? { role: row.role } : {}),
+    ...(row.harness !== null && row.harness.length > 0
+      ? { harness: row.harness }
+      : {}),
+  };
+}
+
+function rowToBoardSnapshotAgentSummary(
+  row: BoardSnapshotAgentRow,
+): BoardSnapshotAgentSummary {
+  return {
+    id: row.id,
+    display_name: row.display_name,
+    department_id: row.department_id,
+    status: row.status,
+    current_card_id: row.current_card_id,
+    ...(row.role !== null ? { role: row.role } : {}),
+    ...(row.harness !== null && row.harness.length > 0
+      ? { harness: row.harness }
+      : {}),
+  };
 }
 
 /**
@@ -904,48 +970,130 @@ export class SqliteStore implements Store {
     return row.count;
   }
 
-  private upsertWorkingAgentInTx(
-    agentId: string,
-    cardId: string,
-    departmentId: string | null,
-    nowIso: string,
+  private upsertAgentActivitySync(
+    actor: ActorContext,
+    options: {
+      status?: AgentStatus | undefined;
+      current_card_id?: string | null | undefined;
+      department_id?: string | null | undefined;
+      latest_artifact_id?: string | null | undefined;
+      nowIso: string;
+    },
   ): void {
+    if (actor.actor_type !== 'agent') {
+      return;
+    }
+
     const existing = this.db
       .prepare('SELECT * FROM agents WHERE id = ?')
-      .get(agentId) as AgentIdentity | undefined;
+      .get(actor.actor_id) as AgentRow | undefined;
+
+    const resolvedRole: AgentRole =
+      actor.role ?? existing?.role ?? inferAgentRole(actor.actor_id);
+    const resolvedHarness: string | null =
+      actor.harness ?? existing?.harness ?? null;
+
+    const hasActiveLease = this.countActiveLeasesForAgentSync(actor.actor_id) > 0;
+    const resolvedStatus: AgentStatus =
+      options.status ??
+      (hasActiveLease || resolvedRole === 'pm'
+        ? 'working'
+        : (existing?.status ?? 'idle'));
+
+    const resolvedCurrentCardId: string | null =
+      options.current_card_id !== undefined
+        ? options.current_card_id
+        : (existing?.current_card_id ?? null);
+
     if (existing) {
       this.db
         .prepare(
           `UPDATE agents
-           SET status = 'working',
+           SET status = ?,
                current_card_id = ?,
                department_id = COALESCE(department_id, ?),
+               latest_artifact_id = COALESCE(?, latest_artifact_id),
+               role = ?,
+               harness = ?,
                last_seen_at = ?
            WHERE id = ?`,
         )
-        .run(cardId, departmentId, nowIso, agentId);
+        .run(
+          resolvedStatus,
+          resolvedCurrentCardId,
+          options.department_id ?? null,
+          options.latest_artifact_id ?? null,
+          resolvedRole,
+          resolvedHarness,
+          options.nowIso,
+          actor.actor_id,
+        );
     } else {
       this.db
         .prepare(
           `INSERT INTO agents (
              id, display_name, department_id, seat_id, avatar_seed,
-             avatar_config_json, status, current_card_id, latest_artifact_id, last_seen_at
-           ) VALUES (?, ?, ?, NULL, ?, '{}', 'working', ?, NULL, ?)`,
+             avatar_config_json, status, current_card_id, latest_artifact_id,
+             role, harness, last_seen_at
+           ) VALUES (?, ?, ?, NULL, ?, '{}', ?, ?, ?, ?, ?, ?)`,
         )
-        .run(agentId, agentId, departmentId, agentId, cardId, nowIso);
+        .run(
+          actor.actor_id,
+          actor.actor_id,
+          options.department_id ?? null,
+          actor.actor_id,
+          resolvedStatus,
+          resolvedCurrentCardId,
+          options.latest_artifact_id ?? null,
+          resolvedRole,
+          resolvedHarness,
+          options.nowIso,
+        );
     }
   }
 
-  private releaseAgentFromCardInTx(agentId: string, cardId: string, nowIso: string): void {
-    this.db
-      .prepare(
-        `UPDATE agents
-         SET status = 'idle',
-             current_card_id = NULL,
-             last_seen_at = ?
-         WHERE id = ? AND current_card_id = ?`,
-      )
-      .run(nowIso, agentId, cardId);
+  private releaseAgentFromCardInTx(
+    agentId: string,
+    cardId: string,
+    nowIso: string,
+    nextStatus: AgentStatus = 'idle',
+    actor?: ActorContext,
+  ): void {
+    const existing = this.db
+      .prepare('SELECT * FROM agents WHERE id = ?')
+      .get(agentId) as AgentRow | undefined;
+    if (!existing) {
+      return;
+    }
+
+    const resolvedRole: AgentRole =
+      actor?.role ?? existing.role ?? inferAgentRole(agentId);
+    const resolvedHarness: string | null =
+      actor?.harness ?? existing.harness ?? null;
+
+    if (existing.current_card_id === cardId || existing.current_card_id === null) {
+      this.db
+        .prepare(
+          `UPDATE agents
+           SET status = ?,
+               current_card_id = NULL,
+               role = ?,
+               harness = ?,
+               last_seen_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextStatus, resolvedRole, resolvedHarness, nowIso, agentId);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE agents
+           SET role = ?,
+               harness = ?,
+               last_seen_at = ?
+           WHERE id = ?`,
+        )
+        .run(resolvedRole, resolvedHarness, nowIso, agentId);
+    }
   }
 
   private computeReadySync(options?: ComputeReadyOptions): Card[] {
@@ -1186,15 +1334,15 @@ export class SqliteStore implements Store {
       query.department !== undefined
         ? (this.db
             .prepare(
-              "SELECT id, display_name, department_id, status, current_card_id FROM agents WHERE department_id = ? AND status <> 'offline' ORDER BY last_seen_at DESC, id ASC",
+              "SELECT id, display_name, department_id, status, current_card_id, role, harness FROM agents WHERE department_id = ? AND status <> 'offline' ORDER BY last_seen_at DESC, id ASC",
             )
-            .all(query.department) as unknown as BoardSnapshotAgentSummary[])
+            .all(query.department) as unknown as BoardSnapshotAgentRow[])
         : (this.db
             .prepare(
-              "SELECT id, display_name, department_id, status, current_card_id FROM agents WHERE status <> 'offline' ORDER BY last_seen_at DESC, id ASC",
+              "SELECT id, display_name, department_id, status, current_card_id, role, harness FROM agents WHERE status <> 'offline' ORDER BY last_seen_at DESC, id ASC",
             )
-            .all() as unknown as BoardSnapshotAgentSummary[])
-    ).map(mapPlainObject);
+            .all() as unknown as BoardSnapshotAgentRow[])
+    ).map(rowToBoardSnapshotAgentSummary);
 
     const latestEventSeq = await this.getLatestEventSeq();
     const pendingFeedbackCards = this.computePendingFeedbackCardsSync({
@@ -1308,6 +1456,11 @@ export class SqliteStore implements Store {
       }
 
       const card = mapCardRow(inserted);
+      this.upsertAgentActivitySync(actor, {
+        department_id: card.department,
+        nowIso,
+      });
+
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_CREATED,
         entity_type: 'card',
@@ -1981,11 +2134,18 @@ export class SqliteStore implements Store {
       }
 
       const afterCard = mapCardRow(updatedCardRow);
-      this.upsertWorkingAgentInTx(
-        input.agent_id,
-        card.id,
-        card.department ?? input.department ?? null,
-        nowIso,
+      this.upsertAgentActivitySync(
+        {
+          ...actor,
+          actor_type: 'agent',
+          actor_id: input.agent_id,
+        },
+        {
+          status: 'working',
+          current_card_id: card.id,
+          department_id: card.department ?? input.department ?? null,
+          nowIso,
+        },
       );
 
       const event = this.appendEventInTx({
@@ -2105,14 +2265,19 @@ export class SqliteStore implements Store {
         input.last_seen_seq,
       );
 
-      this.db
-        .prepare(
-          `UPDATE agents
-           SET last_seen_at = ?,
-               latest_artifact_id = COALESCE(?, latest_artifact_id)
-           WHERE id = ?`,
-        )
-        .run(nowIso, input.latest_artifact_id ?? null, input.agent_id);
+      this.upsertAgentActivitySync(
+        {
+          ...actor,
+          actor_type: 'agent',
+          actor_id: input.agent_id,
+        },
+        {
+          status: 'working',
+          current_card_id: input.card_id,
+          latest_artifact_id: input.latest_artifact_id ?? null,
+          nowIso,
+        },
+      );
 
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_HEARTBEAT,
@@ -2208,18 +2373,19 @@ export class SqliteStore implements Store {
         input.last_seen_seq,
       );
 
-      this.db
-        .prepare(
-          `UPDATE agents
-           SET last_seen_at = ?,
-               latest_artifact_id = COALESCE(?, latest_artifact_id)
-           WHERE id = ?`,
-        )
-        .run(
+      this.upsertAgentActivitySync(
+        {
+          ...actor,
+          actor_type: 'agent',
+          actor_id: input.agent_id,
+        },
+        {
+          status: 'working',
+          current_card_id: input.card_id,
+          latest_artifact_id: artifactIds.length > 0 ? latestArtifactId : null,
           nowIso,
-          artifactIds.length > 0 ? latestArtifactId : null,
-          input.agent_id,
-        );
+        },
+      );
 
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_PROGRESS,
@@ -2289,6 +2455,8 @@ export class SqliteStore implements Store {
       for (const artifactId of artifactIds) {
         this.ensureArtifactExistsSync(artifactId);
       }
+
+      this.upsertAgentActivitySync(actor, { nowIso });
 
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_COMMENTED,
@@ -2647,6 +2815,22 @@ export class SqliteStore implements Store {
       }
 
       const afterCard = mapCardRow(updatedRow);
+      const lastArtifactId =
+        artifactIds.length > 0 ? artifactIds[artifactIds.length - 1] ?? null : null;
+      this.upsertAgentActivitySync(
+        {
+          ...actor,
+          actor_type: 'agent',
+          actor_id: input.agent_id,
+        },
+        {
+          status: 'working',
+          current_card_id: card.id,
+          latest_artifact_id: lastArtifactId,
+          nowIso,
+        },
+      );
+
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_REVIEW_REQUESTED,
         entity_type: 'card',
@@ -2908,7 +3092,7 @@ export class SqliteStore implements Store {
       }
 
       const afterCard = mapCardRow(updatedCardRow);
-      this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso);
+      this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso, 'idle', actor);
 
       if (receipt.verification_mode === 'verified') {
         this.appendEventInTx({
@@ -3033,7 +3217,15 @@ export class SqliteStore implements Store {
       }
 
       const afterCard = mapCardRow(updatedRow);
-      this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso);
+      const nextAgentStatus: AgentStatus =
+        targetColumn === 'blocked' ? 'blocked' : 'idle';
+      this.releaseAgentFromCardInTx(
+        input.agent_id,
+        card.id,
+        nowIso,
+        nextAgentStatus,
+        actor,
+      );
 
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_RELEASED,
@@ -3512,6 +3704,8 @@ export class SqliteStore implements Store {
         ) as unknown as Decision;
 
       const decision = mapPlainObject(inserted);
+      this.upsertAgentActivitySync(actor, { nowIso });
+
       const event = this.appendEventInTx({
         event_type: conflictsWith
           ? EVENT_TYPES.DECISION_CONFLICT
@@ -4035,15 +4229,21 @@ export class SqliteStore implements Store {
     return this.runInWriteTx(() => {
       const existing = this.db
         .prepare('SELECT * FROM agents WHERE id = ?')
-        .get(input.id) as AgentIdentity | undefined;
+        .get(input.id) as AgentRow | undefined;
       const nowIso = input.last_seen_at ?? this.nowIso();
+
+      const resolvedRole: AgentRole | null =
+        input.role !== undefined ? input.role : (existing?.role ?? null);
+      const resolvedHarness: string | null =
+        input.harness !== undefined ? input.harness : (existing?.harness ?? null);
 
       const row = this.db
         .prepare(
           `INSERT INTO agents (
              id, display_name, department_id, seat_id, avatar_seed,
-             avatar_config_json, status, current_card_id, latest_artifact_id, last_seen_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             avatar_config_json, status, current_card_id, latest_artifact_id,
+             role, harness, last_seen_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              display_name = excluded.display_name,
              department_id = excluded.department_id,
@@ -4053,6 +4253,8 @@ export class SqliteStore implements Store {
              status = excluded.status,
              current_card_id = excluded.current_card_id,
              latest_artifact_id = excluded.latest_artifact_id,
+             role = excluded.role,
+             harness = excluded.harness,
              last_seen_at = excluded.last_seen_at
            RETURNING *`,
         )
@@ -4072,17 +4274,19 @@ export class SqliteStore implements Store {
           input.latest_artifact_id !== undefined
             ? input.latest_artifact_id
             : (existing?.latest_artifact_id ?? null),
+          resolvedRole,
+          resolvedHarness,
           nowIso,
-        ) as unknown as AgentIdentity;
+        ) as unknown as AgentRow;
 
-      const agent = mapPlainObject(row);
+      const agent = rowToAgentIdentitySync(row);
       if (actor) {
         this.appendEventInTx({
           event_type: EVENT_TYPES.AGENT_UPSERTED,
           entity_type: 'agent',
           entity_id: agent.id,
           actor,
-          before_json: existing ? JSON.stringify(mapPlainObject(existing)) : null,
+          before_json: existing ? JSON.stringify(rowToAgentIdentitySync(existing)) : null,
           after_json: JSON.stringify(agent),
           payload_json: JSON.stringify({ id: agent.id, status: agent.status }),
           created_at: nowIso,
@@ -4096,19 +4300,19 @@ export class SqliteStore implements Store {
   async getAgent(id: string): Promise<AgentIdentity | null> {
     const row = this.db
       .prepare('SELECT * FROM agents WHERE id = ?')
-      .get(id) as AgentIdentity | undefined;
-    return row ? mapPlainObject(row) : null;
+      .get(id) as AgentRow | undefined;
+    return row ? rowToAgentIdentitySync(row) : null;
   }
 
   async listAgents(departmentId?: string): Promise<AgentIdentity[]> {
     const rows = departmentId
       ? (this.db
           .prepare('SELECT * FROM agents WHERE department_id = ? ORDER BY id ASC')
-          .all(departmentId) as unknown as AgentIdentity[])
+          .all(departmentId) as unknown as AgentRow[])
       : (this.db
           .prepare('SELECT * FROM agents ORDER BY id ASC')
-          .all() as unknown as AgentIdentity[]);
-    return rows.map(mapPlainObject);
+          .all() as unknown as AgentRow[]);
+    return rows.map(rowToAgentIdentitySync);
   }
 
   // ==========================================================================

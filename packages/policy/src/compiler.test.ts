@@ -9,9 +9,13 @@ import {
 } from '@bureauhaus/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BUREAUHAUS_BLOCK_BEGIN,
+  BUREAUHAUS_BLOCK_END,
   DEFAULT_CODEX_BUDGET_BYTES,
+  compileHarnessContractMarkdown,
   compilePolicyFiles,
   sha256Hex,
+  syncHarnessInstructionFiles,
 } from './compiler.js';
 import { reconcilePolicyFiles } from './reconciler.js';
 
@@ -247,6 +251,127 @@ describe('compilePolicyFiles', () => {
     expect(Number((thrown as BureauhausError).details?.bytes_used)).toBeGreaterThan(
       DEFAULT_CODEX_BUDGET_BYTES,
     );
+  });
+});
+
+describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
+  it('compiles concise universal PM + cheap-tier poteto-mode + MCP telemetry contract', () => {
+    const md = compileHarnessContractMarkdown({ harness: 'claude' });
+    expect(md).toContain('Active Harness:** `claude`');
+    expect(md).toContain('PM');
+    expect(md).toContain('role: "pm"');
+    expect(md).toContain('flash');
+    expect(md).toContain('poteto-mode');
+    expect(md).toContain('claim_task');
+    expect(md).toContain('ack_card_version');
+    expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
+  });
+
+  it('idempotently inserts/updates managed blocks while preserving custom user content in AGENTS.md, CLAUDE.md, and GEMINI.md', async () => {
+    const repoDir = await makeTempDir();
+    const customAgentsPrefix = '# Team Custom Header\n\nKeep this preamble verbatim.\n\n';
+    const customAgentsSuffix = '\n\n## Custom Footer\nDo not overwrite me.\n';
+    const customClaude = '# My Claude Notes\nAlways keep local notes.\n';
+
+    await fs.writeFile(
+      path.join(repoDir, 'AGENTS.md'),
+      `${customAgentsPrefix}${BUREAUHAUS_BLOCK_BEGIN}\nstale content\n${BUREAUHAUS_BLOCK_END}${customAgentsSuffix}`,
+      'utf8',
+    );
+    await fs.writeFile(path.join(repoDir, 'CLAUDE.md'), customClaude, 'utf8');
+
+    const decisions: Decision[] = [
+      makeDecision({
+        id: 'dec_g1',
+        title: 'Cheap tier default',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'cheap_tier',
+        rule_value: 'flash',
+      }),
+      makeDecision({
+        id: 'dec_r1',
+        title: 'Strict typecheck',
+        scope: 'repo',
+        scope_target: 'bureauhaus',
+        rule_kind: 'require',
+        rule_key: 'typecheck',
+        rule_value: 'strict',
+      }),
+    ];
+
+    const first = syncHarnessInstructionFiles(repoDir, decisions, { harness: 'claude' });
+    expect(first.harness).toBe('claude');
+    expect(first.updatedFiles).toEqual(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
+    for (const fileName of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']) {
+      expect(first.bytesByFile[fileName]).toBeGreaterThan(0);
+      expect(first.bytesByFile[fileName]).toBeLessThanOrEqual(DEFAULT_CODEX_BUDGET_BYTES);
+    }
+
+    const agentsText = await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8');
+    expect(agentsText.startsWith(customAgentsPrefix)).toBe(true);
+    expect(agentsText.endsWith(customAgentsSuffix)).toBe(true);
+    expect(agentsText).not.toContain('stale content');
+    expect(agentsText).toContain('cheap_tier');
+    expect(agentsText).toContain('typecheck');
+
+    const claudeText = await fs.readFile(path.join(repoDir, 'CLAUDE.md'), 'utf8');
+    expect(claudeText.startsWith(customClaude)).toBe(true);
+    expect(claudeText).toContain(BUREAUHAUS_BLOCK_BEGIN);
+    expect(claudeText).toContain('cheap_tier');
+    expect(claudeText).not.toContain('`typecheck`');
+
+    const geminiText = await fs.readFile(path.join(repoDir, 'GEMINI.md'), 'utf8');
+    expect(geminiText).toContain(BUREAUHAUS_BLOCK_BEGIN);
+    expect(geminiText).toContain(BUREAUHAUS_BLOCK_END);
+
+    // Second run with identical state is strictly idempotent (0 writes)
+    const second = syncHarnessInstructionFiles(repoDir, decisions, { harness: 'claude' });
+    expect(second.updatedFiles).toEqual([]);
+    expect(await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8')).toBe(agentsText);
+  });
+
+  it('enforces 32 KiB cap when active decisions are huge and fails closed if user content leaves insufficient room', async () => {
+    const repoDir = await makeTempDir();
+    const oversizedDecisions: Decision[] = Array.from({ length: 260 }, (_, index) =>
+      makeDecision({
+        id: `dec_big_${String(index).padStart(3, '0')}`,
+        title: `Enforce invariant rule number ${index} across all repository worktrees`,
+        rule_kind: 'invariant',
+        rule_key: `rule_${String(index).padStart(3, '0')}`,
+        rule_value: `value_${String(index).padStart(3, '0')}`,
+        rationale:
+          'Long detailed rationale explaining why this policy rule is mandatory for safe multi-agent coordination.',
+      }),
+    );
+
+    const bounded = syncHarnessInstructionFiles(repoDir, oversizedDecisions, {
+      harness: 'codex',
+    });
+    expect(bounded.bytesByFile['AGENTS.md']).toBeLessThanOrEqual(DEFAULT_CODEX_BUDGET_BYTES);
+    expect(bounded.bytesByFile['CLAUDE.md']).toBeLessThanOrEqual(DEFAULT_CODEX_BUDGET_BYTES);
+    expect(bounded.bytesByFile['GEMINI.md']).toBeLessThanOrEqual(DEFAULT_CODEX_BUDGET_BYTES);
+
+    const agentsBounded = await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8');
+    expect(Buffer.byteLength(agentsBounded, 'utf8')).toBeLessThanOrEqual(
+      DEFAULT_CODEX_BUDGET_BYTES,
+    );
+    expect(agentsBounded).toContain('query MCP `get_policy`');
+
+    // If user-owned text alone leaves no room for the minimal managed block, fail closed without writing
+    const userDir = await makeTempDir();
+    const hugeUserContent = 'x'.repeat(DEFAULT_CODEX_BUDGET_BYTES - 100);
+    await fs.writeFile(path.join(userDir, 'AGENTS.md'), hugeUserContent, 'utf8');
+
+    let thrown: unknown;
+    try {
+      syncHarnessInstructionFiles(userDir, [], { harness: 'codex' });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(BureauhausError);
+    expect((thrown as BureauhausError).code).toBe('POLICY_DENIED');
+    expect(await fs.readFile(path.join(userDir, 'AGENTS.md'), 'utf8')).toBe(hugeUserContent);
   });
 });
 
