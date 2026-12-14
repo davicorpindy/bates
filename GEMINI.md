@@ -8,6 +8,7 @@
 - **Pre-Work Decision Gate:** Check `pending_decisions` on `board_snapshot` / `next_task` and halt for operator approval before claiming cards while unresolved global or matching-repo decisions exist.
 - **Completion Summary:** Always record a concise `summary` (`completion_summary`) on `complete_task` / `request_review` describing what was done unless already populated on the card.
 - **Work-State Timing:** Signal `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` whenever waiting on human input, and `work_state: "working"` when resuming, so elapsed vs. active work hours stay accurate.
+- **Update Notice:** When MCP responses include `_update` (`update_available`), notify the user of the new version and offer to run `b8s update` upon their instruction (never upgrade unprompted mid-task).
 
 ### Active Global Invariants (see `AGENTS.md`)
 
