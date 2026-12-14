@@ -1,0 +1,225 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
+import { runCli } from './index.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function makeTempDir(prefix = 'bureauhaus-cli-'): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function execCli(
+  argv: string[],
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<{ code: number; stdout: string[]; stderr: string[] }> {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const code = await runCli(argv, {
+    cwd,
+    stdout: (line) => stdout.push(line),
+    stderr: (line) => stderr.push(line),
+    signal,
+  });
+  return { code, stdout, stderr };
+}
+
+describe('@bureauhaus/cli', () => {
+  it('supports init, status, export, and directory import end-to-end', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+
+    // 1. bureauhaus init
+    const initRes = await execCli(
+      ['init', '--dir', workDir, '--name', 'CLI Test Board'],
+      workDir,
+    );
+    expect(initRes.code).toBe(0);
+    expect(initRes.stderr).toEqual([]);
+    expect(initRes.stdout.join('\n')).toContain('CLI Test Board');
+
+    const dbStat = await fs.stat(dbPath);
+    expect(dbStat.isFile()).toBe(true);
+
+    // Seed a ready card and claim it so status reports both counts and active lease
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    try {
+      await store.createCard(
+        { id: 'c_1', title: 'First card', column: 'ready', priority: 'P0' },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+      await store.claimCard(
+        {
+          card_id: 'c_1',
+          agent_id: 'agent_cli_test',
+          session_id: 'sess_cli_test',
+          lease_ttl_seconds: 120,
+        },
+        { actor_type: 'agent', actor_id: 'agent_cli_test' },
+      );
+      await store.createCard(
+        { id: 'c_2', title: 'Second card', column: 'backlog', priority: 'P1' },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+    } finally {
+      await store.close();
+    }
+
+    // 2. bureauhaus status
+    const statusRes = await execCli(['status', '--db', dbPath], workDir);
+    expect(statusRes.code).toBe(0);
+    const statusOut = statusRes.stdout.join('\n');
+    expect(statusOut).toContain('Board: CLI Test Board');
+    expect(statusOut).toContain('backlog=1 ready=0 in_progress=1');
+    expect(statusOut).toContain('Active leases: 1');
+    expect(statusOut).toContain('c_1 -> agent_cli_test');
+
+    // 3. bureauhaus export
+    const exportDir = path.join(workDir, 'exported');
+    const exportRes = await execCli(
+      ['export', '--out', exportDir, '--db', dbPath],
+      workDir,
+    );
+    expect(exportRes.code).toBe(0);
+    expect(exportRes.stdout.join('\n')).toContain('Exported');
+    await expect(fs.stat(path.join(exportDir, 'board.json'))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(exportDir, 'cards', 'c_1.md'))).resolves.toBeDefined();
+
+    // 4. bureauhaus import <dir> into a fresh DB
+    const importedDbPath = path.join(workDir, 'reimported.db');
+    const importRes = await execCli(
+      ['import', exportDir, '--db', importedDbPath],
+      workDir,
+    );
+    expect(importRes.code).toBe(0);
+    expect(importRes.stdout.join('\n')).toContain('Imported 2 cards');
+
+    const importedStatus = await execCli(['status', '--db', importedDbPath], workDir);
+    expect(importedStatus.code).toBe(0);
+    expect(importedStatus.stdout.join('\n')).toContain('Board: CLI Test Board');
+    expect(importedStatus.stdout.join('\n')).toContain('backlog=1');
+  });
+
+  it('supports import --from-project-kanban and reflects migrated cards in status', async () => {
+    const workDir = await makeTempDir();
+    const kanbanPath = path.join(workDir, 'board.json');
+    const dbPath = path.join(workDir, 'migrated.db');
+
+    await fs.writeFile(
+      kanbanPath,
+      JSON.stringify({
+        project: 'Bureauhaus Dogfood',
+        decisions: ['Use SQLite STRICT WAL'],
+        versioning: {
+          release_train: [
+            { version: '0.1.0', bump: 'minor', theme: 'Wave 1', status: 'planned', cards: ['pk_1'] },
+          ],
+        },
+        cards: [
+          {
+            id: 'pk_1',
+            title: 'Foundation',
+            column: 'done',
+            priority: 'P0',
+            track: 'core',
+          },
+          {
+            id: 'pk_2',
+            title: 'Build CLI',
+            column: 'todo',
+            priority: 'P1',
+            track: 'cli',
+            depends_on: ['pk_1'],
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const importRes = await execCli(
+      ['import', '--from-project-kanban', kanbanPath, '--db', dbPath],
+      workDir,
+    );
+    expect(importRes.code).toBe(0);
+    expect(importRes.stdout.join('\n')).toContain(
+      'Imported 2 cards, 1 decisions, 1 releases, 2 departments (0 drifts)',
+    );
+
+    const statusRes = await execCli(['status', '--db', dbPath], workDir);
+    expect(statusRes.code).toBe(0);
+    const statusOut = statusRes.stdout.join('\n');
+    expect(statusOut).toContain('Board: Bureauhaus Dogfood');
+    expect(statusOut).toContain('ready=1');
+    expect(statusOut).toContain('done=1');
+  });
+
+  it('respects --quiet on serve and shuts down cleanly on AbortSignal', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, 'serve.db');
+    const artifactsDir = path.join(workDir, 'artifacts');
+
+    const controller = new AbortController();
+    const servePromise = execCli(
+      [
+        'serve',
+        '--port',
+        '0',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--token',
+        'super-secret-token',
+        '--quiet',
+      ],
+      workDir,
+      controller.signal,
+    );
+
+    // Allow server startup before aborting
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    controller.abort();
+
+    const serveRes = await servePromise;
+    expect(serveRes.code).toBe(0);
+    expect(serveRes.stderr).toEqual([]);
+    expect(serveRes.stdout).toEqual([]);
+  });
+
+  it('handles help, version, and invalid arguments cleanly', async () => {
+    const workDir = await makeTempDir();
+
+    const helpRes = await execCli(['--help'], workDir);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout.join('\n')).toContain('Usage: bureauhaus <command>');
+
+    const verRes = await execCli(['--version'], workDir);
+    expect(verRes.code).toBe(0);
+    expect(verRes.stdout[0]).toBe('0.1.0-dev');
+
+    const missingOut = await execCli(['export'], workDir);
+    expect(missingOut.code).toBe(1);
+    expect(missingOut.stderr.join('\n')).toContain('--out');
+
+    const unknownCmd = await execCli(['nope'], workDir);
+    expect(unknownCmd.code).toBe(1);
+    expect(unknownCmd.stderr.join('\n')).toContain('Unknown command: nope');
+  });
+});
