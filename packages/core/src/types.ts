@@ -1,0 +1,140 @@
+import type { z } from 'zod';
+import type {
+  ActorContextSchema,
+  ActorTypeSchema,
+  AgentIdentitySchema,
+  AgentStatusSchema,
+  ArtifactSchema,
+  AvatarConfigSchema,
+  BoardMetaSchema,
+  BoardSnapshotAgentSummarySchema,
+  BoardSnapshotCardSummarySchema,
+  BoardSnapshotInputSchema,
+  BoardSnapshotOutputSchema,
+  CardColumnSchema,
+  CardDependencySchema,
+  CardSchema,
+  ClaimTaskInputSchema,
+  ClaimTaskOutputSchema,
+  ColumnCountsSchema,
+  CommentInputSchema,
+  CommentKindSchema,
+  CommentOutputSchema,
+  CompleteTaskInputSchema,
+  CompleteTaskOutputSchema,
+  CreateTaskInputSchema,
+  CreateTaskOutputSchema,
+  DecisionSchema,
+  DecisionScopeSchema,
+  DecisionStatusSchema,
+  DepartmentSchema,
+  EntityTypeSchema,
+  EventRecordSchema,
+  ExportHashRecordSchema,
+  GetPolicyInputSchema,
+  GetPolicyOutputSchema,
+  HeartbeatInputSchema,
+  HeartbeatOutputSchema,
+  IdempotencyRecordSchema,
+  LeaseSchema,
+  LeaseStatusSchema,
+  MCP_TOOL_NAMES,
+  ModelPolicySchema,
+  NextTaskCandidateSchema,
+  NextTaskInputSchema,
+  NextTaskOutputSchema,
+  PolicyRuleSummarySchema,
+  PostProgressInputSchema,
+  PostProgressOutputSchema,
+  PrioritySchema,
+  ProposeDecisionInputSchema,
+  ProposeDecisionOutputSchema,
+  ReceiptSchema,
+  ReceiptSubmissionSchema,
+  ReleaseBumpSchema,
+  ReleaseSchema,
+  ReleaseStatusSchema,
+  ReleaseTaskInputSchema,
+  ReleaseTaskOutputSchema,
+  RequestReviewInputSchema,
+  RequestReviewOutputSchema,
+  RoomZoneSchema,
+  SemverBumpSchema,
+  VerificationModeSchema,
+} from './schemas.js';
+
+export type CardColumn = z.infer<typeof CardColumnSchema>;
+export type Priority = z.infer<typeof PrioritySchema>;
+export type SemverBump = z.infer<typeof SemverBumpSchema>;
+export type ActorType = z.infer<typeof ActorTypeSchema>;
+export type ActorContext = z.infer<typeof ActorContextSchema>;
+export type LeaseStatus = z.infer<typeof LeaseStatusSchema>;
+export type VerificationMode = z.infer<typeof VerificationModeSchema>;
+export type DecisionScope = z.infer<typeof DecisionScopeSchema>;
+export type DecisionStatus = z.infer<typeof DecisionStatusSchema>;
+export type ReleaseBump = z.infer<typeof ReleaseBumpSchema>;
+export type ReleaseStatus = z.infer<typeof ReleaseStatusSchema>;
+export type AgentStatus = z.infer<typeof AgentStatusSchema>;
+export type EntityType = z.infer<typeof EntityTypeSchema>;
+export type CommentKind = z.infer<typeof CommentKindSchema>;
+
+export type Card = z.infer<typeof CardSchema>;
+export type CardDependency = z.infer<typeof CardDependencySchema>;
+export type Lease = z.infer<typeof LeaseSchema>;
+export type ReceiptSubmission = z.infer<typeof ReceiptSubmissionSchema>;
+export type Receipt = z.infer<typeof ReceiptSchema>;
+export type Artifact = z.infer<typeof ArtifactSchema>;
+export type EventRecord = z.infer<typeof EventRecordSchema>;
+export type Decision = z.infer<typeof DecisionSchema>;
+export type Release = z.infer<typeof ReleaseSchema>;
+export type ModelPolicy = z.infer<typeof ModelPolicySchema>;
+export type RoomZone = z.infer<typeof RoomZoneSchema>;
+export type Department = z.infer<typeof DepartmentSchema>;
+export type AvatarConfig = z.infer<typeof AvatarConfigSchema>;
+export type AgentIdentity = z.infer<typeof AgentIdentitySchema>;
+export type BoardMeta = z.infer<typeof BoardMetaSchema>;
+export type ExportHashRecord = z.infer<typeof ExportHashRecordSchema>;
+export type IdempotencyRecord = z.infer<typeof IdempotencyRecordSchema>;
+
+export type ColumnCounts = z.infer<typeof ColumnCountsSchema>;
+export type BoardSnapshotInput = z.infer<typeof BoardSnapshotInputSchema>;
+export type BoardSnapshotCardSummary = z.infer<typeof BoardSnapshotCardSummarySchema>;
+export type BoardSnapshotAgentSummary = z.infer<typeof BoardSnapshotAgentSummarySchema>;
+export type BoardSnapshotOutput = z.infer<typeof BoardSnapshotOutputSchema>;
+
+export type NextTaskInput = z.infer<typeof NextTaskInputSchema>;
+export type NextTaskCandidate = z.infer<typeof NextTaskCandidateSchema>;
+export type NextTaskOutput = z.infer<typeof NextTaskOutputSchema>;
+
+export type ClaimTaskInput = z.infer<typeof ClaimTaskInputSchema>;
+export type ClaimTaskOutput = z.infer<typeof ClaimTaskOutputSchema>;
+
+export type HeartbeatInput = z.infer<typeof HeartbeatInputSchema>;
+export type HeartbeatOutput = z.infer<typeof HeartbeatOutputSchema>;
+
+export type PostProgressInput = z.infer<typeof PostProgressInputSchema>;
+export type PostProgressOutput = z.infer<typeof PostProgressOutputSchema>;
+
+export type CommentInput = z.infer<typeof CommentInputSchema>;
+export type CommentOutput = z.infer<typeof CommentOutputSchema>;
+
+export type RequestReviewInput = z.infer<typeof RequestReviewInputSchema>;
+export type RequestReviewOutput = z.infer<typeof RequestReviewOutputSchema>;
+
+export type CompleteTaskInput = z.infer<typeof CompleteTaskInputSchema>;
+export type CompleteTaskOutput = z.infer<typeof CompleteTaskOutputSchema>;
+
+export type ReleaseTaskInput = z.infer<typeof ReleaseTaskInputSchema>;
+export type ReleaseTaskOutput = z.infer<typeof ReleaseTaskOutputSchema>;
+
+export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
+export type CreateTaskOutput = z.infer<typeof CreateTaskOutputSchema>;
+
+export type ProposeDecisionInput = z.infer<typeof ProposeDecisionInputSchema>;
+export type ProposeDecisionOutput = z.infer<typeof ProposeDecisionOutputSchema>;
+
+export type GetPolicyInput = z.infer<typeof GetPolicyInputSchema>;
+export type PolicyRuleSummary = z.infer<typeof PolicyRuleSummarySchema>;
+export type GetPolicyOutput = z.infer<typeof GetPolicyOutputSchema>;
+
+export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

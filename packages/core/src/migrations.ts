@@ -1,0 +1,279 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export interface Migration {
+  readonly id: string;
+  readonly description: string;
+  readonly sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    id: '001_init',
+    description: 'Initial Bureauhaus STRICT WAL schema, indexes, and counters',
+    sql: `
+      CREATE TABLE IF NOT EXISTS counters (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL CHECK (value >= 0)
+      ) STRICT;
+
+      INSERT OR IGNORE INTO counters (name, value) VALUES ('lease_token', 0);
+
+      CREATE TABLE IF NOT EXISTS board_meta (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS departments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        hue TEXT NOT NULL,
+        wip_limit INTEGER NOT NULL DEFAULT 1 CHECK (wip_limit >= 0),
+        model_policy_json TEXT NOT NULL DEFAULT '{}',
+        budget_cap_usd REAL CHECK (budget_cap_usd IS NULL OR budget_cap_usd >= 0),
+        room_zone_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS releases (
+        id TEXT PRIMARY KEY,
+        version TEXT NOT NULL UNIQUE,
+        bump TEXT NOT NULL CHECK (bump IN ('patch', 'minor', 'major')),
+        theme TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'proposed', 'shipped')),
+        changelog_md TEXT NOT NULL DEFAULT '',
+        confirmed_by TEXT,
+        confirmed_at TEXT,
+        tag_name TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS cards (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        "column" TEXT NOT NULL DEFAULT 'backlog' CHECK ("column" IN ('backlog', 'ready', 'in_progress', 'review', 'blocked', 'done', 'archived')),
+        priority TEXT NOT NULL DEFAULT 'P1' CHECK (priority IN ('P0', 'P1', 'P2')),
+        rank TEXT NOT NULL DEFAULT 'a0',
+        department TEXT,
+        repo TEXT,
+        branch TEXT,
+        worktree_path TEXT,
+        pr_url TEXT,
+        target_release TEXT,
+        semver_bump TEXT NOT NULL DEFAULT 'none' CHECK (semver_bump IN ('none', 'patch', 'minor', 'major')),
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        reclaim_count INTEGER NOT NULL DEFAULT 0 CHECK (reclaim_count >= 0),
+        max_reclaims INTEGER NOT NULL DEFAULT 3 CHECK (max_reclaims >= 0),
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_cards_column_rank ON cards("column", rank);
+      CREATE INDEX IF NOT EXISTS idx_cards_department ON cards(department);
+      CREATE INDEX IF NOT EXISTS idx_cards_target_release ON cards(target_release);
+
+      CREATE TABLE IF NOT EXISTS card_dependencies (
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        depends_on_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (card_id, depends_on_id),
+        CHECK (card_id <> depends_on_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_card_dependencies_depends_on ON card_dependencies(depends_on_id);
+
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+        storage_path TEXT NOT NULL,
+        label TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_artifacts_card_id ON artifacts(card_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_artifacts_sha256 ON artifacts(sha256);
+
+      CREATE TABLE IF NOT EXISTS leases (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        lease_token INTEGER NOT NULL UNIQUE CHECK (lease_token >= 1),
+        lease_expires_at TEXT NOT NULL,
+        last_heartbeat_at TEXT NOT NULL,
+        latest_artifact_id TEXT REFERENCES artifacts(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'released', 'expired', 'completed')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_leases_expires_at ON leases(lease_expires_at);
+      CREATE INDEX IF NOT EXISTS idx_leases_card_status ON leases(card_id, status);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_active_per_card ON leases(card_id) WHERE status = 'active';
+
+      CREATE TABLE IF NOT EXISTS receipts (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        lease_token INTEGER NOT NULL CHECK (lease_token >= 1),
+        branch TEXT NOT NULL,
+        commit_shas_json TEXT NOT NULL DEFAULT '[]',
+        diffstat TEXT NOT NULL DEFAULT '',
+        test_command TEXT NOT NULL,
+        test_exit_code INTEGER NOT NULL,
+        test_output_tail TEXT NOT NULL DEFAULT '',
+        artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        verification_mode TEXT NOT NULL CHECK (verification_mode IN ('verified', 'agent_asserted')),
+        verification_details_json TEXT,
+        verified_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_receipts_card_id ON receipts(card_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        event_type TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL,
+        agent_model TEXT,
+        session_id TEXT,
+        idempotency_key TEXT,
+        before_json TEXT,
+        after_json TEXT,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_events_seq ON events(seq);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idempotency_key ON events(idempotency_key) WHERE idempotency_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id, seq);
+
+      CREATE TABLE IF NOT EXISTS idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY,
+        tool_name TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        request_hash TEXT,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS decisions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        rationale TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL CHECK (scope IN ('global', 'repo', 'department', 'model')),
+        scope_target TEXT,
+        rule_kind TEXT NOT NULL,
+        rule_key TEXT NOT NULL,
+        rule_value TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'conflict', 'active', 'retired')),
+        conflicts_with_id TEXT REFERENCES decisions(id) ON DELETE SET NULL,
+        review_after TEXT,
+        source_hash TEXT,
+        proposed_by_actor_type TEXT NOT NULL CHECK (proposed_by_actor_type IN ('user', 'agent', 'system')),
+        proposed_by_actor_id TEXT NOT NULL,
+        approved_by TEXT,
+        approved_at TEXT,
+        version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_decisions_status_scope ON decisions(status, scope, scope_target);
+      CREATE INDEX IF NOT EXISTS idx_decisions_rule_key ON decisions(rule_key);
+
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        department_id TEXT,
+        seat_id TEXT,
+        avatar_seed TEXT NOT NULL,
+        avatar_config_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle', 'working', 'blocked', 'offline')),
+        current_card_id TEXT REFERENCES cards(id) ON DELETE SET NULL,
+        latest_artifact_id TEXT REFERENCES artifacts(id) ON DELETE SET NULL,
+        last_seen_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_agents_department ON agents(department_id);
+
+      CREATE TABLE IF NOT EXISTS export_hashes (
+        rel_path TEXT PRIMARY KEY,
+        sha256 TEXT NOT NULL,
+        entity_type TEXT,
+        entity_id TEXT,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+  },
+];
+
+/**
+ * Configure per-connection SQLite PRAGMAs required by Bureauhaus.
+ */
+export function configureSqliteConnection(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+  `);
+}
+
+/**
+ * Apply all pending SQLite schema migrations idempotently.
+ */
+export function applyMigrations(db: DatabaseSync): void {
+  configureSqliteConnection(db);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    ) STRICT;
+  `);
+
+  const hasMigrationStmt = db.prepare(
+    'SELECT 1 AS present FROM schema_migrations WHERE id = ?',
+  );
+  const insertMigrationStmt = db.prepare(
+    'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+  );
+
+  for (const migration of MIGRATIONS) {
+    const existing = hasMigrationStmt.get(migration.id) as
+      | { present?: number }
+      | undefined;
+    if (existing?.present === 1) {
+      continue;
+    }
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(migration.sql);
+      insertMigrationStmt.run(migration.id, new Date().toISOString());
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure if SQLite already rolled back.
+      }
+      throw error;
+    }
+  }
+}

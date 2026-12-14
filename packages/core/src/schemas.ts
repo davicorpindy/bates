@@ -1,0 +1,755 @@
+import { z } from 'zod';
+
+// ============================================================================
+// Canonical Enum Tuples & Schemas
+// ============================================================================
+
+export const CARD_COLUMNS = [
+  'backlog',
+  'ready',
+  'in_progress',
+  'review',
+  'blocked',
+  'done',
+  'archived',
+] as const;
+
+export const PRIORITIES = ['P0', 'P1', 'P2'] as const;
+
+export const SEMVER_BUMPS = ['none', 'patch', 'minor', 'major'] as const;
+
+export const ACTOR_TYPES = ['user', 'agent', 'system'] as const;
+
+export const LEASE_STATUSES = ['active', 'released', 'expired', 'completed'] as const;
+
+export const VERIFICATION_MODES = ['verified', 'agent_asserted'] as const;
+
+export const DECISION_SCOPES = ['global', 'repo', 'department', 'model'] as const;
+
+export const DECISION_STATUSES = ['proposed', 'conflict', 'active', 'retired'] as const;
+
+export const RELEASE_BUMPS = ['patch', 'minor', 'major'] as const;
+
+export const RELEASE_STATUSES = ['planned', 'proposed', 'shipped'] as const;
+
+export const AGENT_STATUSES = ['idle', 'working', 'blocked', 'offline'] as const;
+
+export const ENTITY_TYPES = [
+  'card',
+  'dependency',
+  'lease',
+  'receipt',
+  'artifact',
+  'decision',
+  'release',
+  'department',
+  'agent',
+  'board',
+  'policy',
+] as const;
+
+export const COMMENT_KINDS = ['note', 'question', 'blocker', 'review_note'] as const;
+
+export const ARTIFACT_KINDS = [
+  'screenshot',
+  'log',
+  'diff',
+  'report',
+  'image',
+  'file',
+] as const;
+
+export const EVENT_TYPES = {
+  CARD_CREATED: 'card.created',
+  CARD_UPDATED: 'card.updated',
+  CARD_MOVED: 'card.moved',
+  CARD_DELETED: 'card.deleted',
+  CARD_CLAIMED: 'card.claimed',
+  CARD_HEARTBEAT: 'card.heartbeat',
+  CARD_PROGRESS: 'card.progress',
+  CARD_COMMENTED: 'card.commented',
+  CARD_REVIEW_REQUESTED: 'card.review_requested',
+  CARD_COMPLETED: 'card.completed',
+  CARD_RELEASED: 'card.released',
+  CARD_LEASE_EXPIRED: 'card.lease_expired',
+  CARD_DEAD_LETTERED: 'card.dead_lettered',
+  DEPENDENCY_ADDED: 'dependency.added',
+  DEPENDENCY_REMOVED: 'dependency.removed',
+  ARTIFACT_CREATED: 'artifact.created',
+  RECEIPT_VERIFIED: 'receipt.verified',
+  DECISION_PROPOSED: 'decision.proposed',
+  DECISION_APPROVED: 'decision.approved',
+  DECISION_CONFLICT: 'decision.conflict',
+  DECISION_RETIRED: 'decision.retired',
+  RELEASE_CREATED: 'release.created',
+  RELEASE_PROPOSED: 'release.proposed',
+  RELEASE_SHIPPED: 'release.shipped',
+  DEPARTMENT_UPSERTED: 'department.upserted',
+  AGENT_UPSERTED: 'agent.upserted',
+  BOARD_UPDATED: 'board.updated',
+  BOARD_EXPORTED: 'board.exported',
+  BOARD_IMPORTED: 'board.imported',
+  POLICY_COMPILED: 'policy.compiled',
+  POLICY_DRIFT_DETECTED: 'policy.drift_detected',
+} as const;
+
+export const CardColumnSchema = z.enum(CARD_COLUMNS);
+export const PrioritySchema = z.enum(PRIORITIES);
+export const SemverBumpSchema = z.enum(SEMVER_BUMPS);
+export const ActorTypeSchema = z.enum(ACTOR_TYPES);
+export const LeaseStatusSchema = z.enum(LEASE_STATUSES);
+export const VerificationModeSchema = z.enum(VERIFICATION_MODES);
+export const DecisionScopeSchema = z.enum(DECISION_SCOPES);
+export const DecisionStatusSchema = z.enum(DECISION_STATUSES);
+export const ReleaseBumpSchema = z.enum(RELEASE_BUMPS);
+export const ReleaseStatusSchema = z.enum(RELEASE_STATUSES);
+export const AgentStatusSchema = z.enum(AGENT_STATUSES);
+export const EntityTypeSchema = z.enum(ENTITY_TYPES);
+export const CommentKindSchema = z.enum(COMMENT_KINDS);
+
+// ============================================================================
+// Primitive Helpers
+// ============================================================================
+
+export const NonEmptyStringSchema = z.string().min(1);
+export const IsoTimestampSchema = z.string().datetime({ offset: true });
+export const Sha256Schema = z
+  .string()
+  .regex(/^[a-fA-F0-9]{64}$/, 'Must be a 64-character hex SHA-256 digest');
+
+export const JsonStringSchema = z.string().refine(
+  (value) => {
+    try {
+      JSON.parse(value);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: 'Must be a valid JSON string' },
+);
+
+export const NullableJsonStringSchema = JsonStringSchema.nullable();
+
+// ============================================================================
+// Actor & Core Domain Entity Schemas
+// ============================================================================
+
+export const ActorContextSchema = z.object({
+  actor_type: ActorTypeSchema,
+  actor_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.optional(),
+  session_id: NonEmptyStringSchema.optional(),
+});
+
+export const CardSchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  description: z.string(),
+  column: CardColumnSchema,
+  priority: PrioritySchema,
+  rank: NonEmptyStringSchema,
+  department: NonEmptyStringSchema.nullable(),
+  repo: NonEmptyStringSchema.nullable(),
+  branch: NonEmptyStringSchema.nullable(),
+  worktree_path: NonEmptyStringSchema.nullable(),
+  pr_url: NonEmptyStringSchema.nullable(),
+  target_release: NonEmptyStringSchema.nullable(),
+  semver_bump: SemverBumpSchema,
+  version: z.number().int().min(1),
+  reclaim_count: z.number().int().min(0),
+  max_reclaims: z.number().int().min(0),
+  tags: z.array(NonEmptyStringSchema),
+  metadata_json: JsonStringSchema,
+  created_at: IsoTimestampSchema,
+  updated_at: IsoTimestampSchema,
+});
+
+export const CardDependencySchema = z.object({
+  card_id: NonEmptyStringSchema,
+  depends_on_id: NonEmptyStringSchema,
+  created_at: IsoTimestampSchema,
+});
+
+export const LeaseSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  lease_expires_at: IsoTimestampSchema,
+  last_heartbeat_at: IsoTimestampSchema,
+  latest_artifact_id: NonEmptyStringSchema.nullable(),
+  status: LeaseStatusSchema,
+  created_at: IsoTimestampSchema,
+});
+
+export const ReceiptSubmissionSchema = z.object({
+  branch: NonEmptyStringSchema,
+  commit_shas: z.array(NonEmptyStringSchema).min(1),
+  diffstat: z.string().optional(),
+  test_command: NonEmptyStringSchema,
+  test_exit_code: z.number().int(),
+  test_output_tail: z.string().optional(),
+  artifact_ids: z.array(NonEmptyStringSchema).optional(),
+  repo_path: NonEmptyStringSchema.optional(),
+  worktree_path: NonEmptyStringSchema.optional(),
+});
+
+export const ReceiptSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  branch: NonEmptyStringSchema,
+  commit_shas: z.array(NonEmptyStringSchema),
+  diffstat: z.string(),
+  test_command: NonEmptyStringSchema,
+  test_exit_code: z.number().int(),
+  test_output_tail: z.string(),
+  artifact_ids: z.array(NonEmptyStringSchema),
+  verification_mode: VerificationModeSchema,
+  verification_details: z.record(z.unknown()).nullable(),
+  verified_at: IsoTimestampSchema.nullable(),
+  created_at: IsoTimestampSchema,
+});
+
+export const ArtifactSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  kind: NonEmptyStringSchema,
+  mime_type: NonEmptyStringSchema,
+  sha256: Sha256Schema,
+  byte_size: z.number().int().min(0),
+  storage_path: NonEmptyStringSchema,
+  label: NonEmptyStringSchema.nullable(),
+  created_at: IsoTimestampSchema,
+});
+
+export const EventRecordSchema = z.object({
+  seq: z.number().int().min(1),
+  id: NonEmptyStringSchema,
+  event_type: NonEmptyStringSchema,
+  entity_type: EntityTypeSchema,
+  entity_id: NonEmptyStringSchema,
+  actor_type: ActorTypeSchema,
+  actor_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.nullable(),
+  session_id: NonEmptyStringSchema.nullable(),
+  idempotency_key: NonEmptyStringSchema.nullable(),
+  before_json: NullableJsonStringSchema,
+  after_json: NullableJsonStringSchema,
+  payload_json: JsonStringSchema,
+  created_at: IsoTimestampSchema,
+});
+
+export const DecisionSchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  rationale: z.string(),
+  scope: DecisionScopeSchema,
+  scope_target: NonEmptyStringSchema.nullable(),
+  rule_kind: NonEmptyStringSchema,
+  rule_key: NonEmptyStringSchema,
+  rule_value: z.string(),
+  status: DecisionStatusSchema,
+  conflicts_with_id: NonEmptyStringSchema.nullable(),
+  review_after: IsoTimestampSchema.nullable(),
+  source_hash: Sha256Schema.nullable(),
+  proposed_by_actor_type: ActorTypeSchema,
+  proposed_by_actor_id: NonEmptyStringSchema,
+  approved_by: NonEmptyStringSchema.nullable(),
+  approved_at: IsoTimestampSchema.nullable(),
+  version: z.number().int().min(1),
+  created_at: IsoTimestampSchema,
+  updated_at: IsoTimestampSchema,
+});
+
+export const ReleaseSchema = z.object({
+  id: NonEmptyStringSchema,
+  version: NonEmptyStringSchema,
+  bump: ReleaseBumpSchema,
+  theme: z.string(),
+  status: ReleaseStatusSchema,
+  changelog_md: z.string(),
+  confirmed_by: NonEmptyStringSchema.nullable(),
+  confirmed_at: IsoTimestampSchema.nullable(),
+  tag_name: NonEmptyStringSchema.nullable(),
+  created_at: IsoTimestampSchema,
+  updated_at: IsoTimestampSchema,
+});
+
+export const ModelPolicySchema = z.object({
+  allowed_models: z.array(NonEmptyStringSchema).optional(),
+  default_model: NonEmptyStringSchema.optional(),
+  preferred_tier: z.enum(['cheap', 'neon']).optional(),
+  require_tests_before_done: z.boolean().optional(),
+});
+
+export const RoomZoneSchema = z.object({
+  x: z.number().int().min(0),
+  y: z.number().int().min(0),
+  width: z.number().int().min(1),
+  height: z.number().int().min(1),
+  floor_style: NonEmptyStringSchema.optional(),
+  sign_label: NonEmptyStringSchema.optional(),
+});
+
+export const DepartmentSchema = z.object({
+  id: NonEmptyStringSchema,
+  name: NonEmptyStringSchema,
+  hue: NonEmptyStringSchema,
+  wip_limit: z.number().int().min(0),
+  model_policy_json: JsonStringSchema,
+  budget_cap_usd: z.number().min(0).nullable(),
+  room_zone_json: JsonStringSchema,
+  created_at: IsoTimestampSchema,
+});
+
+export const AvatarConfigSchema = z.object({
+  skin: NonEmptyStringSchema.optional(),
+  hair: NonEmptyStringSchema.optional(),
+  hair_color: NonEmptyStringSchema.optional(),
+  outfit: NonEmptyStringSchema.optional(),
+  accessory: NonEmptyStringSchema.nullable().optional(),
+  badge: NonEmptyStringSchema.nullable().optional(),
+});
+
+export const AgentIdentitySchema = z.object({
+  id: NonEmptyStringSchema,
+  display_name: NonEmptyStringSchema,
+  department_id: NonEmptyStringSchema.nullable(),
+  seat_id: NonEmptyStringSchema.nullable(),
+  avatar_seed: NonEmptyStringSchema,
+  avatar_config_json: JsonStringSchema,
+  status: AgentStatusSchema,
+  current_card_id: NonEmptyStringSchema.nullable(),
+  latest_artifact_id: NonEmptyStringSchema.nullable(),
+  last_seen_at: IsoTimestampSchema,
+});
+
+export const BoardMetaSchema = z.object({
+  id: NonEmptyStringSchema,
+  name: NonEmptyStringSchema,
+  description: z.string(),
+  config_json: JsonStringSchema,
+  created_at: IsoTimestampSchema,
+  updated_at: IsoTimestampSchema,
+});
+
+export const ExportHashRecordSchema = z.object({
+  rel_path: NonEmptyStringSchema,
+  sha256: Sha256Schema,
+  entity_type: EntityTypeSchema.nullable(),
+  entity_id: NonEmptyStringSchema.nullable(),
+  updated_at: IsoTimestampSchema,
+});
+
+export const IdempotencyRecordSchema = z.object({
+  idempotency_key: NonEmptyStringSchema,
+  tool_name: NonEmptyStringSchema,
+  actor_id: NonEmptyStringSchema,
+  request_hash: Sha256Schema.nullable(),
+  response_json: JsonStringSchema,
+  created_at: IsoTimestampSchema,
+});
+
+// ============================================================================
+// 12 MCP Tool Input & Output Schemas
+// ============================================================================
+
+export const ColumnCountsSchema = z.object({
+  backlog: z.number().int().min(0),
+  ready: z.number().int().min(0),
+  in_progress: z.number().int().min(0),
+  review: z.number().int().min(0),
+  blocked: z.number().int().min(0),
+  done: z.number().int().min(0),
+  archived: z.number().int().min(0),
+});
+
+// 1. board_snapshot
+export const BoardSnapshotInputSchema = z.object({
+  department: NonEmptyStringSchema.optional(),
+  repo: NonEmptyStringSchema.optional(),
+  columns: z.array(CardColumnSchema).optional(),
+  target_release: NonEmptyStringSchema.optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  max_tokens: z.number().int().min(64).optional(),
+  include_done: z.boolean().optional(),
+});
+
+export const BoardSnapshotCardSummarySchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  priority: PrioritySchema,
+  rank: NonEmptyStringSchema,
+  department: NonEmptyStringSchema.nullable(),
+  repo: NonEmptyStringSchema.nullable(),
+  target_release: NonEmptyStringSchema.nullable(),
+  semver_bump: SemverBumpSchema,
+  version: z.number().int().min(1),
+  blocked_by: z.array(NonEmptyStringSchema),
+  active_lease_agent_id: NonEmptyStringSchema.nullable(),
+});
+
+export const BoardSnapshotAgentSummarySchema = z.object({
+  id: NonEmptyStringSchema,
+  display_name: NonEmptyStringSchema,
+  department_id: NonEmptyStringSchema.nullable(),
+  status: AgentStatusSchema,
+  current_card_id: NonEmptyStringSchema.nullable(),
+});
+
+export const BoardSnapshotOutputSchema = z.object({
+  counts: ColumnCountsSchema,
+  cards: z.array(BoardSnapshotCardSummarySchema),
+  ready_count: z.number().int().min(0),
+  active_agents: z.array(BoardSnapshotAgentSummarySchema),
+  latest_event_seq: z.number().int().min(0),
+  truncated: z.boolean(),
+});
+
+// 2. next_task
+export const NextTaskInputSchema = z.object({
+  agent_id: NonEmptyStringSchema,
+  department: NonEmptyStringSchema.optional(),
+  repo: NonEmptyStringSchema.optional(),
+  target_release: NonEmptyStringSchema.optional(),
+  priority: PrioritySchema.optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+});
+
+export const NextTaskCandidateSchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  description: z.string(),
+  column: CardColumnSchema,
+  priority: PrioritySchema,
+  rank: NonEmptyStringSchema,
+  department: NonEmptyStringSchema.nullable(),
+  repo: NonEmptyStringSchema.nullable(),
+  branch: NonEmptyStringSchema.nullable(),
+  worktree_path: NonEmptyStringSchema.nullable(),
+  target_release: NonEmptyStringSchema.nullable(),
+  semver_bump: SemverBumpSchema,
+  version: z.number().int().min(1),
+  tags: z.array(NonEmptyStringSchema),
+  depends_on: z.array(NonEmptyStringSchema),
+});
+
+export const NextTaskOutputSchema = z.object({
+  candidates: z.array(NextTaskCandidateSchema),
+  total_ready: z.number().int().min(0),
+  wip_status: z.object({
+    current: z.number().int().min(0),
+    limit: z.number().int().min(0).nullable(),
+    exceeded: z.boolean(),
+  }),
+});
+
+// 3. claim_task
+export const ClaimTaskInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.optional(),
+  department: NonEmptyStringSchema.optional(),
+  lease_ttl_seconds: z.number().int().min(30).max(86400).optional(),
+  expected_version: z.number().int().min(1).optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const ClaimTaskOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  lease_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  lease_expires_at: IsoTimestampSchema,
+  version: z.number().int().min(1),
+  column: CardColumnSchema,
+  reclaim_count: z.number().int().min(0),
+  worktree_path: NonEmptyStringSchema.nullable(),
+  branch: NonEmptyStringSchema.nullable(),
+  event_seq: z.number().int().min(1),
+});
+
+// 4. heartbeat
+export const HeartbeatInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  agent_model: NonEmptyStringSchema.optional(),
+  extend_seconds: z.number().int().min(30).max(86400).optional(),
+  latest_artifact_id: NonEmptyStringSchema.optional(),
+  progress_note: NonEmptyStringSchema.optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const HeartbeatOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  lease_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  lease_expires_at: IsoTimestampSchema,
+  last_heartbeat_at: IsoTimestampSchema,
+  latest_artifact_id: NonEmptyStringSchema.nullable(),
+  event_seq: z.number().int().min(1),
+});
+
+// 5. post_progress
+export const PostProgressInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  agent_model: NonEmptyStringSchema.optional(),
+  summary: NonEmptyStringSchema,
+  percent_complete: z.number().min(0).max(100).optional(),
+  artifact_ids: z.array(NonEmptyStringSchema).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const PostProgressOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  event_id: NonEmptyStringSchema,
+  event_seq: z.number().int().min(1),
+  latest_artifact_id: NonEmptyStringSchema.nullable(),
+  created_at: IsoTimestampSchema,
+});
+
+// 6. comment
+export const CommentInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.optional(),
+  body: NonEmptyStringSchema,
+  kind: CommentKindSchema.optional(),
+  artifact_ids: z.array(NonEmptyStringSchema).optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const CommentOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  event_id: NonEmptyStringSchema,
+  event_seq: z.number().int().min(1),
+  created_at: IsoTimestampSchema,
+});
+
+// 7. request_review
+export const RequestReviewInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  agent_model: NonEmptyStringSchema.optional(),
+  expected_version: z.number().int().min(1).optional(),
+  summary: NonEmptyStringSchema.optional(),
+  pr_url: NonEmptyStringSchema.optional(),
+  receipt: ReceiptSubmissionSchema.optional(),
+  artifact_ids: z.array(NonEmptyStringSchema).optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const RequestReviewOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  version: z.number().int().min(1),
+  lease_token: z.number().int().min(1),
+  receipt_id: NonEmptyStringSchema.nullable(),
+  event_seq: z.number().int().min(1),
+});
+
+// 8. complete_task
+export const CompleteTaskInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  agent_model: NonEmptyStringSchema.optional(),
+  expected_version: z.number().int().min(1).optional(),
+  receipt: ReceiptSubmissionSchema,
+  summary: NonEmptyStringSchema.optional(),
+  pr_url: NonEmptyStringSchema.optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const CompleteTaskOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  version: z.number().int().min(1),
+  receipt: ReceiptSchema,
+  lease_status: LeaseStatusSchema,
+  event_seq: z.number().int().min(1),
+});
+
+// 9. release_task
+export const ReleaseTaskInputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(1),
+  agent_model: NonEmptyStringSchema.optional(),
+  expected_version: z.number().int().min(1).optional(),
+  target_column: z.enum(['backlog', 'ready', 'blocked']).optional(),
+  reason: NonEmptyStringSchema.optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const ReleaseTaskOutputSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  version: z.number().int().min(1),
+  lease_status: LeaseStatusSchema,
+  event_seq: z.number().int().min(1),
+});
+
+// 10. create_task
+export const CreateTaskInputSchema = z.object({
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.optional(),
+  id: NonEmptyStringSchema.optional(),
+  title: NonEmptyStringSchema,
+  description: z.string().optional(),
+  column: CardColumnSchema.optional(),
+  priority: PrioritySchema.optional(),
+  department: NonEmptyStringSchema.optional(),
+  repo: NonEmptyStringSchema.optional(),
+  branch: NonEmptyStringSchema.optional(),
+  worktree_path: NonEmptyStringSchema.optional(),
+  target_release: NonEmptyStringSchema.optional(),
+  semver_bump: SemverBumpSchema.optional(),
+  depends_on: z.array(NonEmptyStringSchema).optional(),
+  tags: z.array(NonEmptyStringSchema).optional(),
+  max_reclaims: z.number().int().min(0).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const CreateTaskOutputSchema = z.object({
+  card: CardSchema,
+  depends_on: z.array(NonEmptyStringSchema),
+  event_seq: z.number().int().min(1),
+});
+
+// 11. propose_decision
+export const ProposeDecisionInputSchema = z.object({
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  agent_model: NonEmptyStringSchema.optional(),
+  title: NonEmptyStringSchema,
+  rationale: z.string(),
+  scope: DecisionScopeSchema,
+  scope_target: NonEmptyStringSchema.optional(),
+  rule_kind: NonEmptyStringSchema,
+  rule_key: NonEmptyStringSchema,
+  rule_value: z.string(),
+  review_after: IsoTimestampSchema.optional(),
+  idempotency_key: NonEmptyStringSchema.optional(),
+});
+
+export const ProposeDecisionOutputSchema = z.object({
+  decision: DecisionSchema,
+  conflicts_with: DecisionSchema.nullable(),
+  conflict_card_id: NonEmptyStringSchema.nullable(),
+  event_seq: z.number().int().min(1),
+});
+
+// 12. get_policy
+export const GetPolicyInputSchema = z.object({
+  agent_id: NonEmptyStringSchema.optional(),
+  department: NonEmptyStringSchema.optional(),
+  repo: NonEmptyStringSchema.optional(),
+  agent_model: NonEmptyStringSchema.optional(),
+  card_id: NonEmptyStringSchema.optional(),
+  max_tokens: z.number().int().min(64).optional(),
+});
+
+export const PolicyRuleSummarySchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  scope: DecisionScopeSchema,
+  scope_target: NonEmptyStringSchema.nullable(),
+  rule_kind: NonEmptyStringSchema,
+  rule_key: NonEmptyStringSchema,
+  rule_value: z.string(),
+  status: DecisionStatusSchema,
+  review_after: IsoTimestampSchema.nullable(),
+});
+
+export const GetPolicyOutputSchema = z.object({
+  rules: z.array(PolicyRuleSummarySchema),
+  source_hash: Sha256Schema.nullable(),
+  truncated: z.boolean(),
+});
+
+export const MCP_TOOL_SCHEMAS = {
+  board_snapshot: {
+    input: BoardSnapshotInputSchema,
+    output: BoardSnapshotOutputSchema,
+  },
+  next_task: {
+    input: NextTaskInputSchema,
+    output: NextTaskOutputSchema,
+  },
+  claim_task: {
+    input: ClaimTaskInputSchema,
+    output: ClaimTaskOutputSchema,
+  },
+  heartbeat: {
+    input: HeartbeatInputSchema,
+    output: HeartbeatOutputSchema,
+  },
+  post_progress: {
+    input: PostProgressInputSchema,
+    output: PostProgressOutputSchema,
+  },
+  comment: {
+    input: CommentInputSchema,
+    output: CommentOutputSchema,
+  },
+  request_review: {
+    input: RequestReviewInputSchema,
+    output: RequestReviewOutputSchema,
+  },
+  complete_task: {
+    input: CompleteTaskInputSchema,
+    output: CompleteTaskOutputSchema,
+  },
+  release_task: {
+    input: ReleaseTaskInputSchema,
+    output: ReleaseTaskOutputSchema,
+  },
+  create_task: {
+    input: CreateTaskInputSchema,
+    output: CreateTaskOutputSchema,
+  },
+  propose_decision: {
+    input: ProposeDecisionInputSchema,
+    output: ProposeDecisionOutputSchema,
+  },
+  get_policy: {
+    input: GetPolicyInputSchema,
+    output: GetPolicyOutputSchema,
+  },
+} as const;
+
+export const MCP_TOOL_NAMES = [
+  'board_snapshot',
+  'next_task',
+  'claim_task',
+  'heartbeat',
+  'post_progress',
+  'comment',
+  'request_review',
+  'complete_task',
+  'release_task',
+  'create_task',
+  'propose_decision',
+  'get_policy',
+] as const;
