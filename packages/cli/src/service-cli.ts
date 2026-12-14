@@ -8,16 +8,20 @@ import { parseArgs } from 'node:util';
 
 export const MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
 export const LINUX_SERVICE_UNIT = 'bureauhaus.service';
+export const WINDOWS_TASK_NAME = 'BureauhausServer';
+export const WINDOWS_TASK_XML = 'bureauhaus-task.xml';
+export const WINDOWS_LAUNCHER_NAME = 'bureauhaus-launch.vbs';
 
 const DEFAULT_SERVER_HOST = '127.0.0.1';
 const DEFAULT_SERVER_PORT = 8767;
 const HEALTH_PROBE_TIMEOUT_MS = 300;
 const DEFAULT_PATH_ENV = '/usr/local/bin:/usr/bin:/bin';
 
-export type SupportedServicePlatform = 'darwin' | 'linux';
+export type SupportedServicePlatform = 'darwin' | 'linux' | 'win32';
 
 export interface ServicePaths {
   unitPath: string;
+  launcherPath?: string | undefined;
   logPath: string;
   errLogPath: string;
   stateDir: string;
@@ -53,6 +57,25 @@ export interface RenderSystemdUnitOptions {
   logPath: string;
   pathEnv?: string | undefined;
   workingDirectory?: string | undefined;
+}
+
+export interface RenderWindowsLauncherOptions {
+  cliEntryPath: string;
+  nodeExecPath: string;
+  port: number;
+  host: string;
+  dbPath: string;
+  artifactsDir: string;
+  staticDir?: string | undefined;
+  logPath: string;
+  errLogPath: string;
+  workingDirectory?: string | undefined;
+}
+
+export interface RenderWindowsTaskXmlOptions {
+  launcherPath: string;
+  workingDirectory?: string | undefined;
+  description?: string | undefined;
 }
 
 export interface ServiceExecResult {
@@ -117,12 +140,23 @@ const SERVICE_HELP = [
 ].join('\n');
 
 function assertSupportedPlatform(platform: string): SupportedServicePlatform {
-  if (platform === 'darwin' || platform === 'linux') {
+  if (platform === 'darwin' || platform === 'linux' || platform === 'win32') {
     return platform;
   }
   throw new Error(
-    `Unsupported platform "${platform}" for Bureauhaus OS service (supported: darwin, linux)`,
+    `Unsupported platform "${platform}" for Bureauhaus OS service (supported: darwin, linux, win32)`,
   );
+}
+
+function isWindowsPath(value: string): boolean {
+  return /^[A-Za-z]:(?:[\\/]|$)/.test(value) || value.startsWith('\\\\');
+}
+
+function getPathApi(platform: SupportedServicePlatform, pathHint: string): typeof path {
+  if (platform === 'win32' && (process.platform === 'win32' || isWindowsPath(pathHint))) {
+    return path.win32;
+  }
+  return path;
 }
 
 function assertSingleLine(value: string, fieldName: string): string {
@@ -170,6 +204,21 @@ function quoteSystemdArg(value: string): string {
   return `"${escapedQuotes}"`;
 }
 
+function quoteCmdArg(value: string): string {
+  assertSingleLine(value, 'Windows command argument');
+  if (value.includes('"')) {
+    throw new Error('Invalid Windows command argument: double quotes are not permitted');
+  }
+  if (value.length > 0 && /^[A-Za-z0-9_./:\\=-]+$/.test(value)) {
+    return value;
+  }
+  return `"${value}"`;
+}
+
+function escapeVbsString(value: string): string {
+  return assertSingleLine(value, 'VBScript string').replaceAll('"', '""');
+}
+
 function buildServeArguments(options: {
   nodeExecPath: string;
   cliEntryPath: string;
@@ -199,8 +248,8 @@ function buildServeArguments(options: {
 }
 
 /**
- * Resolves OS-specific service unit, log, and state paths for macOS (`launchd`)
- * and Linux (`systemd --user`).
+ * Resolves OS-specific service unit, log, and state paths for macOS (`launchd`),
+ * Linux (`systemd --user`), and Windows (`Task Scheduler`).
  */
 export function resolveServicePaths(options: ResolveServicePathsOptions = {}): ServicePaths {
   const platform = assertSupportedPlatform(options.platform ?? process.platform);
@@ -208,15 +257,27 @@ export function resolveServicePaths(options: ResolveServicePathsOptions = {}): S
   if (!rawHomeDir || rawHomeDir.trim().length === 0) {
     throw new Error('Unable to resolve user home directory for Bureauhaus service');
   }
-  const homeDir = path.resolve(rawHomeDir);
-  const stateDir = path.join(homeDir, '.bureauhaus');
-  const logDir = path.join(stateDir, 'logs');
-  const logPath = path.join(logDir, 'bureauhaus.log');
-  const errLogPath = path.join(logDir, 'bureauhaus.err.log');
+  const pathApi = getPathApi(platform, rawHomeDir);
+  const homeDir = pathApi.resolve(rawHomeDir);
+  const stateDir = pathApi.join(homeDir, '.bureauhaus');
+  const logDir = pathApi.join(stateDir, 'logs');
+  const logPath = pathApi.join(logDir, 'bureauhaus.log');
+  const errLogPath = pathApi.join(logDir, 'bureauhaus.err.log');
 
   if (platform === 'darwin') {
     return {
-      unitPath: path.join(homeDir, 'Library', 'LaunchAgents', `${MACOS_SERVICE_LABEL}.plist`),
+      unitPath: pathApi.join(homeDir, 'Library', 'LaunchAgents', `${MACOS_SERVICE_LABEL}.plist`),
+      logPath,
+      errLogPath,
+      stateDir,
+    };
+  }
+
+  if (platform === 'win32') {
+    const serviceDir = pathApi.join(stateDir, 'service');
+    return {
+      unitPath: pathApi.join(serviceDir, WINDOWS_TASK_XML),
+      launcherPath: pathApi.join(serviceDir, WINDOWS_LAUNCHER_NAME),
       logPath,
       errLogPath,
       stateDir,
@@ -224,7 +285,7 @@ export function resolveServicePaths(options: ResolveServicePathsOptions = {}): S
   }
 
   return {
-    unitPath: path.join(homeDir, '.config', 'systemd', 'user', LINUX_SERVICE_UNIT),
+    unitPath: pathApi.join(homeDir, '.config', 'systemd', 'user', LINUX_SERVICE_UNIT),
     logPath,
     errLogPath,
     stateDir,
@@ -327,6 +388,115 @@ export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
     'WantedBy=default.target',
     '',
   ].join('\n');
+}
+
+/**
+ * Renders a hidden VBScript launcher that starts `bureauhaus serve` via `WshShell.Run(..., 0, True)`
+ * without flashing a console window and redirects stdout/stderr to the service log files.
+ */
+export function renderWindowsHiddenLauncher(options: RenderWindowsLauncherOptions): string {
+  const pathApi = isWindowsPath(options.dbPath) ? path.win32 : path;
+  const workingDir = assertSingleLine(
+    options.workingDirectory ?? pathApi.dirname(options.dbPath),
+    'WorkingDirectory',
+  );
+  const logPath = assertSingleLine(options.logPath, 'logPath');
+  const errLogPath = assertSingleLine(options.errLogPath, 'errLogPath');
+  if (logPath.includes('"') || errLogPath.includes('"')) {
+    throw new Error('Invalid Windows log path: double quotes are not permitted');
+  }
+
+  const programArguments = buildServeArguments({
+    nodeExecPath: options.nodeExecPath,
+    cliEntryPath: options.cliEntryPath,
+    port: options.port,
+    host: options.host,
+    dbPath: options.dbPath,
+    artifactsDir: options.artifactsDir,
+    staticDir: options.staticDir,
+  });
+  const serveCommand = programArguments.map(quoteCmdArg).join(' ');
+  const cmdLine = `cmd.exe /d /c "${serveCommand} >> "${logPath}" 2>> "${errLogPath}""`;
+
+  return [
+    'Option Explicit',
+    'Dim shell',
+    'Set shell = CreateObject("WScript.Shell")',
+    `shell.CurrentDirectory = "${escapeVbsString(workingDir)}"`,
+    `shell.Run "${escapeVbsString(cmdLine)}", 0, True`,
+    '',
+  ].join('\r\n');
+}
+
+/**
+ * Renders a Windows Task Scheduler XML definition that launches the hidden VBScript runner at logon.
+ */
+export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): string {
+  const launcherPath = assertSingleLine(options.launcherPath, 'launcherPath');
+  if (launcherPath.includes('"')) {
+    throw new Error('Invalid Windows launcherPath: double quotes are not permitted');
+  }
+  const pathApi = isWindowsPath(launcherPath) ? path.win32 : path;
+  const workingDir = assertSingleLine(
+    options.workingDirectory ?? pathApi.dirname(launcherPath),
+    'WorkingDirectory',
+  );
+  const description = assertSingleLine(
+    options.description ?? 'Bureauhaus Local Control Plane Server',
+    'Description',
+  );
+  const taskArgs = `//B //Nologo "${launcherPath}"`;
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    '  <RegistrationInfo>',
+    `    <Description>${escapeXml(description)}</Description>`,
+    '  </RegistrationInfo>',
+    '  <Triggers>',
+    '    <LogonTrigger>',
+    '      <Enabled>true</Enabled>',
+    '    </LogonTrigger>',
+    '  </Triggers>',
+    '  <Principals>',
+    '    <Principal id="Author">',
+    '      <LogonType>InteractiveToken</LogonType>',
+    '      <RunLevel>LeastPrivilege</RunLevel>',
+    '    </Principal>',
+    '  </Principals>',
+    '  <Settings>',
+    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <AllowHardTerminate>true</AllowHardTerminate>',
+    '    <StartWhenAvailable>true</StartWhenAvailable>',
+    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>',
+    '    <IdleSettings>',
+    '      <StopOnIdleEnd>false</StopOnIdleEnd>',
+    '      <RestartOnIdle>false</RestartOnIdle>',
+    '    </IdleSettings>',
+    '    <AllowStartOnDemand>true</AllowStartOnDemand>',
+    '    <Enabled>true</Enabled>',
+    '    <Hidden>true</Hidden>',
+    '    <RunOnlyIfIdle>false</RunOnlyIfIdle>',
+    '    <WakeToRun>false</WakeToRun>',
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
+    '    <Priority>7</Priority>',
+    '    <RestartOnFailure>',
+    '      <Interval>PT1M</Interval>',
+    '      <Count>3</Count>',
+    '    </RestartOnFailure>',
+    '  </Settings>',
+    '  <Actions Context="Author">',
+    '    <Exec>',
+    '      <Command>wscript.exe</Command>',
+    `      <Arguments>${escapeXml(taskArgs)}</Arguments>`,
+    `      <WorkingDirectory>${escapeXml(workingDir)}</WorkingDirectory>`,
+    '    </Exec>',
+    '  </Actions>',
+    '</Task>',
+    '',
+  ].join('\r\n');
 }
 
 const defaultExecRunner: ServiceExecRunner = (command, args, options) => {
@@ -487,60 +657,99 @@ async function runServiceInstall(
     throw new Error('Invalid --host: value cannot be empty');
   }
 
+  const pathApi = getPathApi(context.platform, context.paths.stateDir);
   const dbPath = values.db
-    ? path.resolve(context.cwd, values.db)
-    : path.join(context.paths.stateDir, 'bureauhaus.db');
+    ? pathApi.resolve(context.cwd, values.db)
+    : pathApi.join(context.paths.stateDir, 'bureauhaus.db');
   const artifactsDir = values.artifacts
-    ? path.resolve(context.cwd, values.artifacts)
-    : path.join(context.paths.stateDir, 'artifacts');
+    ? pathApi.resolve(context.cwd, values.artifacts)
+    : pathApi.join(context.paths.stateDir, 'artifacts');
   const rawStaticDir = values['static-dir'];
   const staticDir =
     rawStaticDir !== undefined
       ? rawStaticDir.trim().length > 0
-        ? path.resolve(context.cwd, rawStaticDir)
+        ? pathApi.resolve(context.cwd, rawStaticDir)
         : undefined
       : context.staticDir;
 
-  const rendered =
-    context.platform === 'darwin'
-      ? renderLaunchdPlist({
-          cliEntryPath: context.cliEntryPath,
-          nodeExecPath: context.nodeExecPath,
-          port,
-          host,
-          dbPath,
-          artifactsDir,
-          staticDir,
-          logPath: context.paths.logPath,
-          errLogPath: context.paths.errLogPath,
-          pathEnv: context.pathEnv,
-        })
-      : renderSystemdUnit({
-          cliEntryPath: context.cliEntryPath,
-          nodeExecPath: context.nodeExecPath,
-          port,
-          host,
-          dbPath,
-          artifactsDir,
-          staticDir,
-          logPath: context.paths.logPath,
-          pathEnv: context.pathEnv,
-        });
+  let launcherContent: string | undefined;
+  let rendered: string;
+
+  if (context.platform === 'darwin') {
+    rendered = renderLaunchdPlist({
+      cliEntryPath: context.cliEntryPath,
+      nodeExecPath: context.nodeExecPath,
+      port,
+      host,
+      dbPath,
+      artifactsDir,
+      staticDir,
+      logPath: context.paths.logPath,
+      errLogPath: context.paths.errLogPath,
+      pathEnv: context.pathEnv,
+    });
+  } else if (context.platform === 'win32') {
+    if (!context.paths.launcherPath) {
+      throw new Error('Windows service paths missing hidden launcher path');
+    }
+    const workingDirectory = pathApi.dirname(dbPath);
+    launcherContent = renderWindowsHiddenLauncher({
+      cliEntryPath: context.cliEntryPath,
+      nodeExecPath: context.nodeExecPath,
+      port,
+      host,
+      dbPath,
+      artifactsDir,
+      staticDir,
+      logPath: context.paths.logPath,
+      errLogPath: context.paths.errLogPath,
+      workingDirectory,
+    });
+    rendered = renderWindowsTaskXml({
+      launcherPath: context.paths.launcherPath,
+      workingDirectory,
+    });
+  } else {
+    rendered = renderSystemdUnit({
+      cliEntryPath: context.cliEntryPath,
+      nodeExecPath: context.nodeExecPath,
+      port,
+      host,
+      dbPath,
+      artifactsDir,
+      staticDir,
+      logPath: context.paths.logPath,
+      pathEnv: context.pathEnv,
+    });
+  }
 
   if (values['dry-run']) {
     context.stdout(`Dry run: would write ${context.paths.unitPath}`);
+    if (context.paths.launcherPath && launcherContent !== undefined) {
+      context.stdout(`Dry run: would write ${context.paths.launcherPath}`);
+    }
     context.stdout('---');
     context.stdout(rendered.trimEnd());
+    if (launcherContent !== undefined) {
+      context.stdout('---');
+      context.stdout(launcherContent.trimEnd());
+    }
     return 0;
   }
 
-  await fs.mkdir(path.dirname(context.paths.unitPath), { recursive: true });
+  await fs.mkdir(pathApi.dirname(context.paths.unitPath), { recursive: true });
+  if (context.paths.launcherPath) {
+    await fs.mkdir(pathApi.dirname(context.paths.launcherPath), { recursive: true });
+  }
   await fs.mkdir(context.paths.stateDir, { recursive: true });
-  await fs.mkdir(path.dirname(context.paths.logPath), { recursive: true });
-  await fs.mkdir(path.dirname(context.paths.errLogPath), { recursive: true });
-  await fs.mkdir(path.dirname(dbPath), { recursive: true });
+  await fs.mkdir(pathApi.dirname(context.paths.logPath), { recursive: true });
+  await fs.mkdir(pathApi.dirname(context.paths.errLogPath), { recursive: true });
+  await fs.mkdir(pathApi.dirname(dbPath), { recursive: true });
   await fs.mkdir(artifactsDir, { recursive: true });
 
+  if (context.paths.launcherPath && launcherContent !== undefined) {
+    await writeFileAtomic(context.paths.launcherPath, launcherContent);
+  }
   await writeFileAtomic(context.paths.unitPath, rendered);
 
   if (context.platform === 'darwin') {
@@ -555,6 +764,17 @@ async function runServiceInstall(
     });
     if (bootstrapResult.exitCode !== 0) {
       throw new Error(formatExecError('launchctl', bootstrapArgs, bootstrapResult));
+    }
+  } else if (context.platform === 'win32') {
+    const createArgs = ['/Create', '/TN', WINDOWS_TASK_NAME, '/XML', context.paths.unitPath, '/F'];
+    const createResult = await context.execRunner('schtasks.exe', createArgs, { cwd: context.cwd });
+    if (createResult.exitCode !== 0) {
+      throw new Error(formatExecError('schtasks.exe', createArgs, createResult));
+    }
+    const runArgs = ['/Run', '/TN', WINDOWS_TASK_NAME];
+    const runResult = await context.execRunner('schtasks.exe', runArgs, { cwd: context.cwd });
+    if (runResult.exitCode !== 0) {
+      throw new Error(formatExecError('schtasks.exe', runArgs, runResult));
     }
   } else {
     const reloadArgs = ['--user', 'daemon-reload'];
@@ -609,8 +829,9 @@ async function runServiceUninstall(
   }
 
   if (values['dry-run']) {
+    const extraPath = context.paths.launcherPath ? ` and ${context.paths.launcherPath}` : '';
     context.stdout(
-      `Dry run: would unload Bureauhaus service (${context.platform}) and remove ${context.paths.unitPath}`,
+      `Dry run: would unload Bureauhaus service (${context.platform}) and remove ${context.paths.unitPath}${extraPath}`,
     );
     return 0;
   }
@@ -619,6 +840,13 @@ async function runServiceUninstall(
     const uid = resolveUserUid(context.uid);
     const serviceTarget = `gui/${String(uid)}/${MACOS_SERVICE_LABEL}`;
     await context.execRunner('launchctl', ['bootout', serviceTarget], { cwd: context.cwd });
+  } else if (context.platform === 'win32') {
+    await context.execRunner('schtasks.exe', ['/End', '/TN', WINDOWS_TASK_NAME], {
+      cwd: context.cwd,
+    });
+    await context.execRunner('schtasks.exe', ['/Delete', '/TN', WINDOWS_TASK_NAME, '/F'], {
+      cwd: context.cwd,
+    });
   } else {
     await context.execRunner(
       'systemctl',
@@ -630,6 +858,9 @@ async function runServiceUninstall(
   const existed = await fileExists(context.paths.unitPath);
   if (existed) {
     await fs.rm(context.paths.unitPath, { force: true });
+  }
+  if (context.paths.launcherPath && (await fileExists(context.paths.launcherPath))) {
+    await fs.rm(context.paths.launcherPath, { force: true });
   }
 
   context.stdout(
@@ -682,6 +913,21 @@ async function runServiceStatus(
           { cwd: context.cwd },
         );
         return res.exitCode === 0;
+      }
+      if (context.platform === 'win32') {
+        const res = await context.execRunner(
+          'schtasks.exe',
+          ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
+          { cwd: context.cwd },
+        );
+        if (res.exitCode !== 0) {
+          return false;
+        }
+        const statusMatch = res.stdout.match(/^Status:\s*(.+)$/im);
+        if (statusMatch) {
+          return statusMatch[1]!.trim().toLowerCase() !== 'disabled';
+        }
+        return true;
       }
       const res = await context.execRunner(
         'systemctl',
