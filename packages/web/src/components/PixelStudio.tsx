@@ -173,7 +173,7 @@ export function PixelStudio({
   isPreviewMode = false,
   nowMs: externalNowMs,
   initialZoom = 'fit',
-  initialHour = TIME_OF_DAY_PRESET_HOURS.golden_hour,
+  initialHour,
   onSelectCardId,
   onReturnToBoard,
 }: PixelStudioProps) {
@@ -212,8 +212,12 @@ export function PixelStudio({
   } | null>(null);
   const suppressNextClickRef = useRef<boolean>(false);
 
-  const [lightingMode, setLightingMode] = useState<'manual' | 'live'>('manual');
-  const [manualHour, setManualHour] = useState<number>(initialHour);
+  const [lightingMode, setLightingMode] = useState<'manual' | 'live'>(
+    initialHour !== undefined ? 'manual' : 'live',
+  );
+  const [manualHour, setManualHour] = useState<number>(
+    initialHour ?? TIME_OF_DAY_PRESET_HOURS.golden_hour,
+  );
   const [internalNowMs, setInternalNowMs] = useState<number>(() => Date.now());
   const effectiveNowMs = externalNowMs ?? internalNowMs;
 
@@ -732,6 +736,7 @@ export function PixelStudio({
                 <button
                   key={preset.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setLightingMode('manual');
                     setManualHour(preset.hour);
@@ -750,6 +755,7 @@ export function PixelStudio({
 
             <button
               type="button"
+              aria-pressed={lightingMode === 'live'}
               onClick={() => setLightingMode('live')}
               className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition-colors ${
                 lightingMode === 'live'
