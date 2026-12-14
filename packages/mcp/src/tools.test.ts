@@ -20,7 +20,11 @@ import {
   type StoreDependencies,
 } from '@bureauhaus/core';
 import { createBureauhausMcpServer } from './server-factory.js';
-import { BUREAUHAUS_MCP_TOOL_NAMES, fileUriToFsPath } from './tools.js';
+import {
+  BUREAUHAUS_MCP_TOOL_NAMES,
+  fileUriToFsPath,
+  readCachedUpdateNotice,
+} from './tools.js';
 
 interface TestHarness {
   store: SqliteStore;
@@ -1462,5 +1466,219 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect(cardAfter?.active_work_ms).toBe(25_000);
     expect(cardAfter?.waiting_ms).toBe(9_000);
     expect(cardAfter?.elapsed_ms).toBe(34_000);
+  });
+
+  it('surfaces _update on board_snapshot and next_task from cached update-check.json and fails silently when disabled, stale, up-to-date, or malformed', async () => {
+    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+    const prevNoCheck = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+    delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+
+    try {
+      // Under VITEST=true with no explicit cache path, skips ~/.bureauhaus/update-check.json
+      expect(readCachedUpdateNotice()).toBeUndefined();
+
+      const tmpDir = await makeTempDir('bureauhaus-mcp-update-');
+      const cacheFile = path.join(tmpDir, 'update-check.json');
+
+      // 1. Valid update cache with leading UTF-8 BOM via BUREAUHAUS_UPDATE_CACHE_FILE
+      const freshCheckedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      await fs.writeFile(
+        cacheFile,
+        `\uFEFF${JSON.stringify({
+          current_version: '0.1.0',
+          latest_version: '0.2.0',
+          update_available: true,
+          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.2.0',
+          checked_at: freshCheckedAt,
+        })}`,
+        'utf8',
+      );
+      process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cacheFile;
+
+      const store = new SqliteStore(':memory:', {
+        dag_engine: new DefaultDagEngine(),
+      });
+      const server = createBureauhausMcpServer(store, {
+        defaultProject: {
+          id: 'upd-proj',
+          name: 'Update Test Project',
+          repo_path: tmpDir,
+          db_path: ':memory:',
+        },
+        lockProject: true,
+      });
+      const client = new Client({
+        name: 'update-notice-client',
+        version: '0.1.0',
+      });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(st), client.connect(ct)]);
+
+      activeHarnesses.push({
+        store,
+        client,
+        events: [],
+        close: async () => {
+          await Promise.allSettled([client.close(), server.close()]);
+          await store.close();
+        },
+      });
+
+      const expectedUpdate = {
+        current_version: '0.1.0',
+        latest_version: '0.2.0',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.2.0',
+        command: 'b8s update',
+        hint: 'A newer Bureauhaus release (v0.2.0) is available. Let the user know so they can instruct you to run b8s update.',
+      };
+
+      const snapWithUpdate = parseToolJson<{
+        _project?: { id: string };
+        _update?: typeof expectedUpdate;
+      }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+      expect(snapWithUpdate._project?.id).toBe('upd-proj');
+      expect(snapWithUpdate._update).toEqual(expectedUpdate);
+
+      const nextWithUpdate = parseToolJson<{
+        _project?: { id: string };
+        _update?: typeof expectedUpdate;
+      }>(
+        await client.callTool({
+          name: 'next_task',
+          arguments: { agent_id: 'worker_upd' },
+        }),
+      );
+      expect(nextWithUpdate._project?.id).toBe('upd-proj');
+      expect(nextWithUpdate._update).toEqual(expectedUpdate);
+
+      // 2. BUREAUHAUS_NO_UPDATE_CHECK=1 and ='true' suppress _update
+      process.env.BUREAUHAUS_NO_UPDATE_CHECK = '1';
+      const snapDisabled1 = parseToolJson<{ _update?: unknown }>(
+        await client.callTool({ name: 'board_snapshot', arguments: {} }),
+      );
+      expect(snapDisabled1._update).toBeUndefined();
+
+      process.env.BUREAUHAUS_NO_UPDATE_CHECK = 'true';
+      expect(readCachedUpdateNotice()).toBeUndefined();
+      delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+
+      // 3. Up-to-date cache (update_available: false) omits _update
+      await fs.writeFile(
+        cacheFile,
+        JSON.stringify({
+          current_version: '0.2.0',
+          latest_version: '0.2.0',
+          update_available: false,
+          release_url: null,
+          checked_at: freshCheckedAt,
+        }),
+        'utf8',
+      );
+      const snapUpToDate = parseToolJson<{ _update?: unknown }>(
+        await client.callTool({ name: 'board_snapshot', arguments: {} }),
+      );
+      expect(snapUpToDate._update).toBeUndefined();
+
+      // 4. Stale cache (> 72h) omits _update
+      const staleCheckedAt = new Date(
+        Date.now() - 73 * 60 * 60 * 1000,
+      ).toISOString();
+      await fs.writeFile(
+        cacheFile,
+        JSON.stringify({
+          current_version: '0.1.0',
+          latest_version: '0.2.0',
+          update_available: true,
+          release_url: null,
+          checked_at: staleCheckedAt,
+        }),
+        'utf8',
+      );
+      const nextStale = parseToolJson<{ _update?: unknown }>(
+        await client.callTool({
+          name: 'next_task',
+          arguments: { agent_id: 'worker_upd' },
+        }),
+      );
+      expect(nextStale._update).toBeUndefined();
+
+      // 5. Malformed JSON, invalid fields, and missing file fail silently
+      await fs.writeFile(cacheFile, '{not-valid-json', 'utf8');
+      expect(readCachedUpdateNotice()).toBeUndefined();
+
+      await fs.writeFile(
+        cacheFile,
+        JSON.stringify({
+          current_version: '',
+          latest_version: '0.2.0',
+          update_available: true,
+          checked_at: freshCheckedAt,
+        }),
+        'utf8',
+      );
+      expect(readCachedUpdateNotice()).toBeUndefined();
+
+      await fs.rm(cacheFile, { force: true });
+      expect(readCachedUpdateNotice()).toBeUndefined();
+
+      // 6. Explicit updateCachePath option works independently of env var
+      delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+      const optionCacheFile = path.join(tmpDir, 'option-update-check.json');
+      await fs.writeFile(
+        optionCacheFile,
+        JSON.stringify({
+          current_version: '0.1.0',
+          latest_version: 'v0.3.0',
+          update_available: true,
+          release_url: null,
+          checked_at: freshCheckedAt,
+        }),
+        'utf8',
+      );
+      const optStore = new SqliteStore(':memory:', {
+        dag_engine: new DefaultDagEngine(),
+      });
+      const optServer = createBureauhausMcpServer(optStore, {
+        updateCachePath: optionCacheFile,
+      });
+      const optClient = new Client({
+        name: 'update-option-client',
+        version: '0.1.0',
+      });
+      const [oct, ost] = InMemoryTransport.createLinkedPair();
+      await Promise.all([optServer.connect(ost), optClient.connect(oct)]);
+      activeHarnesses.push({
+        store: optStore,
+        client: optClient,
+        events: [],
+        close: async () => {
+          await Promise.allSettled([optClient.close(), optServer.close()]);
+          await optStore.close();
+        },
+      });
+
+      const optSnap = parseToolJson<{ _update?: typeof expectedUpdate }>(
+        await optClient.callTool({ name: 'board_snapshot', arguments: {} }),
+      );
+      expect(optSnap._update).toEqual({
+        current_version: '0.1.0',
+        latest_version: 'v0.3.0',
+        release_url: null,
+        command: 'b8s update',
+        hint: 'A newer Bureauhaus release (v0.3.0) is available. Let the user know so they can instruct you to run b8s update.',
+      });
+    } finally {
+      if (prevCacheFile === undefined) {
+        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+      } else {
+        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+      }
+      if (prevNoCheck === undefined) {
+        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+      } else {
+        process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevNoCheck;
+      }
+    }
   });
 });

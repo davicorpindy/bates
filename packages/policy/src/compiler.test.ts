@@ -271,6 +271,9 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('request_review');
     expect(md).toContain('work_state: "waiting_for_input"');
     expect(md).toContain('work_state: "working"');
+    expect(md).toContain('_update');
+    expect(md).toContain('update_available');
+    expect(md).toContain('b8s update');
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
   });
 

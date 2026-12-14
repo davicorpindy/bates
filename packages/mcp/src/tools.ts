@@ -1,5 +1,6 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -118,6 +119,7 @@ export interface BureauhausMcpOptions {
   lockProject?: boolean | undefined;
   defaultProject?: McpProjectIdentity | undefined;
   repoPath?: string | undefined;
+  updateCachePath?: string | undefined;
 }
 
 interface ActorFields {
@@ -145,12 +147,32 @@ const McpProjectIdentitySchema = z.object({
   db_path: z.string().min(1),
 });
 
+export type McpUpdateNotice = {
+  current_version: string;
+  latest_version: string;
+  release_url: string | null;
+  command: 'b8s update';
+  hint: string;
+};
+
+const UPDATE_NOTICE_MAX_AGE_MS = 72 * 60 * 60 * 1000;
+
+const McpUpdateNoticeSchema = z.object({
+  current_version: z.string().min(1),
+  latest_version: z.string().min(1),
+  release_url: z.string().min(1).nullable(),
+  command: z.literal('b8s update'),
+  hint: z.string().min(1),
+});
+
 const BoardSnapshotToolOutputSchema = MCP_TOOL_SCHEMAS.board_snapshot.output.extend({
   _project: McpProjectIdentitySchema.optional(),
+  _update: McpUpdateNoticeSchema.optional(),
 });
 
 const NextTaskToolOutputSchema = MCP_TOOL_SCHEMAS.next_task.output.extend({
   _project: McpProjectIdentitySchema.optional(),
+  _update: McpUpdateNoticeSchema.optional(),
 });
 
 const ProjectListEntrySchema = ProjectEntrySchema.extend({
@@ -213,6 +235,109 @@ function withProjectSelector<T extends z.ZodRawShape>(
 function normalizeOptionalString(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Reads the locally cached CLI update-check JSON synchronously without any network I/O.
+ * Fails silently by returning `undefined` on disabled checks, missing/corrupt files,
+ * up-to-date caches, or caches older than 72 hours.
+ */
+export function readCachedUpdateNotice(
+  updateCachePath?: string,
+): McpUpdateNotice | undefined {
+  const noUpdateFlag = process.env.BUREAUHAUS_NO_UPDATE_CHECK?.trim().toLowerCase();
+  if (noUpdateFlag === '1' || noUpdateFlag === 'true') {
+    return undefined;
+  }
+
+  const explicitOptionPath = normalizeOptionalString(updateCachePath);
+  const explicitEnvPath = normalizeOptionalString(
+    process.env.BUREAUHAUS_UPDATE_CACHE_FILE,
+  );
+  if (
+    process.env.VITEST === 'true' &&
+    explicitOptionPath === undefined &&
+    explicitEnvPath === undefined
+  ) {
+    return undefined;
+  }
+
+  const targetPath =
+    explicitOptionPath ??
+    explicitEnvPath ??
+    path.join(os.homedir(), '.bureauhaus', 'update-check.json');
+
+  try {
+    const raw = fsSync.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return undefined;
+    }
+
+    const record = parsed as Record<string, unknown>;
+    if (record.update_available !== true) {
+      return undefined;
+    }
+
+    const currentVersion =
+      typeof record.current_version === 'string'
+        ? normalizeOptionalString(record.current_version)
+        : undefined;
+    const latestVersion =
+      typeof record.latest_version === 'string'
+        ? normalizeOptionalString(record.latest_version)
+        : undefined;
+    const checkedAt =
+      typeof record.checked_at === 'string'
+        ? normalizeOptionalString(record.checked_at)
+        : undefined;
+
+    if (
+      currentVersion === undefined ||
+      latestVersion === undefined ||
+      checkedAt === undefined
+    ) {
+      return undefined;
+    }
+
+    const checkedAtMs = Date.parse(checkedAt);
+    const ageMs = Date.now() - checkedAtMs;
+    if (!Number.isFinite(checkedAtMs) || ageMs < 0 || ageMs > UPDATE_NOTICE_MAX_AGE_MS) {
+      return undefined;
+    }
+
+    const releaseUrl =
+      typeof record.release_url === 'string'
+        ? normalizeOptionalString(record.release_url) ?? null
+        : null;
+    const displayLatest = latestVersion.replace(/^v/i, '');
+
+    return {
+      current_version: currentVersion,
+      latest_version: latestVersion,
+      release_url: releaseUrl,
+      command: 'b8s update',
+      hint: `A newer Bureauhaus release (v${displayLatest}) is available. Let the user know so they can instruct you to run b8s update.`,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function attachReadMetadata<T extends Record<string, unknown>>(
+  payload: T,
+  project: McpProjectIdentity | undefined,
+  updateCachePath: string | undefined,
+): T & { _project?: McpProjectIdentity; _update?: McpUpdateNotice } {
+  const update = readCachedUpdateNotice(updateCachePath);
+  if (project === undefined && update === undefined) {
+    return payload;
+  }
+  return {
+    ...payload,
+    ...(project !== undefined ? { _project: project } : {}),
+    ...(update !== undefined ? { _update: update } : {}),
+  };
 }
 
 function isWindowsStylePath(value: string): boolean {
@@ -1003,6 +1128,7 @@ export function registerBureauhausTools(
 ): void {
   const onEvent = options?.onEvent;
   const getDetectedHarness = options?.getDetectedHarness;
+  const updateCachePath = options?.updateCachePath;
   const router =
     options?.projectRouter ?? createRegistryProjectRouter(store, options);
 
@@ -1020,9 +1146,7 @@ export function registerBureauhausTools(
         const { project, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
         const snapshot = await resolved.store.getBoardSnapshot(toolArgs);
-        return resolved.project !== undefined
-          ? { ...snapshot, _project: resolved.project }
-          : snapshot;
+        return attachReadMetadata(snapshot, resolved.project, updateCachePath);
       }),
   );
 
@@ -1040,9 +1164,7 @@ export function registerBureauhausTools(
         const { project, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
         const result = await resolved.store.nextTask(toolArgs);
-        return resolved.project !== undefined
-          ? { ...result, _project: resolved.project }
-          : result;
+        return attachReadMetadata(result, resolved.project, updateCachePath);
       }),
   );
 
