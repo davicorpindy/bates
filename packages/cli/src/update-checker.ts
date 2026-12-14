@@ -1,14 +1,21 @@
 import { execFile } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSemver } from '@bureauhaus/release';
 import { z } from 'zod';
+import {
+  LINUX_SERVICE_UNIT,
+  MACOS_SERVICE_LABEL,
+  WINDOWS_TASK_NAME,
+  resolveServicePaths,
+} from './service-cli.js';
 
 export const DEFAULT_REPO_SLUG = 'davicorpindy/bureauhaus';
 export const DEFAULT_UPDATE_TIMEOUT_MS = 3_000;
-export const UPDATE_CHECK_CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
+export const UPDATE_CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 export const NPM_PACKAGE_NAME = '@bureauhaus/cli';
 
 export type UpdateCheckSource = 'cache' | 'network' | 'disabled' | 'error';
@@ -47,6 +54,8 @@ export type CommandRunner = (
 
 export interface RunSelfUpdateOptions {
   checkOnly?: boolean | undefined;
+  noLink?: boolean | undefined;
+  noRestart?: boolean | undefined;
   cwd?: string | undefined;
   currentVersion: string;
   cachePath?: string | undefined;
@@ -54,6 +63,8 @@ export interface RunSelfUpdateOptions {
   env?: NodeJS.ProcessEnv | undefined;
   fetchFn?: typeof fetch | undefined;
   runCmd?: CommandRunner | undefined;
+  restartServiceFn?: (() => Promise<boolean>) | undefined;
+  nowMs?: number | undefined;
   stdout?: ((line: string) => void) | undefined;
   stderr?: ((line: string) => void) | undefined;
 }
@@ -63,6 +74,10 @@ export interface RunSelfUpdateResult {
   mode: InstallMode;
   check: UpdateCheckResult;
   updated: boolean;
+  new_version?: string | undefined;
+  linked?: boolean | undefined;
+  restarted?: boolean | undefined;
+  warnings?: string[] | undefined;
 }
 
 const UpdateCacheSchema = z.object({
@@ -75,8 +90,17 @@ const UpdateCacheSchema = z.object({
 
 const GithubLatestReleaseSchema = z.object({
   tag_name: z.string().min(1),
-  html_url: z.string().min(1).optional(),
+  html_url: z.string().min(1).nullish(),
 });
+
+const GithubReleaseItemSchema = z.object({
+  tag_name: z.string().min(1),
+  html_url: z.string().min(1).nullish(),
+  draft: z.boolean().optional(),
+  prerelease: z.boolean().optional(),
+});
+
+const GithubReleasesListSchema = z.array(GithubReleaseItemSchema);
 
 function normalizeVersion(raw: string): string {
   return raw.trim().replace(/^v/i, '');
@@ -163,18 +187,48 @@ export function shouldSkipBackgroundUpdateNotice(
   );
 }
 
+export function resolveGlobalUpdateCachePath(
+  overridePath?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const trimmedOverride = overridePath?.trim();
+  if (trimmedOverride) {
+    return trimmedOverride;
+  }
+  const envPath = env.BUREAUHAUS_UPDATE_CACHE_FILE?.trim();
+  if (envPath) {
+    return envPath;
+  }
+  return path.join(os.homedir(), '.bureauhaus', 'update-check.json');
+}
+
+export function resolveUpdateCacheTtlMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env.BUREAUHAUS_UPDATE_CHECK_TTL_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) {
+    return UPDATE_CHECK_CACHE_TTL_MS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return UPDATE_CHECK_CACHE_TTL_MS;
+  }
+  return parsed;
+}
+
 export function formatUpdateNotice(result: UpdateCheckResult): string | null {
   if (!result.update_available || !result.latest_version) {
     return null;
   }
   const latest = normalizeVersion(result.latest_version);
-  return `Notice: Bureauhaus v${latest} is available (current: v${normalizeVersion(result.current_version)}). Run "bureauhaus update" to upgrade.`;
+  return `Notice: Bureauhaus v${latest} is available (current: v${normalizeVersion(result.current_version)}). Run "b8s update" (or "bureauhaus update") to upgrade.`;
 }
 
 async function readFreshCache(
   cachePath: string,
   currentVersion: string,
   nowMs: number,
+  env: NodeJS.ProcessEnv,
 ): Promise<UpdateCheckResult | null> {
   try {
     const raw = await fs.readFile(cachePath, 'utf8');
@@ -184,11 +238,12 @@ async function readFreshCache(
       return null;
     }
 
+    const ttlMs = resolveUpdateCacheTtlMs(env);
     const checkedAtMs = Date.parse(parsed.data.checked_at);
     if (
       Number.isNaN(checkedAtMs) ||
       nowMs - checkedAtMs < 0 ||
-      nowMs - checkedAtMs >= UPDATE_CHECK_CACHE_TTL_MS
+      nowMs - checkedAtMs >= ttlMs
     ) {
       return null;
     }
@@ -245,8 +300,8 @@ async function writeCacheAtomically(
 }
 
 /**
- * Checks GitHub Releases for a newer Bureauhaus version with a 24h file cache,
- * strict timeout, and fail-silent offline handling.
+ * Checks GitHub Releases for a newer Bureauhaus version with a configurable
+ * file cache (default 6h), prerelease fallback, strict timeout, and fail-silent handling.
  */
 export async function checkForUpdates(
   options: CheckForUpdatesOptions,
@@ -268,7 +323,7 @@ export async function checkForUpdates(
   }
 
   if (options.cachePath) {
-    const cached = await readFreshCache(options.cachePath, normalizedCurrent, nowMs);
+    const cached = await readFreshCache(options.cachePath, normalizedCurrent, nowMs, env);
     if (cached !== null) {
       return cached;
     }
@@ -277,48 +332,102 @@ export async function checkForUpdates(
   const repoSlug = options.repoSlug ?? DEFAULT_REPO_SLUG;
   const fetchFn = options.fetchFn ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
-  const url = `https://api.github.com/repos/${repoSlug}/releases/latest`;
+  const baseUrl = `https://api.github.com/repos/${repoSlug}`;
+  const requestHeaders = {
+    'User-Agent': 'bureauhaus-cli',
+    Accept: 'application/vnd.github+json',
+  };
+
+  const makeErrorResult = (): UpdateCheckResult => ({
+    current_version: normalizedCurrent,
+    latest_version: null,
+    update_available: false,
+    release_url: null,
+    checked_at: checkedAt,
+    source: 'error',
+  });
 
   try {
-    const response = await fetchFn(url, {
+    const response = await fetchFn(`${baseUrl}/releases/latest`, {
       method: 'GET',
-      headers: {
-        'User-Agent': 'bureauhaus-cli',
-        Accept: 'application/vnd.github+json',
-      },
+      headers: requestHeaders,
       signal: AbortSignal.timeout(timeoutMs),
     });
 
-    if (!response.ok) {
-      return {
-        current_version: normalizedCurrent,
-        latest_version: null,
-        update_available: false,
-        release_url: null,
-        checked_at: checkedAt,
-        source: 'error',
+    let latestCandidate: { version: string; releaseUrl: string | null } | null = null;
+    if (response.ok) {
+      const payload: unknown = await response.json();
+      const parsed = GithubLatestReleaseSchema.safeParse(payload);
+      if (!parsed.success) {
+        return makeErrorResult();
+      }
+      latestCandidate = {
+        version: normalizeVersion(parsed.data.tag_name),
+        releaseUrl: parsed.data.html_url ?? null,
       };
+    } else if (response.status !== 404) {
+      return makeErrorResult();
     }
 
-    const payload: unknown = await response.json();
-    const parsed = GithubLatestReleaseSchema.safeParse(payload);
-    if (!parsed.success) {
-      return {
-        current_version: normalizedCurrent,
-        latest_version: null,
-        update_available: false,
-        release_url: null,
-        checked_at: checkedAt,
-        source: 'error',
-      };
+    const isPrereleaseCurrent = normalizedCurrent.includes('-');
+    const shouldQueryReleasesList =
+      latestCandidate === null ||
+      (isPrereleaseCurrent && !isNewerSemver(normalizedCurrent, latestCandidate.version));
+
+    if (shouldQueryReleasesList) {
+      try {
+        const listResponse = await fetchFn(`${baseUrl}/releases?per_page=10`, {
+          method: 'GET',
+          headers: requestHeaders,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!listResponse.ok) {
+          if (latestCandidate === null) {
+            return makeErrorResult();
+          }
+        } else {
+          const listPayload: unknown = await listResponse.json();
+          const parsedList = GithubReleasesListSchema.safeParse(listPayload);
+          if (!parsedList.success) {
+            if (latestCandidate === null) {
+              return makeErrorResult();
+            }
+          } else {
+            let best: { version: string; releaseUrl: string | null } | null = latestCandidate;
+            for (const item of parsedList.data) {
+              if (item.draft === true) {
+                continue;
+              }
+              const tagVersion = normalizeVersion(item.tag_name);
+              try {
+                parseSemver(tagVersion);
+              } catch {
+                continue;
+              }
+              if (best === null || isNewerSemver(best.version, tagVersion)) {
+                best = {
+                  version: tagVersion,
+                  releaseUrl: item.html_url ?? null,
+                };
+              }
+            }
+            latestCandidate = best;
+          }
+        }
+      } catch {
+        if (latestCandidate === null) {
+          return makeErrorResult();
+        }
+      }
     }
 
-    const latestVersion = normalizeVersion(parsed.data.tag_name);
+    const latestVersion = latestCandidate?.version ?? null;
     const result: UpdateCheckResult = {
       current_version: normalizedCurrent,
       latest_version: latestVersion,
-      update_available: isNewerSemver(normalizedCurrent, latestVersion),
-      release_url: parsed.data.html_url ?? null,
+      update_available:
+        latestVersion !== null && isNewerSemver(normalizedCurrent, latestVersion),
+      release_url: latestCandidate?.releaseUrl ?? null,
       checked_at: checkedAt,
       source: 'network',
     };
@@ -329,14 +438,7 @@ export async function checkForUpdates(
 
     return result;
   } catch {
-    return {
-      current_version: normalizedCurrent,
-      latest_version: null,
-      update_available: false,
-      release_url: null,
-      checked_at: checkedAt,
-      source: 'error',
-    };
+    return makeErrorResult();
   }
 }
 
@@ -359,6 +461,34 @@ function isBureauhausGitDir(dir: string): boolean {
   }
 }
 
+function readBureauhausPackageVersion(
+  pkgPath: string,
+  requireNameMatch: boolean,
+): string | null {
+  try {
+    if (!fsSync.existsSync(pkgPath)) {
+      return null;
+    }
+    const pkg = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    if (
+      requireNameMatch &&
+      pkg.name !== 'bureauhaus' &&
+      pkg.name !== NPM_PACKAGE_NAME
+    ) {
+      return null;
+    }
+    if (typeof pkg.version === 'string' && pkg.version.trim().length > 0) {
+      return normalizeVersion(pkg.version);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function findBureauhausRepoFromModule(): string | null {
   let cursor = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i += 1) {
@@ -372,6 +502,46 @@ function findBureauhausRepoFromModule(): string | null {
     cursor = parent;
   }
   return null;
+}
+
+/**
+ * Resolves the installed Bureauhaus version from the repository root (or packaged
+ * `package.json`), falling back to `fallback` if unavailable.
+ */
+export function resolveInstalledVersion(
+  fallback = '0.0.0-dev',
+  startDir?: string,
+): string {
+  if (startDir === undefined) {
+    const repoDir = findBureauhausRepoFromModule();
+    if (repoDir !== null) {
+      const repoVersion = readBureauhausPackageVersion(
+        path.join(repoDir, 'package.json'),
+        false,
+      );
+      if (repoVersion !== null) {
+        return repoVersion;
+      }
+    }
+  }
+
+  let cursor = startDir ?? path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i += 1) {
+    const version = readBureauhausPackageVersion(
+      path.join(cursor, 'package.json'),
+      true,
+    );
+    if (version !== null) {
+      return version;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+
+  return fallback;
 }
 
 /**
@@ -410,8 +580,77 @@ export const defaultCommandRunner: CommandRunner = (
     });
   });
 
+async function restartInstalledService(
+  runCmd: CommandRunner,
+  onWarning: (warning: string) => void,
+  cwd: string,
+): Promise<boolean> {
+  const platform = process.platform;
+  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') {
+    return false;
+  }
+
+  const paths = resolveServicePaths({ platform });
+  if (!fsSync.existsSync(paths.unitPath)) {
+    return false;
+  }
+
+  if (platform === 'darwin') {
+    const uid = process.getuid?.();
+    if (uid === undefined) {
+      return false;
+    }
+    const serviceTarget = `gui/${String(uid)}/${MACOS_SERVICE_LABEL}`;
+    const probe = await runCmd('launchctl', ['print', serviceTarget], cwd);
+    if (probe.exitCode !== 0) {
+      return false;
+    }
+    const restart = await runCmd('launchctl', ['kickstart', '-k', serviceTarget], cwd);
+    if (restart.exitCode !== 0) {
+      onWarning(
+        `Warning: launchctl kickstart -k ${serviceTarget} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  if (platform === 'linux') {
+    const probe = await runCmd('systemctl', ['--user', 'is-active', LINUX_SERVICE_UNIT], cwd);
+    if (probe.exitCode !== 0) {
+      return false;
+    }
+    const restart = await runCmd('systemctl', ['--user', 'restart', LINUX_SERVICE_UNIT], cwd);
+    if (restart.exitCode !== 0) {
+      onWarning(
+        `Warning: systemctl --user restart ${LINUX_SERVICE_UNIT} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  const probe = await runCmd(
+    'schtasks.exe',
+    ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
+    cwd,
+  );
+  if (probe.exitCode !== 0) {
+    return false;
+  }
+  await runCmd('schtasks.exe', ['/End', '/TN', WINDOWS_TASK_NAME], cwd);
+  const restart = await runCmd('schtasks.exe', ['/Run', '/TN', WINDOWS_TASK_NAME], cwd);
+  if (restart.exitCode !== 0) {
+    onWarning(
+      `Warning: schtasks.exe /Run /TN ${WINDOWS_TASK_NAME} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
+    );
+    return false;
+  }
+  return true;
+}
+
 /**
- * Runs `bureauhaus update [--check]` across git-clone and npm installs.
+ * Runs `bureauhaus update [--check] [--no-link] [--no-restart]` across git-clone and npm installs.
  */
 export async function runSelfUpdate(
   options: RunSelfUpdateOptions,
@@ -420,14 +659,18 @@ export async function runSelfUpdate(
   const stdout = options.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
   const stderr = options.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const runCmd = options.runCmd ?? defaultCommandRunner;
+  const env = options.env ?? process.env;
   const mode = detectInstallMode(options.cwd);
+  const npmCmd =
+    options.runCmd === undefined && process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
   const check = await checkForUpdates({
     currentVersion: options.currentVersion,
     cachePath: options.cachePath,
     repoSlug: options.repoSlug,
-    env: options.env,
+    env,
     fetchFn: options.fetchFn,
+    nowMs: options.nowMs,
   });
 
   if (options.checkOnly) {
@@ -455,6 +698,59 @@ export async function runSelfUpdate(
     };
   }
 
+  const warnings: string[] = [];
+  const normalizedCurrent = normalizeVersion(options.currentVersion);
+  const isTestEnv =
+    env.VITEST === 'true' ||
+    env.NODE_ENV === 'test' ||
+    process.env.VITEST === 'true' ||
+    process.env.NODE_ENV === 'test';
+
+  const maybeRestartService = async (serviceCwd: string): Promise<boolean> => {
+    if (options.noRestart) {
+      return false;
+    }
+    if (options.restartServiceFn === undefined && isTestEnv) {
+      return false;
+    }
+    try {
+      const didRestart = options.restartServiceFn
+        ? await options.restartServiceFn()
+        : await restartInstalledService(
+            runCmd,
+            (warning) => {
+              warnings.push(warning);
+              stderr(warning);
+            },
+            serviceCwd,
+          );
+      if (didRestart) {
+        stdout('Restarted Bureauhaus background OS service.');
+      }
+      return didRestart;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const warning = `Warning: failed to restart Bureauhaus OS service: ${detail}`;
+      warnings.push(warning);
+      stderr(warning);
+      return false;
+    }
+  };
+
+  const refreshCacheAfterUpdate = async (newVersion: string): Promise<void> => {
+    if (!options.cachePath) {
+      return;
+    }
+    await writeCacheAtomically(options.cachePath, {
+      current_version: newVersion,
+      latest_version: newVersion,
+      update_available: false,
+      release_url: check.release_url,
+      checked_at: new Date(options.nowMs ?? Date.now()).toISOString(),
+      source: 'network',
+    });
+  };
+
   if (mode === 'git-clone') {
     const repoCwd =
       options.cwd !== undefined ? cwd : (findBureauhausRepoFromModule() ?? cwd);
@@ -475,9 +771,9 @@ export async function runSelfUpdate(
 
     const steps: ReadonlyArray<[string, string[]]> = [
       ['git', ['pull', '--ff-only']],
-      ['npm', ['install']],
-      ['npm', ['run', 'build']],
-      ['npm', ['run', 'build:web']],
+      [npmCmd, ['install']],
+      [npmCmd, ['run', 'build']],
+      [npmCmd, ['run', 'build:web']],
     ];
 
     for (const [cmd, args] of steps) {
@@ -490,13 +786,54 @@ export async function runSelfUpdate(
       }
     }
 
+    let linked = false;
+    if (!options.noLink) {
+      stdout(`Running: ${npmCmd} link --workspace=${NPM_PACKAGE_NAME}`);
+      const linkRes = await runCmd(
+        npmCmd,
+        ['link', `--workspace=${NPM_PACKAGE_NAME}`],
+        repoCwd,
+      );
+      if (linkRes.exitCode !== 0) {
+        const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.`;
+        warnings.push(warning);
+        stderr(warning);
+      } else {
+        linked = true;
+      }
+    }
+
+    const diskVersion = readBureauhausPackageVersion(
+      path.join(repoCwd, 'package.json'),
+      false,
+    );
+    const newVersion =
+      diskVersion && (diskVersion !== normalizedCurrent || !check.update_available)
+        ? diskVersion
+        : (check.latest_version ?? diskVersion ?? normalizedCurrent);
+
+    await refreshCacheAfterUpdate(newVersion);
+    const restarted = await maybeRestartService(repoCwd);
+
     stdout('Bureauhaus git-clone installation updated and rebuilt.');
-    return { exitCode: 0, mode, check, updated: true };
+    stdout(
+      `Updated to v${newVersion}. Restart any open MCP or serve sessions to load the new build.`,
+    );
+    return {
+      exitCode: 0,
+      mode,
+      check,
+      updated: true,
+      new_version: newVersion,
+      linked,
+      restarted,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
   }
 
-  stdout(`Running: npm install -g ${NPM_PACKAGE_NAME}@latest`);
+  stdout(`Running: ${npmCmd} install -g ${NPM_PACKAGE_NAME}@latest`);
   const npmRes = await runCmd(
-    'npm',
+    npmCmd,
     ['install', '-g', `${NPM_PACKAGE_NAME}@latest`],
     cwd,
   );
@@ -506,6 +843,21 @@ export async function runSelfUpdate(
     return { exitCode: npmRes.exitCode || 1, mode, check, updated: false };
   }
 
+  const newVersion = check.latest_version ?? normalizedCurrent;
+  await refreshCacheAfterUpdate(newVersion);
+  const restarted = await maybeRestartService(cwd);
+
   stdout(`Updated ${NPM_PACKAGE_NAME} to latest.`);
-  return { exitCode: 0, mode, check, updated: true };
+  stdout(
+    `Updated to v${newVersion}. Restart any open MCP or serve sessions to load the new build.`,
+  );
+  return {
+    exitCode: 0,
+    mode,
+    check,
+    updated: true,
+    new_version: newVersion,
+    restarted,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

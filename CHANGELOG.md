@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.1-dev]
+
+### CLI Shorthand & Self-Update (`t_064`, `t_065`, `t_066`, `t_067`)
+- **`b8s` CLI Shorthand (`t_064`)**: Exposed `b8s` as a first-class binary alias alongside `bureauhaus` in `@bureauhaus/cli`, CLI `--help`, and `README.md`.
+- **Effortless One-Command `b8s update` & Periodic Live Surfacing (`t_065`, `t_066`, `t_067`)**:
+  - `b8s update` / `bureauhaus update` pulls cleanly, installs dependencies, builds TypeScript & Web bundles, refreshes global `npm link --workspace=@bureauhaus/cli` shims best-effort, restarts any installed OS service cleanly, and clears stale update caches.
+  - Fixed `resolveInstalledVersion()` to report the real root `package.json` version (`0.9.1-dev`), added prerelease-aware `/releases?per_page=10` GitHub checks, and scheduled 6h periodic checks in `runServe` broadcasting `update.available` over SSE.
+  - Surfaced cached `_update` metadata on MCP `board_snapshot` / `next_task` plus the **Update Notice** rule in compiled harness contracts, and upgraded `UpdateBanner` with `b8s update`, a one-click **Ask Agent** prompt copy button, live `update.available` SSE updates, and 30-min periodic `/api/health` checks.
+
 ## [0.9.0-dev]
 
 ### Windows & Onboarding (`#6`, `#7`, `#8`, `#9`, `#10`)

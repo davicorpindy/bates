@@ -61,12 +61,15 @@ import { runServiceCommand } from './service-cli.js';
 import {
   checkForUpdates,
   formatUpdateNotice,
+  resolveGlobalUpdateCachePath,
+  resolveInstalledVersion,
+  resolveUpdateCacheTtlMs,
   runSelfUpdate,
   shouldSkipBackgroundUpdateNotice,
   type UpdateCheckResult,
 } from './update-checker.js';
 
-export const BUREAUHAUS_CLI_VERSION = BUREAUHAUS_CORE_VERSION;
+export const BUREAUHAUS_CLI_VERSION = resolveInstalledVersion(BUREAUHAUS_CORE_VERSION);
 export const BUREAUHAUS_PACKAGES = {
   core: BUREAUHAUS_CORE_VERSION,
   export: BUREAUHAUS_EXPORT_VERSION,
@@ -317,16 +320,23 @@ async function runServe(
     registeredProject = registered.project;
   }
 
+  const installedVersion = resolveInstalledVersion(BUREAUHAUS_CORE_VERSION);
+  const updateCachePath = resolveGlobalUpdateCachePath();
   let latestUpdateStatus: UpdateCheckResult | null = null;
-  if (!shouldSkipBackgroundUpdateNotice()) {
-    const updateCachePath = path.join(path.dirname(dbPath), 'update-check.json');
+  let updateCheckTimer: NodeJS.Timeout | null = null;
+
+  let server: BureauhausServer | undefined;
+  const runBackgroundUpdateCheck = (emitStdoutNotice: boolean): void => {
     void checkForUpdates({
-      currentVersion: BUREAUHAUS_CLI_VERSION,
+      currentVersion: installedVersion,
       cachePath: updateCachePath,
     })
       .then((res) => {
         latestUpdateStatus = res;
-        if (!values.quiet) {
+        if (res.update_available) {
+          server?.broadcastCustomEvent('update.available', res);
+        }
+        if (emitStdoutNotice && !values.quiet) {
           const notice = formatUpdateNotice(res);
           if (notice) {
             stdout(notice);
@@ -334,9 +344,8 @@ async function runServe(
         }
       })
       .catch(() => undefined);
-  }
+  };
 
-  let server: BureauhausServer | undefined;
   const mcpHandler = registryEnabled
     ? undefined
     : createStatelessHttpMcpHandler(store, {
@@ -351,7 +360,7 @@ async function runServe(
     host: values.host,
     port,
     bearerToken,
-    version: BUREAUHAUS_CLI_VERSION,
+    version: installedVersion,
     getUpdateStatus: () => latestUpdateStatus,
     mcpHandler,
     mcpHandlerFactory: registryEnabled
@@ -372,6 +381,13 @@ async function runServe(
 
   try {
     const address = await server.start();
+    if (!shouldSkipBackgroundUpdateNotice()) {
+      runBackgroundUpdateCheck(true);
+      updateCheckTimer = setInterval(() => {
+        runBackgroundUpdateCheck(false);
+      }, resolveUpdateCacheTtlMs());
+      updateCheckTimer.unref();
+    }
     if (!values.quiet) {
       stdout(`Bureauhaus server listening on ${address.url}`);
       if (staticDir) {
@@ -385,6 +401,10 @@ async function runServe(
     await waitForShutdownSignal(signal);
     return 0;
   } finally {
+    if (updateCheckTimer !== null) {
+      clearInterval(updateCheckTimer);
+      updateCheckTimer = null;
+    }
     await Promise.allSettled([server.stop(), store.close()]);
   }
 }
@@ -808,9 +828,9 @@ async function runStatus(
       );
     }
     if (!shouldSkipBackgroundUpdateNotice()) {
-      const updateCachePath = path.join(path.dirname(dbPath), 'update-check.json');
+      const updateCachePath = resolveGlobalUpdateCachePath();
       const updateResult = await checkForUpdates({
-        currentVersion: BUREAUHAUS_CLI_VERSION,
+        currentVersion: resolveInstalledVersion(BUREAUHAUS_CORE_VERSION),
         cachePath: updateCachePath,
         timeoutMs: 1_500,
       }).catch(() => null);
@@ -918,6 +938,9 @@ async function runUpdateCommand(
     strict: true,
     options: {
       check: { type: 'boolean', default: false },
+      'no-link': { type: 'boolean', default: false },
+      'no-restart': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
     },
   });
 
@@ -927,12 +950,17 @@ async function runUpdateCommand(
 
   const result = await runSelfUpdate({
     checkOnly: values.check,
+    noLink: values['no-link'],
+    noRestart: values['no-restart'],
     cwd,
-    currentVersion: BUREAUHAUS_CLI_VERSION,
-    cachePath: path.resolve(cwd, '.bureauhaus', 'update-check.json'),
-    stdout,
-    stderr,
+    currentVersion: resolveInstalledVersion(BUREAUHAUS_CORE_VERSION),
+    cachePath: resolveGlobalUpdateCachePath(),
+    stdout: values.json ? () => undefined : stdout,
+    stderr: values.json ? () => undefined : stderr,
   });
+  if (values.json) {
+    stdout(JSON.stringify(result, null, 2));
+  }
   return result.exitCode;
 }
 

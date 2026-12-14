@@ -64,7 +64,11 @@ import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import { SetupGuideModal } from './components/SetupGuideModal.js';
-import { UpdateBanner } from './components/UpdateBanner.js';
+import {
+  UPDATE_CLI_COMMAND,
+  UpdateBanner,
+  formatVersionTag,
+} from './components/UpdateBanner.js';
 import type { WorkMetricsCardInput } from './components/WorkMetricsBadge.js';
 import {
   STORAGE_AUTH_TOKEN_KEY,
@@ -82,6 +86,7 @@ type ThemeMode = 'dark' | 'light';
 const STORAGE_THEME = 'bureauhaus.theme';
 const STORAGE_RGB_FRINGE = 'bureauhaus.rgb_fringe';
 const STORAGE_BASE_URL = 'bureauhaus.api_base_url';
+const HEALTH_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 function readStorage(key: string, fallback: string): string {
   if (typeof window === 'undefined') {
@@ -304,6 +309,7 @@ export function App() {
   const [decisionsRefreshSeq, setDecisionsRefreshSeq] = useState<number>(0);
   const [releasesRefreshSeq, setReleasesRefreshSeq] = useState<number>(0);
   const activeProjectKeyRef = useRef<string>('default');
+  const notifiedUpdateVersionRef = useRef<string | null>(null);
   const loadBoardRef = useRef<
     (
       targetProjectId?: string | null,
@@ -399,6 +405,25 @@ export function App() {
   const showToast = useCallback((kind: 'error' | 'info', text: string) => {
     setToastMessage({ kind, text });
   }, []);
+
+  const applyDiscoveredUpdateInfo = useCallback(
+    (nextUpdate: HealthStatusUpdate | null, options?: { toast?: boolean }) => {
+      setUpdateInfo(nextUpdate);
+      if (nextUpdate?.update_available && nextUpdate.latest_version) {
+        const versionTag = formatVersionTag(nextUpdate.latest_version);
+        if (versionTag && notifiedUpdateVersionRef.current !== versionTag) {
+          notifiedUpdateVersionRef.current = versionTag;
+          if (options?.toast) {
+            showToast(
+              'info',
+              `Update ${versionTag} available — run ${UPDATE_CLI_COMMAND}`,
+            );
+          }
+        }
+      }
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     if (!toastMessage) {
@@ -565,6 +590,7 @@ export function App() {
     setInitialServerVersion(null);
     setLatestServerVersion(null);
     setUpdateInfo(null);
+    notifiedUpdateVersionRef.current = null;
     void loadWorkspace();
     // Initial load and whenever API base URL changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -575,8 +601,9 @@ export function App() {
       return;
     }
     let cancelled = false;
-    void fetchHealthStatus(apiBaseUrl)
-      .then((health) => {
+    const checkHealth = async (notifyOnNewUpdate: boolean) => {
+      try {
+        const health = await fetchHealthStatus(apiBaseUrl);
         if (cancelled) {
           return;
         }
@@ -586,15 +613,24 @@ export function App() {
           setInitialServerVersion((prev) => prev ?? trimmedVersion);
           setLatestServerVersion((prev) => prev ?? trimmedVersion);
         }
-        setUpdateInfo(health.update ?? null);
-      })
-      .catch(() => {
+        applyDiscoveredUpdateInfo(health.update ?? null, {
+          toast: notifyOnNewUpdate,
+        });
+      } catch {
         // /api/health may be temporarily unreachable or omitted in preview
-      });
+      }
+    };
+
+    void checkHealth(false);
+    const recheckTimer = window.setInterval(() => {
+      void checkHealth(true);
+    }, HEALTH_RECHECK_INTERVAL_MS);
+
     return () => {
       cancelled = true;
+      window.clearInterval(recheckTimer);
     };
-  }, [apiBaseUrl, connectionMode === 'preview']);
+  }, [apiBaseUrl, applyDiscoveredUpdateInfo, connectionMode === 'preview']);
 
   useEffect(() => {
     if (connectionMode === 'preview') {
@@ -654,6 +690,9 @@ export function App() {
       onProjectEvent: (projectEvent) => {
         void handleProjectSseEvent(projectEvent);
       },
+      onUpdateAvailable: (info) => {
+        applyDiscoveredUpdateInfo(info, { toast: true });
+      },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
       },
@@ -670,6 +709,7 @@ export function App() {
     };
   }, [
     apiBaseUrl,
+    applyDiscoveredUpdateInfo,
     loadedProjectKey,
     connectionMode === 'preview',
     handleProjectSseEvent,

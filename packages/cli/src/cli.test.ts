@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
-import { runCli } from './index.js';
+import { createBureauhausServer } from '@bureauhaus/server';
+import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
+import { resolveInstalledVersion } from './update-checker.js';
 
 const tempDirs: string[] = [];
 const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
@@ -503,7 +505,9 @@ describe('@bureauhaus/cli', () => {
 
     const verRes = await execCli(['--version'], workDir);
     expect(verRes.code).toBe(0);
-    expect(verRes.stdout[0]).toBe('0.1.0-dev');
+    expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
+    expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
+    expect(verRes.stdout[0]).toBe('0.9.1-dev');
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -749,5 +753,121 @@ describe('@bureauhaus/cli', () => {
     const helpRes = await execCli(['--help'], workDir);
     expect(helpRes.code).toBe(0);
     expect(helpRes.stdout.join('\n')).toContain('b8s');
+  });
+
+  it('supports update --check --json --no-link --no-restart via runCli and broadcasts update.available SSE', async () => {
+    const workDir = await makeTempDir();
+    const cachePath = path.join(workDir, 'global-update-cache.json');
+    await fs.writeFile(
+      cachePath,
+      JSON.stringify({
+        current_version: BUREAUHAUS_CLI_VERSION,
+        latest_version: '0.10.0-rc.1',
+        update_available: true,
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0-rc.1',
+        checked_at: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+
+    const prevDisable = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+    delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cachePath;
+    try {
+      const jsonRes = await execCli(
+        ['update', '--check', '--no-link', '--no-restart', '--json'],
+        workDir,
+      );
+      expect(jsonRes.code).toBe(0);
+      expect(jsonRes.stderr).toEqual([]);
+      const parsed = JSON.parse(jsonRes.stdout.join('\n')) as {
+        exitCode: number;
+        updated: boolean;
+        check: {
+          current_version: string;
+          latest_version: string | null;
+          update_available: boolean;
+          source: string;
+        };
+      };
+      expect(parsed.exitCode).toBe(0);
+      expect(parsed.updated).toBe(false);
+      expect(parsed.check.current_version).toBe(BUREAUHAUS_CLI_VERSION);
+      expect(parsed.check.latest_version).toBe('0.10.0-rc.1');
+      expect(parsed.check.update_available).toBe(true);
+      expect(parsed.check.source).toBe('cache');
+    } finally {
+      if (prevDisable !== undefined) {
+        process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevDisable;
+      } else {
+        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+      }
+      if (prevCacheFile !== undefined) {
+        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+      } else {
+        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+      }
+    }
+
+    // Verify BureauhausServer.broadcastCustomEvent emits `update.available` over /api/events SSE
+    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+    const artifactsDir = path.join(workDir, '.bureauhaus', 'artifacts');
+    await fs.mkdir(artifactsDir, { recursive: true });
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const server = createBureauhausServer({
+      store,
+      artifactsDir,
+      port: 0,
+      bearerToken: 'sse-update-token',
+      version: BUREAUHAUS_CLI_VERSION,
+      enableProjectRegistry: false,
+    });
+    const sseAbort = new AbortController();
+    try {
+      const addr = await server.start();
+      const healthRes = await fetch(`${addr.url}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.9.1-dev' });
+
+      const sseRes = await fetch(`${addr.url}/api/events`, {
+        headers: { Authorization: 'Bearer sse-update-token' },
+        signal: sseAbort.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      let buffer = '';
+      // Wait for initial `: connected` / `hello` frame before broadcasting custom event
+      while (!buffer.includes('event: hello')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+
+      server.broadcastCustomEvent('update.available', {
+        current_version: '0.9.1-dev',
+        latest_version: '0.10.0',
+        update_available: true,
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
+        checked_at: new Date().toISOString(),
+        source: 'network',
+      });
+
+      while (!buffer.includes('event: update.available')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(buffer).toContain('event: update.available');
+      expect(buffer).toContain('"latest_version":"0.10.0"');
+    } finally {
+      sseAbort.abort();
+      await Promise.allSettled([server.stop(), store.close()]);
+    }
   });
 });
