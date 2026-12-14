@@ -856,7 +856,10 @@ export function renderIsoWallPixelText(
         if (!line) continue;
         for (let col = 0; col < 3; col += 1) {
           if (line[col] !== '#') continue;
-          const u = uStart + (cursorCol + col) * pixelSizeTiles;
+          const u =
+            wall === 'NW'
+              ? uStart + (cursorCol + col) * pixelSizeTiles
+              : uStart + textWidthTiles - (cursorCol + col + 1) * pixelSizeTiles;
           const z = zBottomPx + (4 - row) * pixelHeightPx;
           const quad = wallRectToIsoQuad(
             wall,

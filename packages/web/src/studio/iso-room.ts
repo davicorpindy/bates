@@ -48,7 +48,7 @@ export const ISO_STUDIO_WIDTH_TILES = 18;
 export const ISO_STUDIO_HEIGHT_TILES = 14;
 
 export const DEFAULT_ISO_CANVAS_WIDTH = 960;
-export const DEFAULT_ISO_CANVAS_HEIGHT = 560;
+export const DEFAULT_ISO_CANVAS_HEIGHT = 592;
 
 export type IsoWallSide = 'NW' | 'NE';
 
@@ -561,7 +561,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
     { wall: 'NW', startTile: 4.95, zBottomPx: 26, text: 'CORE', color: coreRamp.base },
     { wall: 'NW', startTile: 10.15, zBottomPx: 26, text: 'QA', color: qaRamp.base },
     { wall: 'NW', startTile: 15.15, zBottomPx: 26, text: 'ART', color: artRamp.base },
-    { wall: 'NE', startTile: 11.45, zBottomPx: 26, text: 'SND', color: soundRamp.base },
+    { wall: 'NE', startTile: 11.54, zBottomPx: 26, text: 'SND', color: soundRamp.base },
   ];
 
   const partitions: IsoPartitionSegment[] = [
@@ -777,7 +777,7 @@ export function getDefaultIsoRoomMetrics(
     ((layout.widthTiles + layout.heightTiles) * ISO_HALF_H +
       ISO_WALL_HEIGHT_PX +
       ISO_SLAB_DEPTH_PX +
-      16) *
+      32) *
     scale;
 
   const canvasWidth =

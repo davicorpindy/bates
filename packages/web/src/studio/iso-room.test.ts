@@ -13,6 +13,7 @@ import {
   drawIsoFloorLightPool,
   gridToIso,
   isoToGrid,
+  renderIsoWallPixelText,
 } from './iso-math.js';
 import {
   ISO_STUDIO_HEIGHT_TILES,
@@ -394,10 +395,111 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
       }
     }
 
-    // Check centered 1x metrics fit comfortably around 960x560
+    // Check centered 1x metrics fit comfortably around 960x592
     const metrics = getDefaultIsoRoomMetrics(layout);
     expect(metrics.canvasWidth).toBe(960);
-    expect(metrics.canvasHeight).toBe(560);
+    expect(metrics.canvasHeight).toBe(592);
+  });
+
+  it('maintains top apex headroom and bottom slab+shadow bounds across scale 1, 2, and 3', () => {
+    const layout = createDefaultIsoStudioLayout();
+
+    for (const scale of [1, 2, 3] as const) {
+      const metrics = getDefaultIsoRoomMetrics(layout, { scale });
+      const wallHeight = ISO_WALL_HEIGHT_PX * scale;
+      const wallThickTiles = (ISO_WALL_THICKNESS_PX / ISO_HALF_W) * scale;
+
+      // Clean headroom above (0, 0) wall height and outer coping apex
+      expect(metrics.originY - wallHeight).toBeGreaterThanOrEqual(10 * scale);
+      const outerZeroApex = gridToIso(
+        -wallThickTiles,
+        -wallThickTiles,
+        wallHeight,
+        metrics.originX,
+        metrics.originY,
+      );
+      expect(outerZeroApex.sy).toBeGreaterThanOrEqual(6 * scale);
+
+      const layoutCornerApex = gridToIso(
+        layout.interiorMinGx * scale - wallThickTiles,
+        layout.interiorMinGy * scale - wallThickTiles,
+        wallHeight,
+        metrics.originX,
+        metrics.originY,
+      );
+      expect(layoutCornerApex.sy).toBeGreaterThanOrEqual(10 * scale);
+
+      // Bottom (widthTiles, heightTiles) slab + deepest drop shadow layer stays inside canvasHeight
+      const bottomShadow = gridToIso(
+        (layout.widthTiles + 0.38) * scale,
+        (layout.heightTiles + 0.38) * scale,
+        -(ISO_SLAB_DEPTH_PX + 10) * scale,
+        metrics.originX,
+        metrics.originY,
+      );
+      expect(bottomShadow.sy).toBeLessThanOrEqual(metrics.canvasHeight);
+    }
+  });
+
+  it('renders wall pixel text left-to-right without mirroring on both NW and NE walls', () => {
+    const layout = createDefaultIsoStudioLayout();
+    const metrics = getDefaultIsoRoomMetrics(layout);
+    const textColor = '#2bb3a3';
+
+    const avgPolyX = (poly: RecordedPolygonFill) =>
+      poly.vertices.reduce((sum, v) => sum + v.x, 0) / poly.vertices.length;
+    const avgGroupX = (polys: readonly RecordedPolygonFill[]) =>
+      polys.reduce((sum, p) => sum + avgPolyX(p), 0) / polys.length;
+
+    for (const wall of ['NW', 'NE'] as const) {
+      const mock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      renderIsoWallPixelText(
+        mock.ctx,
+        wall,
+        wall === 'NW' ? 1 : 1,
+        wall === 'NW' ? 4.95 : 11.54,
+        26,
+        'SND',
+        textColor,
+        '#11151d',
+        'rgba(43, 179, 163, 0.25)',
+        metrics.originX,
+        metrics.originY,
+        0.11,
+        1.8,
+        metrics.bounds,
+      );
+      mock.assertAllInBounds();
+
+      const plaquePoly = mock.polygonFills[1]!;
+      const plaqueXs = plaquePoly.vertices.map((v) => v.x);
+      const plaqueMinX = Math.min(...plaqueXs);
+      const plaqueMaxX = Math.max(...plaqueXs);
+
+      const glyphPolys = mock.polygonFills.filter((p) => p.fillStyle === textColor);
+      // 'S' = 7 px, 'N' = 13 px, 'D' = 10 px => 30 pixel quads
+      expect(glyphPolys).toHaveLength(30);
+
+      for (const poly of glyphPolys) {
+        for (const v of poly.vertices) {
+          expect(v.x).toBeGreaterThanOrEqual(plaqueMinX);
+          expect(v.x).toBeLessThanOrEqual(plaqueMaxX);
+        }
+      }
+
+      const sPolys = glyphPolys.slice(0, 7);
+      const dPolys = glyphPolys.slice(20, 30);
+
+      // First glyph ('S') must be strictly to the left of last glyph ('D')
+      expect(avgGroupX(sPolys)).toBeLessThan(avgGroupX(dPolys));
+
+      // Within 'S', column 0 pixels (indices 2, 5) must be strictly left of column 2 pixels (indices 1, 4)
+      expect(avgPolyX(sPolys[2]!)).toBeLessThan(avgPolyX(sPolys[1]!));
+      expect(avgPolyX(sPolys[5]!)).toBeLessThan(avgPolyX(sPolys[4]!));
+
+      // Within 'D', column 0 pixel (index 2: row 1 col 0) must be strictly left of column 2 pixel (index 3: row 1 col 2)
+      expect(avgPolyX(dPolys[2]!)).toBeLessThan(avgPolyX(dPolys[3]!));
+    }
   });
 
   it('renders diorama shell, AO, and sculpted lighting across all presets with zero NaN, bounds violations, or lighting fillRects', () => {

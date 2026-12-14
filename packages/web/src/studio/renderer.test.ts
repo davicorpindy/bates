@@ -364,7 +364,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     for (const scale of [1, 2] as const) {
       const metrics = sim.getMetrics({ scale });
       expect(metrics.canvasWidth).toBe(960 * scale);
-      expect(metrics.canvasHeight).toBe(560 * scale);
+      expect(metrics.canvasHeight).toBe(592 * scale);
       const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
       sim.render(audited.ctx, { scale, hourOfDay: 18.25, showNameplates: true });
       audited.assertAllInBounds();
