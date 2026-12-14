@@ -1,9 +1,36 @@
-import { BUREAUHAUS_CORE_VERSION } from '@bureauhaus/core';
-import { BUREAUHAUS_EXPORT_VERSION } from '@bureauhaus/export';
-import { BUREAUHAUS_MCP_VERSION } from '@bureauhaus/mcp';
+#!/usr/bin/env node
+
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import {
+  BUREAUHAUS_CORE_VERSION,
+  DefaultDagEngine,
+  GitReceiptVerifier,
+  SqliteStore,
+  type ActorContext,
+} from '@bureauhaus/core';
+import {
+  BUREAUHAUS_EXPORT_VERSION,
+  exportBoard,
+  importBoard,
+  migrateProjectKanban,
+} from '@bureauhaus/export';
+import {
+  BUREAUHAUS_MCP_VERSION,
+  createStatelessHttpMcpHandler,
+  startStdioMcpServer,
+} from '@bureauhaus/mcp';
 import { BUREAUHAUS_POLICY_VERSION } from '@bureauhaus/policy';
 import { BUREAUHAUS_RELEASE_VERSION } from '@bureauhaus/release';
-import { BUREAUHAUS_SERVER_VERSION } from '@bureauhaus/server';
+import {
+  BUREAUHAUS_SERVER_VERSION,
+  createBureauhausServer,
+  generateBearerToken,
+  type BureauhausServer,
+} from '@bureauhaus/server';
 
 export const BUREAUHAUS_CLI_VERSION = BUREAUHAUS_CORE_VERSION;
 export const BUREAUHAUS_PACKAGES = {
@@ -14,3 +41,454 @@ export const BUREAUHAUS_PACKAGES = {
   mcp: BUREAUHAUS_MCP_VERSION,
   server: BUREAUHAUS_SERVER_VERSION,
 } as const;
+
+export interface CliIo {
+  cwd?: string | undefined;
+  stdout?: ((line: string) => void) | undefined;
+  stderr?: ((line: string) => void) | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+const DEFAULT_DB_REL = path.join('.bureauhaus', 'bureauhaus.db');
+const DEFAULT_ARTIFACTS_REL = path.join('.bureauhaus', 'artifacts');
+const DEFAULT_SERVER_HOST = '127.0.0.1';
+const DEFAULT_SERVER_PORT = 8767;
+
+const LOCAL_OPERATOR_ACTOR: ActorContext = {
+  actor_type: 'user',
+  actor_id: 'local-operator',
+};
+
+const HELP_TEXT = [
+  'Usage: bureauhaus <command> [options]',
+  '',
+  'Commands:',
+  '  init    Initialize a local .bureauhaus board database',
+  '  serve   Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
+  '  mcp     Start the MCP server over stdio',
+  '  export  Deterministically export board state to disk',
+  '  import  Import exported board files or migrate /project-kanban board.json',
+  '  status  Print terse board column counts and active leases',
+  '',
+  'Options:',
+  '  -h, --help     Show help',
+  '  -v, --version  Show version',
+].join('\n');
+
+function openStore(dbPath: string): SqliteStore {
+  return new SqliteStore(dbPath, {
+    dag_engine: new DefaultDagEngine(),
+    receipt_verifier: new GitReceiptVerifier(),
+  });
+}
+
+function parsePort(rawPort: string): number {
+  if (!/^\d+$/.test(rawPort.trim())) {
+    throw new Error(`Invalid port "${rawPort}": must be an integer between 0 and 65535`);
+  }
+  const port = Number(rawPort.trim());
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid port "${rawPort}": must be between 0 and 65535`);
+  }
+  return port;
+}
+
+function waitForShutdownSignal(
+  externalSignal: AbortSignal | undefined,
+  onExtraTrigger?: (trigger: () => void) => () => void,
+): Promise<void> {
+  if (externalSignal?.aborted) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let cleanupExtra: (() => void) | undefined;
+
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      process.off('SIGINT', finish);
+      process.off('SIGTERM', finish);
+      externalSignal?.removeEventListener('abort', finish);
+      cleanupExtra?.();
+      resolve();
+    };
+
+    process.once('SIGINT', finish);
+    process.once('SIGTERM', finish);
+    externalSignal?.addEventListener('abort', finish, { once: true });
+    if (onExtraTrigger) {
+      cleanupExtra = onExtraTrigger(finish);
+    }
+  });
+}
+
+async function runInit(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      dir: { type: 'string', default: '.' },
+      name: { type: 'string', default: 'Bureauhaus' },
+      db: { type: 'string' },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for init: ${positionals.join(' ')}`);
+  }
+
+  const baseDir = path.resolve(cwd, values.dir);
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : path.resolve(baseDir, DEFAULT_DB_REL);
+  const artifactsDir = path.resolve(baseDir, DEFAULT_ARTIFACTS_REL);
+
+  await fs.mkdir(artifactsDir, { recursive: true });
+  const store = openStore(dbPath);
+  try {
+    const meta = await store.upsertBoardMeta(
+      {
+        id: 'default',
+        name: values.name,
+      },
+      LOCAL_OPERATOR_ACTOR,
+    );
+    const localToken = generateBearerToken();
+
+    stdout(`Initialized Bureauhaus board "${meta.name}" (id: ${meta.id})`);
+    stdout(`  db: ${dbPath}`);
+    stdout(`  artifacts: ${artifactsDir}`);
+    stdout(`  token: ${localToken}`);
+    stdout(`  serve: bureauhaus serve --db ${dbPath} --artifacts ${artifactsDir}`);
+    stdout(`  mcp: bureauhaus mcp --db ${dbPath}`);
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
+async function runServe(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+  signal: AbortSignal | undefined,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
+      host: { type: 'string', default: DEFAULT_SERVER_HOST },
+      db: { type: 'string', default: DEFAULT_DB_REL },
+      artifacts: { type: 'string', default: DEFAULT_ARTIFACTS_REL },
+      token: { type: 'string' },
+      quiet: { type: 'boolean', short: 'q', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for serve: ${positionals.join(' ')}`);
+  }
+
+  const port = parsePort(values.port);
+  const dbPath = path.resolve(cwd, values.db);
+  const artifactsDir = path.resolve(cwd, values.artifacts);
+
+  await fs.mkdir(artifactsDir, { recursive: true });
+  const store = openStore(dbPath);
+
+  let server: BureauhausServer | undefined;
+  const mcpHandler = createStatelessHttpMcpHandler(store, {
+    onEvent: (event) => {
+      server?.broadcastEvent(event);
+    },
+  });
+
+  server = createBureauhausServer({
+    store,
+    artifactsDir,
+    host: values.host,
+    port,
+    bearerToken: values.token,
+    mcpHandler,
+  });
+
+  try {
+    const address = await server.start();
+    if (!values.quiet) {
+      stdout(`Bureauhaus server listening on ${address.url}`);
+      stdout(`  mcp: ${address.url}/mcp`);
+      stdout(`  events: ${address.url}/api/events`);
+      stdout(`  token: ${server.getToken()}`);
+    }
+
+    await waitForShutdownSignal(signal);
+    return 0;
+  } finally {
+    await Promise.allSettled([server.stop(), store.close()]);
+  }
+}
+
+async function runMcp(
+  args: string[],
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      db: { type: 'string' },
+      repo: { type: 'string' },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for mcp: ${positionals.join(' ')}`);
+  }
+
+  const repoBase = values.repo ? path.resolve(cwd, values.repo) : cwd;
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : path.resolve(repoBase, DEFAULT_DB_REL);
+
+  const store = openStore(dbPath);
+  const handle = await startStdioMcpServer(store);
+
+  try {
+    await waitForShutdownSignal(signal, (trigger) => {
+      const prevOnClose = handle.transport.onclose;
+      handle.transport.onclose = () => {
+        prevOnClose?.();
+        trigger();
+      };
+      return () => {
+        if (prevOnClose) {
+          handle.transport.onclose = prevOnClose;
+        } else {
+          delete handle.transport.onclose;
+        }
+      };
+    });
+    return 0;
+  } finally {
+    await Promise.allSettled([handle.close(), store.close()]);
+  }
+}
+
+async function runExport(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      out: { type: 'string' },
+      db: { type: 'string', default: DEFAULT_DB_REL },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for export: ${positionals.join(' ')}`);
+  }
+  if (!values.out || values.out.trim().length === 0) {
+    throw new Error('Missing required option: --out <dir>');
+  }
+
+  const dbPath = path.resolve(cwd, values.db);
+  const outDir = path.resolve(cwd, values.out);
+  const store = openStore(dbPath);
+
+  try {
+    const result = await exportBoard(store, outDir);
+    stdout(`Exported ${String(result.files_written.length)} files to ${result.output_dir}`);
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
+async function runImport(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      'from-project-kanban': { type: 'string' },
+      db: { type: 'string', default: DEFAULT_DB_REL },
+    },
+  });
+
+  const projectKanbanPath = values['from-project-kanban'];
+  if (projectKanbanPath && positionals.length > 0) {
+    throw new Error('Specify either <dir> or --from-project-kanban <board.json>, not both');
+  }
+  if (!projectKanbanPath && positionals.length !== 1) {
+    throw new Error(
+      'Usage: bureauhaus import <dir> | --from-project-kanban <board.json> [--db <path>]',
+    );
+  }
+
+  const dbPath = path.resolve(cwd, values.db);
+  const store = openStore(dbPath);
+
+  try {
+    const result = projectKanbanPath
+      ? await migrateProjectKanban(
+          store,
+          path.resolve(cwd, projectKanbanPath),
+          LOCAL_OPERATOR_ACTOR,
+        )
+      : await importBoard(
+          store,
+          path.resolve(cwd, positionals[0]!),
+          LOCAL_OPERATOR_ACTOR,
+        );
+
+    stdout(
+      `Imported ${String(result.imported_cards)} cards, ${String(result.imported_decisions)} decisions, ${String(result.imported_releases)} releases, ${String(result.imported_departments)} departments (${String(result.drifts.length)} drifts)`,
+    );
+    for (const drift of result.drifts) {
+      stdout(`  drift: ${drift.rel_path} (${drift.reason})`);
+    }
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
+async function runStatus(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      db: { type: 'string', default: DEFAULT_DB_REL },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for status: ${positionals.join(' ')}`);
+  }
+
+  const dbPath = path.resolve(cwd, values.db);
+  const store = openStore(dbPath);
+
+  try {
+    const [meta, snapshot, activeLeases] = await Promise.all([
+      store.getBoardMeta(),
+      store.getBoardSnapshot({ include_done: true }),
+      store.listLeases({ status: 'active' }),
+    ]);
+
+    const c = snapshot.counts;
+    stdout(
+      `Board: ${meta?.name ?? 'Bureauhaus'} (seq: ${String(snapshot.latest_event_seq)}, ready: ${String(snapshot.ready_count)})`,
+    );
+    stdout(
+      `Columns: backlog=${String(c.backlog)} ready=${String(c.ready)} in_progress=${String(c.in_progress)} review=${String(c.review)} blocked=${String(c.blocked)} done=${String(c.done)} archived=${String(c.archived)}`,
+    );
+    stdout(`Active leases: ${String(activeLeases.length)}`);
+    for (const lease of activeLeases) {
+      stdout(
+        `  - ${lease.card_id} -> ${lease.agent_id} (token=${String(lease.lease_token)}, expires=${lease.lease_expires_at})`,
+      );
+    }
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
+/**
+ * Executes the Bureauhaus CLI without touching process-global exit hooks.
+ */
+export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
+  const cwd = io.cwd ?? process.cwd();
+  const stdout = io.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const stderr = io.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
+
+  const [command, ...rest] = argv;
+  if (!command || command === '--help' || command === '-h') {
+    stdout(HELP_TEXT);
+    return 0;
+  }
+  if (command === '--version' || command === '-v') {
+    stdout(BUREAUHAUS_CLI_VERSION);
+    return 0;
+  }
+
+  try {
+    switch (command) {
+      case 'init':
+        return await runInit(rest, cwd, stdout);
+      case 'serve':
+        return await runServe(rest, cwd, stdout, io.signal);
+      case 'mcp':
+        return await runMcp(rest, cwd, io.signal);
+      case 'export':
+        return await runExport(rest, cwd, stdout);
+      case 'import':
+        return await runImport(rest, cwd, stdout);
+      case 'status':
+        return await runStatus(rest, cwd, stdout);
+      default:
+        stderr(`Unknown command: ${command}`);
+        stderr(HELP_TEXT);
+        return 1;
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    stderr(`Error: ${message}`);
+    return 1;
+  }
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
+  }
+  try {
+    const entryReal = fsSync.realpathSync(entry);
+    const selfReal = fsSync.realpathSync(fileURLToPath(import.meta.url));
+    return entryReal === selfReal;
+  } catch {
+    return pathToFileURL(path.resolve(entry)).href === import.meta.url;
+  }
+}
+
+if (isMainModule()) {
+  void runCli(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`Error: ${message}\n`);
+      process.exitCode = 1;
+    },
+  );
+}
