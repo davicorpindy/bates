@@ -13,6 +13,7 @@ import {
   BureauhausError,
   CardDependencySchema,
   CardSchema,
+  CardWorkSegmentSchema,
   DecisionSchema,
   DepartmentSchema,
   ERROR_CODES,
@@ -26,9 +27,11 @@ import {
   MCP_TOOL_SCHEMAS,
   MIGRATIONS,
   ModelPolicySchema,
+  PendingDecisionSummarySchema,
   ReceiptSchema,
   ReleaseSchema,
   RoomZoneSchema,
+  WorkStateSchema,
   applyMigrations,
   createBureauhausError,
   errors,
@@ -42,7 +45,7 @@ const ISO_LATER = '2026-12-14T01:15:00.000Z';
 const SAMPLE_SHA256 = 'a'.repeat(64);
 
 describe('@bureauhaus/core errors', () => {
-  it('defines all 14 error codes with canonical HTTP status codes', () => {
+  it('defines all 15 error codes with canonical HTTP status codes', () => {
     expect(ERROR_CODES).toEqual([
       'NOT_FOUND',
       'VERSION_CONFLICT',
@@ -54,6 +57,7 @@ describe('@bureauhaus/core errors', () => {
       'RECEIPT_REQUIRED',
       'RECEIPT_INVALID',
       'POLICY_DENIED',
+      'DECISION_APPROVAL_REQUIRED',
       'DEAD_LETTERED',
       'VALIDATION_ERROR',
       'UNAUTHORIZED',
@@ -62,6 +66,7 @@ describe('@bureauhaus/core errors', () => {
 
     expect(ERROR_STATUS_CODES.NOT_FOUND).toBe(404);
     expect(ERROR_STATUS_CODES.VERSION_CONFLICT).toBe(412);
+    expect(ERROR_STATUS_CODES.DECISION_APPROVAL_REQUIRED).toBe(412);
     expect(ERROR_STATUS_CODES.ALREADY_CLAIMED).toBe(409);
     expect(ERROR_STATUS_CODES.LEASE_SUPERSEDED).toBe(409);
     expect(ERROR_STATUS_CODES.UNAUTHORIZED).toBe(401);
@@ -111,6 +116,10 @@ describe('@bureauhaus/core errors', () => {
     expect(errors.receiptRequired('Receipt required').code).toBe('RECEIPT_REQUIRED');
     expect(errors.receiptInvalid('Invalid receipt').code).toBe('RECEIPT_INVALID');
     expect(errors.policyDenied('Denied').code).toBe('POLICY_DENIED');
+    expect(errors.decisionApprovalRequired('Approval required').code).toBe(
+      'DECISION_APPROVAL_REQUIRED',
+    );
+    expect(errors.decisionApprovalRequired('Approval required').statusCode).toBe(412);
     expect(errors.deadLettered('Dead lettered').code).toBe('DEAD_LETTERED');
     expect(errors.validation('Validation').code).toBe('VALIDATION_ERROR');
     expect(errors.unauthorized('Unauthorized').code).toBe('UNAUTHORIZED');
@@ -125,6 +134,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
       expect(MIGRATIONS.map((m) => m.id)).toContain('001_init');
       expect(MIGRATIONS.map((m) => m.id)).toContain('002_two_way_inbox');
       expect(MIGRATIONS.map((m) => m.id)).toContain('003_agent_role_harness');
+      expect(MIGRATIONS.map((m) => m.id)).toContain('004_timing_summary_gate');
 
       applyMigrations(db);
       applyMigrations(db);
@@ -137,6 +147,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
         '001_init',
         '002_two_way_inbox',
         '003_agent_role_harness',
+        '004_timing_summary_gate',
       ]);
 
       const fkRow = db.prepare('PRAGMA foreign_keys').get() as {
@@ -162,6 +173,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
       expect(indexNames.has('idx_leases_one_active_per_card')).toBe(true);
       expect(indexNames.has('idx_events_seq')).toBe(true);
       expect(indexNames.has('idx_events_idempotency_key')).toBe(true);
+      expect(indexNames.has('idx_card_work_segments_card')).toBe(true);
     } finally {
       db.close();
     }
@@ -339,6 +351,44 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
       updated_at: ISO_NOW,
     });
     expect(card.column).toBe('ready');
+    expect(
+      CardSchema.safeParse({
+        ...card,
+        completion_summary: 'Shipped feature',
+        started_at: ISO_NOW,
+        completed_at: ISO_LATER,
+        elapsed_ms: 900000,
+        active_work_ms: 600000,
+        waiting_ms: 300000,
+      }).success,
+    ).toBe(true);
+    expect(WorkStateSchema.safeParse('working').success).toBe(true);
+    expect(WorkStateSchema.safeParse('waiting_for_input').success).toBe(true);
+    expect(WorkStateSchema.safeParse('paused').success).toBe(false);
+    expect(
+      CardWorkSegmentSchema.safeParse({
+        id: 'seg_1',
+        card_id: 't_001',
+        agent_id: 'agent_1',
+        session_id: 'sess_1',
+        lease_token: 1,
+        kind: 'working',
+        started_at: ISO_NOW,
+        ended_at: ISO_LATER,
+        note: '',
+      }).success,
+    ).toBe(true);
+    expect(
+      PendingDecisionSummarySchema.safeParse({
+        id: 'dec_1',
+        title: 'Gate decision',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      }).success,
+    ).toBe(true);
     expect(
       CardSchema.safeParse({ ...card, metadata_json: '{bad json' }).success,
     ).toBe(false);

@@ -36,6 +36,15 @@ export const AGENT_STATUSES = ['idle', 'working', 'blocked', 'offline'] as const
 
 export const AGENT_ROLES = ['pm', 'subagent'] as const;
 
+export const WORK_STATES = ['working', 'waiting_for_input'] as const;
+
+export const CARD_WORK_SEGMENT_KINDS = [
+  'working',
+  'waiting_input',
+  'blocked',
+  'review',
+] as const;
+
 export const ENTITY_TYPES = [
   'card',
   'dependency',
@@ -107,6 +116,8 @@ export const ReleaseBumpSchema = z.enum(RELEASE_BUMPS);
 export const ReleaseStatusSchema = z.enum(RELEASE_STATUSES);
 export const AgentStatusSchema = z.enum(AGENT_STATUSES);
 export const AgentRoleSchema = z.enum(AGENT_ROLES);
+export const WorkStateSchema = z.enum(WORK_STATES);
+export const CardWorkSegmentKindSchema = z.enum(CARD_WORK_SEGMENT_KINDS);
 export const EntityTypeSchema = z.enum(ENTITY_TYPES);
 export const CommentKindSchema = z.enum(COMMENT_KINDS);
 
@@ -166,8 +177,74 @@ export const CardSchema = z.object({
   max_reclaims: z.number().int().min(0),
   tags: z.array(NonEmptyStringSchema),
   metadata_json: JsonStringSchema,
+  completion_summary: z.string().optional(),
+  started_at: IsoTimestampSchema.nullable().optional(),
+  completed_at: IsoTimestampSchema.nullable().optional(),
+  elapsed_ms: z.number().int().min(0).nullable().optional(),
+  active_work_ms: z.number().int().min(0).optional(),
+  waiting_ms: z.number().int().min(0).optional(),
   created_at: IsoTimestampSchema,
   updated_at: IsoTimestampSchema,
+});
+
+export const CardWorkSegmentSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  agent_id: NonEmptyStringSchema,
+  session_id: NonEmptyStringSchema,
+  lease_token: z.number().int().min(0),
+  kind: CardWorkSegmentKindSchema,
+  started_at: IsoTimestampSchema,
+  ended_at: IsoTimestampSchema.nullable(),
+  note: z.string(),
+});
+
+export const PendingDecisionSummarySchema = z.object({
+  id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  scope: DecisionScopeSchema,
+  scope_target: NonEmptyStringSchema.nullable(),
+  status: DecisionStatusSchema,
+  rule_kind: NonEmptyStringSchema,
+  rule_key: NonEmptyStringSchema,
+});
+
+export const WorkMetricsFilterSchema = z.object({
+  card_id: NonEmptyStringSchema.optional(),
+  department: NonEmptyStringSchema.optional(),
+  repo: NonEmptyStringSchema.optional(),
+  agent_id: NonEmptyStringSchema.optional(),
+  column: CardColumnSchema.optional(),
+});
+
+export const CardWorkMetricsSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  department: NonEmptyStringSchema.nullable(),
+  repo: NonEmptyStringSchema.nullable(),
+  started_at: IsoTimestampSchema.nullable(),
+  completed_at: IsoTimestampSchema.nullable(),
+  elapsed_ms: z.number().int().min(0).nullable(),
+  active_work_ms: z.number().int().min(0),
+  waiting_ms: z.number().int().min(0),
+  blocked_ms: z.number().int().min(0),
+  review_ms: z.number().int().min(0),
+  waiting_input_ms: z.number().int().min(0),
+  segments: z.array(CardWorkSegmentSchema),
+});
+
+export const WorkMetricsOutputSchema = z.object({
+  cards: z.array(CardWorkMetricsSchema),
+  totals: z.object({
+    card_count: z.number().int().min(0),
+    completed_count: z.number().int().min(0),
+    elapsed_ms: z.number().int().min(0),
+    active_work_ms: z.number().int().min(0),
+    waiting_ms: z.number().int().min(0),
+    avg_elapsed_ms: z.number().int().min(0).nullable(),
+    avg_active_work_ms: z.number().int().min(0).nullable(),
+  }),
 });
 
 export const CardDependencySchema = z.object({
@@ -450,6 +527,7 @@ export const BoardSnapshotOutputSchema = z.object({
   latest_event_seq: z.number().int().min(0),
   truncated: z.boolean(),
   pending_feedback_cards: z.array(PendingFeedbackCardSchema).optional(),
+  pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
 });
 
 // 2. next_task
@@ -489,6 +567,7 @@ export const NextTaskOutputSchema = z.object({
     exceeded: z.boolean(),
   }),
   pending_feedback_cards: z.array(PendingFeedbackCardSchema).optional(),
+  pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
 });
 
 // 3. claim_task
@@ -530,6 +609,7 @@ export const HeartbeatInputSchema = z.object({
   extend_seconds: z.number().int().min(30).max(86400).optional(),
   latest_artifact_id: NonEmptyStringSchema.optional(),
   progress_note: NonEmptyStringSchema.optional(),
+  work_state: WorkStateSchema.optional(),
   last_seen_seq: z.number().int().min(0).optional(),
   ack_card_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
@@ -557,6 +637,7 @@ export const PostProgressInputSchema = z.object({
   harness: NonEmptyStringSchema.optional(),
   summary: NonEmptyStringSchema,
   percent_complete: z.number().min(0).max(100).optional(),
+  work_state: WorkStateSchema.optional(),
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
   metadata: z.record(z.unknown()).optional(),
   last_seen_seq: z.number().int().min(0).optional(),
