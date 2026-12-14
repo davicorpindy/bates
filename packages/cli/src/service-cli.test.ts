@@ -5,8 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LINUX_SERVICE_UNIT,
   MACOS_SERVICE_LABEL,
+  WINDOWS_LAUNCHER_NAME,
+  WINDOWS_TASK_NAME,
+  WINDOWS_TASK_XML,
   renderLaunchdPlist,
   renderSystemdUnit,
+  renderWindowsHiddenLauncher,
+  renderWindowsTaskXml,
   resolveServicePaths,
   runServiceCommand,
   type ServiceExecResult,
@@ -32,7 +37,7 @@ afterEach(async () => {
 });
 
 describe('@bureauhaus/cli service-cli templates & paths', () => {
-  it('resolves macOS and Linux paths and rejects unsupported platforms', () => {
+  it('resolves macOS, Linux, and Windows paths and rejects unsupported platforms', () => {
     const darwin = resolveServicePaths({ platform: 'darwin', homeDir: '/Users/alice' });
     expect(darwin.unitPath).toBe(
       `/Users/alice/Library/LaunchAgents/${MACOS_SERVICE_LABEL}.plist`,
@@ -47,9 +52,18 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(linux.logPath).toBe('/home/alice/.bureauhaus/logs/bureauhaus.log');
     expect(linux.errLogPath).toBe('/home/alice/.bureauhaus/logs/bureauhaus.err.log');
 
+    const win = resolveServicePaths({ platform: 'win32', homeDir: 'C:\\Users\\alice' });
+    expect(win.unitPath).toBe(`C:\\Users\\alice\\.bureauhaus\\service\\${WINDOWS_TASK_XML}`);
+    expect(win.launcherPath).toBe(
+      `C:\\Users\\alice\\.bureauhaus\\service\\${WINDOWS_LAUNCHER_NAME}`,
+    );
+    expect(win.stateDir).toBe('C:\\Users\\alice\\.bureauhaus');
+    expect(win.logPath).toBe('C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log');
+    expect(win.errLogPath).toBe('C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log');
+
     expect(() =>
-      resolveServicePaths({ platform: 'win32', homeDir: 'C:\\Users\\alice' }),
-    ).toThrow(/Unsupported platform "win32"/);
+      resolveServicePaths({ platform: 'freebsd', homeDir: '/home/alice' }),
+    ).toThrow(/Unsupported platform "freebsd"/);
   });
 
   it('renders launchd plist with XML escaping, RunAtLoad, KeepAlive, and exact ProgramArguments', () => {
@@ -149,6 +163,70 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
       pathEnv: '/usr/bin',
     });
     expect(unitNoStatic).not.toContain('--static-dir');
+  });
+
+  it('renders Windows Task Scheduler XML with XML escaping, LogonTrigger, PT0S limit, and wscript.exe hidden invocation', () => {
+    const xml = renderWindowsTaskXml({
+      launcherPath: 'C:\\Users\\a&b\\<svc>\'s\\bureauhaus-launch.vbs',
+      workingDirectory: 'C:\\Users\\a&b\\<db>',
+      description: 'Bureauhaus <Dev> & "Test"',
+    });
+
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain('<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">');
+    expect(xml).toContain('<Description>Bureauhaus &lt;Dev&gt; &amp; &quot;Test&quot;</Description>');
+    expect(xml).toContain('<LogonTrigger>');
+    expect(xml).toContain('<LogonType>InteractiveToken</LogonType>');
+    expect(xml).toContain('<RunLevel>LeastPrivilege</RunLevel>');
+    expect(xml).toContain('<Hidden>true</Hidden>');
+    expect(xml).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>');
+    expect(xml).toContain('<Command>wscript.exe</Command>');
+    expect(xml).toContain(
+      '<Arguments>//B //Nologo &quot;C:\\Users\\a&amp;b\\&lt;svc&gt;&apos;s\\bureauhaus-launch.vbs&quot;</Arguments>',
+    );
+    expect(xml).toContain('<WorkingDirectory>C:\\Users\\a&amp;b\\&lt;db&gt;</WorkingDirectory>');
+
+    expect(() =>
+      renderWindowsTaskXml({
+        launcherPath: 'C:\\bad"path\\launch.vbs',
+      }),
+    ).toThrow(/double quotes are not permitted/);
+  });
+
+  it('renders Windows hidden VBScript launcher with window style 0, quoted paths, and log redirection', () => {
+    const vbs = renderWindowsHiddenLauncher({
+      cliEntryPath: 'C:\\Program Files\\Bureauhaus\\packages\\cli\\dist\\index.js',
+      nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      port: 8767,
+      host: '127.0.0.1',
+      dbPath: 'C:\\Users\\alice\\.bureauhaus\\bureauhaus.db',
+      artifactsDir: 'C:\\Users\\alice\\.bureauhaus\\artifacts',
+      staticDir: 'C:\\Program Files\\Bureauhaus\\web\\dist-web',
+      logPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log',
+      errLogPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log',
+    });
+
+    expect(vbs).toContain('Option Explicit');
+    expect(vbs).toContain('CreateObject("WScript.Shell")');
+    expect(vbs).toContain('shell.CurrentDirectory = "C:\\Users\\alice\\.bureauhaus"');
+    expect(vbs).toContain(', 0, True');
+    expect(vbs).toContain('""C:\\Program Files\\nodejs\\node.exe""');
+    expect(vbs).toContain('""C:\\Program Files\\Bureauhaus\\packages\\cli\\dist\\index.js""');
+    expect(vbs).toContain('--static-dir ""C:\\Program Files\\Bureauhaus\\web\\dist-web""');
+    expect(vbs).toContain('>> ""C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log""');
+    expect(vbs).toContain('2>> ""C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log""');
+
+    const vbsNoStatic = renderWindowsHiddenLauncher({
+      cliEntryPath: 'C:\\repo\\index.js',
+      nodeExecPath: 'C:\\nodejs\\node.exe',
+      port: 8767,
+      host: '127.0.0.1',
+      dbPath: 'C:\\Users\\alice\\.bureauhaus\\bureauhaus.db',
+      artifactsDir: 'C:\\Users\\alice\\.bureauhaus\\artifacts',
+      logPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log',
+      errLogPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log',
+    });
+    expect(vbsNoStatic).not.toContain('--static-dir');
   });
 });
 
@@ -342,6 +420,169 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
   });
 
+  it('installs, reports status --json, and uninstalls on win32 with mocked execRunner and fetchFn', async () => {
+    const homeDir = await makeTempHome();
+    const calls: Array<{ command: string; args: string[] }> = [];
+    let taskStatus = 'Running';
+    const execRunner: ServiceExecRunner = async (command, args): Promise<ServiceExecResult> => {
+      calls.push({ command, args });
+      if (command === 'schtasks.exe' && args[0] === '/Query') {
+        return {
+          exitCode: 0,
+          stdout: `TaskName: \\${WINDOWS_TASK_NAME}\r\nStatus: ${taskStatus}\r\n`,
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: 'SUCCESS\r\n', stderr: '' };
+    };
+
+    const probedUrls: string[] = [];
+    const fetchFn: typeof fetch = async (input) => {
+      probedUrls.push(String(input));
+      return new Response(JSON.stringify({ ok: true, version: '0.9.0-dev' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const installOut: string[] = [];
+    const installCode = await runServiceCommand(
+      ['install', '--port', '8877', '--static-dir', path.join(homeDir, 'dist-web')],
+      {
+        platform: 'win32',
+        homeDir,
+        cwd: homeDir,
+        cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
+        nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+        execRunner,
+        stdout: (line) => installOut.push(line),
+      },
+    );
+    expect(installCode).toBe(0);
+
+    const expectedPaths = resolveServicePaths({ platform: 'win32', homeDir });
+    const xmlContent = await fs.readFile(expectedPaths.unitPath, 'utf8');
+    const vbsContent = await fs.readFile(expectedPaths.launcherPath!, 'utf8');
+    expect(xmlContent).toContain('<Command>wscript.exe</Command>');
+    expect(xmlContent).toContain(expectedPaths.launcherPath!);
+    expect(vbsContent).toContain(', 0, True');
+    expect(vbsContent).toContain('--port 8877');
+
+    expect(calls).toEqual([
+      {
+        command: 'schtasks.exe',
+        args: ['/Create', '/TN', WINDOWS_TASK_NAME, '/XML', expectedPaths.unitPath, '/F'],
+      },
+      {
+        command: 'schtasks.exe',
+        args: ['/Run', '/TN', WINDOWS_TASK_NAME],
+      },
+    ]);
+
+    calls.length = 0;
+    const statusOut: string[] = [];
+    const statusCode = await runServiceCommand(['status', '--json', '--port', '8877'], {
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      execRunner,
+      fetchFn,
+      stdout: (line) => statusOut.push(line),
+    });
+    expect(statusCode).toBe(0);
+    expect(calls).toEqual([
+      {
+        command: 'schtasks.exe',
+        args: ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
+      },
+    ]);
+    expect(probedUrls).toEqual(['http://127.0.0.1:8877/api/health']);
+    const report = JSON.parse(statusOut.join('\n')) as ServiceStatusReport;
+    expect(report).toEqual({
+      platform: 'win32',
+      unitPath: expectedPaths.unitPath,
+      installed: true,
+      loaded: true,
+      healthy: true,
+      healthUrl: 'http://127.0.0.1:8877/api/health',
+      logPath: expectedPaths.logPath,
+    });
+
+    taskStatus = 'Disabled';
+    const disabledOut: string[] = [];
+    await runServiceCommand(['status', '--json', '--port', '8877'], {
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      execRunner,
+      fetchFn,
+      stdout: (line) => disabledOut.push(line),
+    });
+    expect((JSON.parse(disabledOut.join('\n')) as ServiceStatusReport).loaded).toBe(false);
+
+    calls.length = 0;
+    const uninstallOut: string[] = [];
+    const uninstallCode = await runServiceCommand(['uninstall'], {
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      execRunner,
+      stdout: (line) => uninstallOut.push(line),
+    });
+    expect(uninstallCode).toBe(0);
+    expect(calls).toEqual([
+      { command: 'schtasks.exe', args: ['/End', '/TN', WINDOWS_TASK_NAME] },
+      { command: 'schtasks.exe', args: ['/Delete', '/TN', WINDOWS_TASK_NAME, '/F'] },
+    ]);
+    await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
+    await expect(fs.stat(expectedPaths.launcherPath!)).rejects.toThrow();
+    expect(uninstallOut.join('\n')).toContain('Uninstalled Bureauhaus service (win32)');
+  });
+
+  it('supports --dry-run on win32 install and uninstall without writing XML/VBS or running schtasks.exe', async () => {
+    const homeDir = await makeTempHome();
+    const execRunner = vi.fn<ServiceExecRunner>();
+
+    const installDryOut: string[] = [];
+    const installDryCode = await runServiceCommand(['install', '--dry-run'], {
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
+      nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+      execRunner,
+      stdout: (line) => installDryOut.push(line),
+    });
+    expect(installDryCode).toBe(0);
+    expect(execRunner).not.toHaveBeenCalled();
+
+    const expectedPaths = resolveServicePaths({ platform: 'win32', homeDir });
+    const dryText = installDryOut.join('\n');
+    expect(dryText).toContain(expectedPaths.unitPath);
+    expect(dryText).toContain(expectedPaths.launcherPath!);
+    expect(dryText).toContain('<Command>wscript.exe</Command>');
+    expect(dryText).toContain('CreateObject("WScript.Shell")');
+    await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
+    await expect(fs.stat(expectedPaths.launcherPath!)).rejects.toThrow();
+
+    await fs.mkdir(path.dirname(expectedPaths.unitPath), { recursive: true });
+    await fs.writeFile(expectedPaths.unitPath, 'keep-xml', 'utf8');
+    await fs.writeFile(expectedPaths.launcherPath!, 'keep-vbs', 'utf8');
+
+    const uninstallDryOut: string[] = [];
+    const uninstallDryCode = await runServiceCommand(['uninstall', '--dry-run'], {
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      execRunner,
+      stdout: (line) => uninstallDryOut.push(line),
+    });
+    expect(uninstallDryCode).toBe(0);
+    expect(execRunner).not.toHaveBeenCalled();
+    expect(await fs.readFile(expectedPaths.unitPath, 'utf8')).toBe('keep-xml');
+    expect(await fs.readFile(expectedPaths.launcherPath!, 'utf8')).toBe('keep-vbs');
+  });
+
   it('supports --dry-run on install and uninstall without mutating disk or invoking execRunner', async () => {
     const homeDir = await makeTempHome();
     const execRunner = vi.fn<ServiceExecRunner>();
@@ -431,8 +672,24 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     ).rejects.toThrow(/Usage: bureauhaus service/);
 
     await expect(
-      runServiceCommand(['status'], { platform: 'win32', homeDir }),
-    ).rejects.toThrow(/Unsupported platform "win32"/);
+      runServiceCommand(['status'], { platform: 'freebsd', homeDir }),
+    ).rejects.toThrow(/Unsupported platform "freebsd"/);
+
+    const failingWinExec: ServiceExecRunner = async () => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'Access is denied.',
+    });
+    await expect(
+      runServiceCommand(['install'], {
+        platform: 'win32',
+        homeDir,
+        cwd: homeDir,
+        cliEntryPath: 'C:\\Bureauhaus\\index.js',
+        nodeExecPath: 'C:\\nodejs\\node.exe',
+        execRunner: failingWinExec,
+      }),
+    ).rejects.toThrow(/schtasks\.exe \/Create .* failed \(exit 1\)/);
 
     await expect(
       runServiceCommand(['install', '--port', '0'], { platform: 'linux', homeDir }),
