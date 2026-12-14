@@ -6,6 +6,7 @@ export const DEFAULT_SSE_KEEPALIVE_MS = 15_000;
 export interface SseHubOptions {
   store: Store;
   keepaliveIntervalMs?: number | undefined;
+  serverVersion?: string | undefined;
 }
 
 interface SseClient {
@@ -22,6 +23,13 @@ interface SseClient {
  */
 export function formatSseEvent(event: EventRecord): string {
   return `id: ${String(event.seq)}\nevent: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+/**
+ * Formats the initial SSE `hello` frame advertising the running server version.
+ */
+export function formatSseHelloEvent(serverVersion: string): string {
+  return `event: hello\ndata: ${JSON.stringify({ server_version: serverVersion })}\n\n`;
 }
 
 function parseNonNegativeSeq(raw: string | string[] | undefined, source: string): number | null {
@@ -56,6 +64,7 @@ function parseNonNegativeSeq(raw: string | string[] | undefined, source: string)
 export class SseHub {
   private readonly store: Store;
   private readonly keepaliveIntervalMs: number;
+  private readonly serverVersion: string | undefined;
   private readonly clients = new Set<SseClient>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private nextClientId = 1;
@@ -64,6 +73,7 @@ export class SseHub {
   constructor(options: SseHubOptions) {
     this.store = options.store;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_MS;
+    this.serverVersion = options.serverVersion;
   }
 
   get clientCount(): number {
@@ -142,6 +152,7 @@ export class SseHub {
     req: IncomingMessage,
     res: ServerResponse,
     searchParams?: URLSearchParams,
+    serverVersionOverride?: string,
   ): Promise<void> {
     if (this.closed) {
       res.statusCode = 503;
@@ -187,6 +198,13 @@ export class SseHub {
 
     if (!this.writeFrame(client, ': connected\n\n')) {
       return;
+    }
+
+    const effectiveVersion = serverVersionOverride ?? this.serverVersion;
+    if (effectiveVersion !== undefined && effectiveVersion.length > 0) {
+      if (!this.writeFrame(client, formatSseHelloEvent(effectiveVersion))) {
+        return;
+      }
     }
 
     try {

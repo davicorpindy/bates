@@ -44,6 +44,13 @@ import {
   generateClientMcpConfig,
 } from './antigravity-config.js';
 import { runProjectsCommand } from './projects-cli.js';
+import {
+  checkForUpdates,
+  formatUpdateNotice,
+  runSelfUpdate,
+  shouldSkipBackgroundUpdateNotice,
+  type UpdateCheckResult,
+} from './update-checker.js';
 
 export const BUREAUHAUS_CLI_VERSION = BUREAUHAUS_CORE_VERSION;
 export const BUREAUHAUS_PACKAGES = {
@@ -85,6 +92,7 @@ const HELP_TEXT = [
   '  status    Print terse board column counts and active leases',
   '  config    Generate MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bureauhaus projects',
+  '  update    Check for or install Bureauhaus CLI/UI updates',
   '',
   'Options:',
   '  -h, --help     Show help',
@@ -279,6 +287,25 @@ async function runServe(
     registeredProject = registered.project;
   }
 
+  let latestUpdateStatus: UpdateCheckResult | null = null;
+  if (!shouldSkipBackgroundUpdateNotice()) {
+    const updateCachePath = path.join(path.dirname(dbPath), 'update-check.json');
+    void checkForUpdates({
+      currentVersion: BUREAUHAUS_CLI_VERSION,
+      cachePath: updateCachePath,
+    })
+      .then((res) => {
+        latestUpdateStatus = res;
+        if (!values.quiet) {
+          const notice = formatUpdateNotice(res);
+          if (notice) {
+            stdout(notice);
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
   let server: BureauhausServer | undefined;
   const mcpHandler = registryEnabled
     ? undefined
@@ -294,6 +321,8 @@ async function runServe(
     host: values.host,
     port,
     bearerToken,
+    version: BUREAUHAUS_CLI_VERSION,
+    getUpdateStatus: () => latestUpdateStatus,
     mcpHandler,
     mcpHandlerFactory: registryEnabled
       ? (projectStore, projectSseHub) =>
@@ -574,6 +603,18 @@ async function runStatus(
         `  - ${lease.card_id} -> ${lease.agent_id} (token=${String(lease.lease_token)}, expires=${lease.lease_expires_at})`,
       );
     }
+    if (!shouldSkipBackgroundUpdateNotice()) {
+      const updateCachePath = path.join(path.dirname(dbPath), 'update-check.json');
+      const updateResult = await checkForUpdates({
+        currentVersion: BUREAUHAUS_CLI_VERSION,
+        cachePath: updateCachePath,
+        timeoutMs: 1_500,
+      }).catch(() => null);
+      const notice = updateResult ? formatUpdateNotice(updateResult) : null;
+      if (notice) {
+        stdout(notice);
+      }
+    }
     return 0;
   } finally {
     await store.close();
@@ -619,6 +660,36 @@ async function runConfig(
   return 0;
 }
 
+async function runUpdateCommand(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+  stderr: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      check: { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected positional arguments for update: ${positionals.join(' ')}`);
+  }
+
+  const result = await runSelfUpdate({
+    checkOnly: values.check,
+    cwd,
+    currentVersion: BUREAUHAUS_CLI_VERSION,
+    cachePath: path.resolve(cwd, '.bureauhaus', 'update-check.json'),
+    stdout,
+    stderr,
+  });
+  return result.exitCode;
+}
+
 /**
  * Executes the Bureauhaus CLI without touching process-global exit hooks.
  */
@@ -657,6 +728,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runConfig(rest, stdout);
       case 'projects':
         return await runProjectsCommand(rest, cwd, stdout);
+      case 'update':
+        return await runUpdateCommand(rest, cwd, stdout, stderr);
       default:
         stderr(`Unknown command: ${command}`);
         stderr(HELP_TEXT);

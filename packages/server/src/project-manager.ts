@@ -78,6 +78,7 @@ export interface ProjectStoreManagerOptions {
   artifactsDir: string;
   maxArtifactBytes: number;
   keepaliveIntervalMs?: number | undefined;
+  serverVersion?: string | undefined;
   defaultActor: ActorContext;
   enableProjectRegistry?: boolean | undefined;
   projectsRegistryPath?: string | undefined;
@@ -117,6 +118,7 @@ export class ProjectStoreManager {
   readonly projectsRegistryPath: string | undefined;
   private readonly maxArtifactBytes: number;
   private readonly keepaliveIntervalMs: number | undefined;
+  private readonly serverVersion: string | undefined;
   private readonly defaultActor: ActorContext;
   private readonly hasExplicitDefaultRepo: boolean;
   private readonly defaultContext: ProjectContext;
@@ -133,6 +135,7 @@ export class ProjectStoreManager {
     this.projectsRegistryPath = normalizeOptional(options.projectsRegistryPath);
     this.maxArtifactBytes = options.maxArtifactBytes;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs;
+    this.serverVersion = options.serverVersion;
     this.defaultActor = options.defaultActor;
     this.mcpHandlerFactory = options.mcpHandlerFactory;
 
@@ -155,6 +158,7 @@ export class ProjectStoreManager {
     const sseHub = new SseHub({
       store: options.store,
       keepaliveIntervalMs: options.keepaliveIntervalMs,
+      serverVersion: this.serverVersion,
     });
     const artifacts = new ArtifactStorage(defaultArtifactsDir, {
       maxBytes: options.maxArtifactBytes,
@@ -245,6 +249,7 @@ export class ProjectStoreManager {
     const sseHub = new SseHub({
       store,
       keepaliveIntervalMs: this.keepaliveIntervalMs,
+      serverVersion: this.serverVersion,
     });
     const decisionLifecycle = new DecisionLifecycleService(store);
 
@@ -472,6 +477,7 @@ export class ProjectStoreManager {
         const sseHub = new SseHub({
           store,
           keepaliveIntervalMs: this.keepaliveIntervalMs,
+          serverVersion: this.serverVersion,
         });
         const decisionLifecycle = new DecisionLifecycleService(store);
         let cachedMcpHandler: McpHttpHandler | undefined;
