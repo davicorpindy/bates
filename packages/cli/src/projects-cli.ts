@@ -6,6 +6,7 @@ import {
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
+  inferProjectName,
   loadProjectsRegistry,
   registerProject,
   setActiveProject,
@@ -119,7 +120,8 @@ async function runProjectsAdd(
     ? path.resolve(cwd, values.artifacts)
     : path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
 
-  const boardName = values.name?.trim() || path.basename(resolvedRepoPath) || 'Bureauhaus';
+  const explicitName = values.name?.trim();
+  const boardName = explicitName || inferProjectName(resolvedRepoPath);
 
   await fs.mkdir(artifactsDir, { recursive: true });
   const store = openStore(dbPath);
@@ -140,7 +142,7 @@ async function runProjectsAdd(
 
   const { registry, project } = await registerProject({
     repoPath: resolvedRepoPath,
-    name: values.name,
+    name: explicitName,
     dbPath,
     artifactsDir,
     activate: values.use,

@@ -13,6 +13,7 @@ import { runCli } from './index.js';
 const tempDirs: string[] = [];
 const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
 const originalNoRegistry = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
+const originalAuthTokenDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
 
 async function makeTempDir(prefix = 'bureauhaus-projects-cli-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -39,6 +40,7 @@ async function execCli(
 beforeEach(async () => {
   const regDir = await makeTempDir('bureauhaus-reg-');
   process.env.BUREAUHAUS_PROJECTS_FILE = path.join(regDir, 'projects.json');
+  process.env.BUREAUHAUS_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
   delete process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
 });
 
@@ -52,6 +54,11 @@ afterEach(async () => {
     delete process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
   } else {
     process.env.BUREAUHAUS_NO_PROJECT_REGISTRY = originalNoRegistry;
+  }
+  if (originalAuthTokenDir === undefined) {
+    delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+  } else {
+    process.env.BUREAUHAUS_AUTH_TOKEN_DIR = originalAuthTokenDir;
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -183,6 +190,46 @@ describe('@bureauhaus/cli projects subcommands', () => {
     const registry = JSON.parse(listRes.stdout.join('\n')) as ProjectsRegistry;
     expect(registry.projects.map((p) => p.id)).toEqual(['serve-repo']);
     expect(registry.active_project_id).toBe('serve-repo');
+  });
+
+  it('infers project name from package.json in projects add and does not hijack active_project_id on serve', async () => {
+    const root = await makeTempDir();
+    const repoOne = path.join(root, 'primary-repo');
+    const repoTwo = path.join(root, 'secondary-dir');
+    await fs.mkdir(repoOne, { recursive: true });
+    await fs.mkdir(repoTwo, { recursive: true });
+    await fs.writeFile(
+      path.join(repoOne, 'package.json'),
+      JSON.stringify({ name: '@clovis/clovis-app' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(repoTwo, 'package.json'),
+      JSON.stringify({ name: 'other-service' }),
+      'utf8',
+    );
+
+    const addOne = await execCli(['projects', 'add', repoOne, '--use'], root);
+    expect(addOne.code).toBe(0);
+    expect(addOne.stdout.join('\n')).toContain('Registered project "clovis-app"');
+
+    // Serving in repoTwo registers repoTwo without overwriting active_project_id
+    const controller = new AbortController();
+    const servePromise = execCli(
+      ['serve', '--port', '0', '--quiet'],
+      repoTwo,
+      controller.signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    controller.abort();
+    const serveRes = await servePromise;
+    expect(serveRes.code).toBe(0);
+
+    const listRes = await execCli(['projects', 'list', '--json'], root);
+    expect(listRes.code).toBe(0);
+    const registry = JSON.parse(listRes.stdout.join('\n')) as ProjectsRegistry;
+    expect(registry.active_project_id).toBe('primary-repo');
+    expect(registry.projects.map((p) => p.id)).toEqual(['primary-repo', 'secondary-dir']);
   });
 
   it('returns exit code 1 with clear error messages for invalid project commands', async () => {
