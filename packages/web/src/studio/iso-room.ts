@@ -6,6 +6,7 @@
  * Original Apache-2.0 procedural art system for Bureauhaus Studio.
  */
 
+import { renderIsoSkylineWindow } from './iso-skyline.js';
 import type { RoomZone } from '@bureauhaus/core';
 import {
   ISO_HALF_H,
@@ -226,7 +227,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-core',
       kind: 'pendant',
       roomId: 'core',
-      gx: 4.5,
+      gx: 5.5,
       gy: 4.5,
       rxTiles: 1.85,
       ryTiles: 1.85,
@@ -248,7 +249,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-core-2',
       kind: 'monitor',
       roomId: 'core',
-      gx: 5.0,
+      gx: 4,
       gy: 2.35,
       rxTiles: 1.05,
       ryTiles: 1.05,
@@ -262,7 +263,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-qa',
       kind: 'pendant',
       roomId: 'qa',
-      gx: 9.5,
+      gx: 10.5,
       gy: 4.5,
       rxTiles: 1.65,
       ryTiles: 1.65,
@@ -273,8 +274,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-qa',
       kind: 'monitor',
       roomId: 'qa',
-      gx: 9.0,
-      gy: 2.35,
+      gx: 8,
+      gy: 3.35,
       rxTiles: 1.05,
       ryTiles: 1.05,
       color: qaRamp.base,
@@ -287,8 +288,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-art',
       kind: 'pendant',
       roomId: 'art',
-      gx: 14.5,
-      gy: 4.5,
+      gx: 13.5,
+      gy: 5.5,
       rxTiles: 1.65,
       ryTiles: 1.65,
       color: '#ffd382',
@@ -298,8 +299,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-art',
       kind: 'monitor',
       roomId: 'art',
-      gx: 14.0,
-      gy: 2.35,
+      gx: 15,
+      gy: 3.35,
       rxTiles: 1.05,
       ryTiles: 1.05,
       color: artRamp.base,
@@ -312,8 +313,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-sound',
       kind: 'pendant',
       roomId: 'sound',
-      gx: 3.5,
-      gy: 10.5,
+      gx: 4.5,
+      gy: 11.5,
       rxTiles: 1.6,
       ryTiles: 1.6,
       color: '#ffd382',
@@ -323,8 +324,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-sound',
       kind: 'monitor',
       roomId: 'sound',
-      gx: 2.0,
-      gy: 10.35,
+      gx: 3,
+      gy: 9.35,
       rxTiles: 1.05,
       ryTiles: 1.05,
       color: soundRamp.base,
@@ -337,7 +338,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-cafe-1',
       kind: 'pendant',
       roomId: 'cafe',
-      gx: 7.5,
+      gx: 8.5,
       gy: 10.5,
       rxTiles: 1.55,
       ryTiles: 1.55,
@@ -374,7 +375,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       kind: 'pendant',
       roomId: 'ops',
       gx: 14.5,
-      gy: 10.5,
+      gy: 11.5,
       rxTiles: 1.65,
       ryTiles: 1.65,
       color: '#ffd382',
@@ -384,7 +385,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-ops',
       kind: 'monitor',
       roomId: 'ops',
-      gx: 14.0,
+      gx: 13,
       gy: 9.35,
       rxTiles: 1.1,
       ryTiles: 1.1,
@@ -402,10 +403,10 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       floorStyle: 'warm_oak_planks',
       accentColor: coreRamp.base,
       rug: {
-        gx: 2,
-        gy: 3,
-        wTiles: 4,
-        dTiles: 3,
+        gx: 1.25,
+        gy: 2.75,
+        wTiles: 4.5,
+        dTiles: 2.75,
         primaryColor: '#192a2f',
         borderColor: coreRamp.shadow,
       },
@@ -420,14 +421,14 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       floorStyle: 'terrazzo_slate',
       accentColor: qaRamp.base,
       rug: {
-        gx: 8,
-        gy: 3,
-        wTiles: 3,
-        dTiles: 3,
+        gx: 7.25,
+        gy: 3.25,
+        wTiles: 3.5,
+        dTiles: 2.5,
         primaryColor: '#29241b',
         borderColor: qaRamp.shadow,
       },
-      doorways: [{ startTile: 9, widthTiles: 2 }],
+      doorways: [{ startTile: 7, widthTiles: 5 }],
       lightSources: qaLights,
     },
     {
@@ -438,14 +439,14 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       floorStyle: 'warm_oak_planks',
       accentColor: artRamp.base,
       rug: {
-        gx: 13,
-        gy: 3,
-        wTiles: 3,
-        dTiles: 3,
+        gx: 13.25,
+        gy: 3.25,
+        wTiles: 3.5,
+        dTiles: 2.5,
         primaryColor: '#332022',
         borderColor: artRamp.shadow,
       },
-      doorways: [{ startTile: 14, widthTiles: 2 }],
+      doorways: [{ startTile: 12, widthTiles: 5 }],
       lightSources: artLights,
     },
     {
@@ -456,14 +457,14 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       floorStyle: 'studio_concrete',
       accentColor: soundRamp.base,
       rug: {
-        gx: 2,
-        gy: 9,
+        gx: 1.75,
+        gy: 9.5,
         wTiles: 3,
-        dTiles: 3,
+        dTiles: 2.75,
         primaryColor: '#232038',
         borderColor: soundRamp.shadow,
       },
-      doorways: [{ startTile: 3, widthTiles: 2 }],
+      doorways: [{ startTile: 3, widthTiles: 3 }],
       lightSources: soundLights,
     },
     {
@@ -475,14 +476,14 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       secondaryFloorSplit: { splitGx: 9, style: 'warm_oak_planks' },
       accentColor: '#f2a85b',
       rug: {
-        gx: 9.25,
-        gy: 9,
-        wTiles: 2.25,
-        dTiles: 3,
+        gx: 9,
+        gy: 8.75,
+        wTiles: 2.75,
+        dTiles: 3.5,
         primaryColor: '#2e221d',
         borderColor: loungeRamp.shadow,
       },
-      doorways: [{ startTile: 7, widthTiles: 4 }],
+      doorways: [{ startTile: 9, widthTiles: 2 }],
       lightSources: cafeLights,
     },
     {
@@ -493,77 +494,41 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       floorStyle: 'terrazzo_slate',
       accentColor: releaseRamp.base,
       rug: {
-        gx: 13,
-        gy: 9,
-        wTiles: 3,
-        dTiles: 3,
+        gx: 12.25,
+        gy: 9.25,
+        wTiles: 3.25,
+        dTiles: 2.75,
         primaryColor: '#1a2433',
         borderColor: releaseRamp.shadow,
       },
-      doorways: [{ startTile: 13, widthTiles: 2 }],
+      doorways: [{ startTile: 12, widthTiles: 3 }],
       lightSources: opsLights,
     },
   ];
 
   // Exterior-only panoramic windows strictly on NW (gy = 1) and NE (gx = 1) perimeter walls.
+  const glazing = { sillPx: 10, heightPx: 32 };
   const windows: IsoWindowSpec[] = [
-    {
-      id: 'win-core-ne',
-      roomId: 'core',
-      wall: 'NE',
-      startTile: 2.0,
-      lengthTiles: 3.0,
-      sillPx: 14,
-      heightPx: 24,
-    },
-    {
-      id: 'win-core-nw',
-      roomId: 'core',
-      wall: 'NW',
-      startTile: 2.25,
-      lengthTiles: 2.4,
-      sillPx: 14,
-      heightPx: 24,
-    },
-    {
-      id: 'win-qa-nw',
-      roomId: 'qa',
-      wall: 'NW',
-      startTile: 7.45,
-      lengthTiles: 2.25,
-      sillPx: 14,
-      heightPx: 24,
-    },
-    {
-      id: 'win-art-nw',
-      roomId: 'art',
-      wall: 'NW',
-      startTile: 12.45,
-      lengthTiles: 2.35,
-      sillPx: 14,
-      heightPx: 24,
-    },
-    {
-      id: 'win-sound-ne',
-      roomId: 'sound',
-      wall: 'NE',
-      startTile: 9.05,
-      lengthTiles: 2.2,
-      sillPx: 14,
-      heightPx: 24,
-    },
+    { id: 'win-core-ne', roomId: 'core', wall: 'NE', startTile: 1.5, lengthTiles: 5, ...glazing },
+    { id: 'win-core-nw', roomId: 'core', wall: 'NW', startTile: 1.5, lengthTiles: 3.5, ...glazing },
+    { id: 'win-qa-nw', roomId: 'qa', wall: 'NW', startTile: 7.25, lengthTiles: 3.25, ...glazing },
+    { id: 'win-art-nw', roomId: 'art', wall: 'NW', startTile: 12.25, lengthTiles: 3, ...glazing },
+    { id: 'win-sound-ne', roomId: 'sound', wall: 'NE', startTile: 8, lengthTiles: 3.125, ...glazing },
   ];
 
   const acousticSlats: IsoAcousticSlatStrip[] = [
-    { wall: 'NW', startTile: 1.2, lengthTiles: 0.85 },
-    { wall: 'NE', startTile: 8.15, lengthTiles: 0.72 },
+    { wall: 'NW', startTile: 5.2, lengthTiles: 1.85 },
+    { wall: 'NW', startTile: 10.7, lengthTiles: 1.35 },
+    { wall: 'NW', startTile: 15.45, lengthTiles: 1.45 },
+    { wall: 'NE', startTile: 6.7, lengthTiles: 1.1 },
+    { wall: 'NE', startTile: 11.325, lengthTiles: 1.55 },
   ];
 
   const wallSigns: IsoWallNeonSign[] = [
-    { wall: 'NW', startTile: 4.95, zBottomPx: 26, text: 'CORE', color: coreRamp.base },
-    { wall: 'NW', startTile: 10.15, zBottomPx: 26, text: 'QA', color: qaRamp.base },
-    { wall: 'NW', startTile: 15.15, zBottomPx: 26, text: 'ART', color: artRamp.base },
-    { wall: 'NE', startTile: 11.54, zBottomPx: 26, text: 'SND', color: soundRamp.base },
+    { wall: 'NW', startTile: 5.4, zBottomPx: 29, text: 'CORE', color: coreRamp.base },
+    { wall: 'NW', startTile: 11.04, zBottomPx: 29, text: 'QA', color: qaRamp.base },
+    { wall: 'NW', startTile: 15.66, zBottomPx: 29, text: 'ART', color: artRamp.base },
+    { wall: 'NE', startTile: 11.58, zBottomPx: 29, text: 'SND', color: soundRamp.base },
   ];
 
   const partitions: IsoPartitionSegment[] = [
@@ -574,7 +539,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       orientation: 'NE',
       gx: 7,
       gy: 1.0,
-      lengthTiles: 5.875,
+      lengthTiles: 4.25,
       accentColor: coreRamp.base,
     }),
     makePartitionSegment({
@@ -583,11 +548,11 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       orientation: 'NE',
       gx: 12,
       gy: 1.0,
-      lengthTiles: 5.875,
+      lengthTiles: 4.25,
       accentColor: qaRamp.base,
     }),
 
-    // Upper suite corridor-facing low glass fronts (with open 2-tile doorways)
+    // Only the paired workbench has a front screen. QA and art open onto the hall.
     makePartitionSegment({
       id: 'part-core-front-left',
       roomId: 'core',
@@ -606,42 +571,6 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       lengthTiles: 2.0,
       accentColor: coreRamp.base,
     }),
-    makePartitionSegment({
-      id: 'part-qa-front-left',
-      roomId: 'qa',
-      orientation: 'NW',
-      gx: 7.0,
-      gy: 7.0,
-      lengthTiles: 2.0,
-      accentColor: qaRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-qa-front-right',
-      roomId: 'qa',
-      orientation: 'NW',
-      gx: 11.0,
-      gy: 7.0,
-      lengthTiles: 1.0,
-      accentColor: qaRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-art-front-left',
-      roomId: 'art',
-      orientation: 'NW',
-      gx: 12.0,
-      gy: 7.0,
-      lengthTiles: 2.0,
-      accentColor: artRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-art-front-right',
-      roomId: 'art',
-      orientation: 'NW',
-      gx: 16.0,
-      gy: 7.0,
-      lengthTiles: 1.0,
-      accentColor: artRamp.base,
-    }),
 
     // Lower suite corridor-facing low glass edges (with open doorways)
     makePartitionSegment({
@@ -654,21 +583,12 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       accentColor: soundRamp.base,
     }),
     makePartitionSegment({
-      id: 'part-sound-corridor-right',
-      roomId: 'sound',
-      orientation: 'NW',
-      gx: 5.0,
-      gy: 8.0,
-      lengthTiles: 1.0,
-      accentColor: soundRamp.base,
-    }),
-    makePartitionSegment({
       id: 'part-cafe-corridor-left',
       roomId: 'cafe',
       orientation: 'NW',
       gx: 6.0,
       gy: 8.0,
-      lengthTiles: 1.0,
+      lengthTiles: 3.0,
       accentColor: '#f2a85b',
     }),
     makePartitionSegment({
@@ -679,15 +599,6 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       gy: 8.0,
       lengthTiles: 1.0,
       accentColor: '#f2a85b',
-    }),
-    makePartitionSegment({
-      id: 'part-ops-corridor-left',
-      roomId: 'ops',
-      orientation: 'NW',
-      gx: 12.0,
-      gy: 8.0,
-      lengthTiles: 1.0,
-      accentColor: releaseRamp.base,
     }),
     makePartitionSegment({
       id: 'part-ops-corridor-right',
@@ -706,7 +617,7 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       orientation: 'NE',
       gx: 6.0,
       gy: 8.15,
-      lengthTiles: 4.35,
+      lengthTiles: 3.25,
       accentColor: '#f2a85b',
       neonBadge: { text: 'CAFE', offsetTile: 1.0, color: '#f2a85b' },
     }),
@@ -837,16 +748,19 @@ function resolveSuiteFloorStyle(suite: IsoSuiteSpec, gx: number): StudioFloorSty
   return suite.floorStyle;
 }
 
-function getFloorBaseColor(style: StudioFloorStyle): string {
-  switch (style) {
-    case 'warm_oak_planks':
-      return STUDIO_PALETTE.oak.deep;
-    case 'terrazzo_slate':
-      return STUDIO_PALETTE.slate.deep;
-    case 'studio_concrete':
-      return '#171b24';
-    case 'checker_kitchen':
-      return '#11151d';
+const FLOOR_COLORS: Record<StudioFloorStyle, string> = {
+  warm_oak_planks: '#674938',
+  terrazzo_slate: '#333c48',
+  studio_concrete: '#454653',
+  checker_kitchen: '#39434a',
+};
+
+function oakBoardTone(course: number, board: number): string {
+  switch ((course + board * 3) % 4) {
+    case 0: return '#855e48';
+    case 1: return '#8c664e';
+    case 2: return '#87624b';
+    default: return '#906951';
   }
 }
 
@@ -860,92 +774,42 @@ function renderIsoFloorTile(
   scale: number,
   bounds: PixelBounds,
 ): void {
-  const gx = tx * scale;
-  const gy = ty * scale;
-  const topPt = gridToIso(gx, gy, 0, originX, originY);
+  const point = (x: number, y: number) =>
+    gridToIso((tx + x) * scale, (ty + y) * scale, 0, originX, originY);
+  const top = point(0, 0);
 
-  switch (style) {
-    case 'warm_oak_planks': {
-      drawIsoDiamond(ctx, topPt.sx, topPt.sy, scale, scale, STUDIO_PALETTE.oak.shadow, STUDIO_PALETTE.oak.deep, bounds);
-      const stripCount = 3;
-      for (let i = 0; i < stripCount; i += 1) {
-        const y0 = (ty + i / stripCount) * scale;
-        const y1 = (ty + (i + 1) / stripCount) * scale;
-        const toneIdx = (tx + ty + i) % 3;
-        const fill =
-          toneIdx === 0
-            ? STUDIO_PALETTE.oak.mid
-            : toneIdx === 1
-              ? STUDIO_PALETTE.oak.warm
-              : STUDIO_PALETTE.oak.shadow;
-        const p0 = gridToIso(gx, y0, 0, originX, originY);
-        const p1 = gridToIso(gx + scale, y0, 0, originX, originY);
-        const p2 = gridToIso(gx + scale, y1, 0, originX, originY);
-        const p3 = gridToIso(gx, y1, 0, originX, originY);
-        drawIsoParallelogram(ctx, p0, p1, p2, p3, fill, undefined, bounds);
-        drawIsoLine(ctx, p0, p1, STUDIO_PALETTE.oak.highlight, 1);
-
-        // Staggered plank cross-seam
-        const seamOffset = (((tx * 5 + ty * 3 + i * 7) % 5) + 1) / 6;
-        const sTop = gridToIso(gx + seamOffset * scale, y0, 0, originX, originY);
-        const sBot = gridToIso(gx + seamOffset * scale, y1, 0, originX, originY);
-        drawIsoLine(ctx, sTop, sBot, STUDIO_PALETTE.oak.deep, 1);
+  if (style === 'warm_oak_planks') {
+    // Anchor each board in world space so the grain continues across tiles.
+    for (let row = 0; row < 2; row++) {
+      const course = ty * 2 + row;
+      const offset = tx + course * 2;
+      const board = Math.floor(offset / 3);
+      const tone = oakBoardTone(course, board);
+      const y = row / 2;
+      const start = point(0, y);
+      drawIsoDiamond(ctx, start.sx, start.sy, scale, scale / 2, tone, undefined, bounds);
+      drawIsoLine(ctx, start, point(1, y), '#72513f', 1);
+      if (offset % 3 === 0) {
+        drawIsoLine(ctx, start, point(0, y + 0.5), '#72513f', 1);
+      } else if ((tx + course) % 3 === 1) {
+        drawIsoLine(ctx, point(0.2, y + 0.25), point(0.75, y + 0.25), '#9a7154', 1);
       }
-      return;
     }
+    return;
+  }
 
-    case 'terrazzo_slate': {
-      drawIsoDiamond(ctx, topPt.sx, topPt.sy, scale, scale, STUDIO_PALETTE.slate.mid, STUDIO_PALETTE.slate.deep, bounds);
-      const inset = 0.08 * scale;
-      const pN = gridToIso(gx + inset, gy + inset, 0, originX, originY);
-      const pE = gridToIso(gx + scale - inset, gy + inset, 0, originX, originY);
-      const pW = gridToIso(gx + inset, gy + scale - inset, 0, originX, originY);
-      drawIsoLine(ctx, pW, pN, STUDIO_PALETTE.slate.light, 1);
-      drawIsoLine(ctx, pN, pE, STUDIO_PALETTE.slate.light, 1);
+  const checker = style === 'checker_kitchen';
+  const color = checker && (tx + ty) % 2 === 0 ? '#646967' : FLOOR_COLORS[style];
+  drawIsoDiamond(ctx, top.sx, top.sy, scale, scale, color, undefined, bounds);
 
-      const hash = (tx * 19 + ty * 31) % 7;
-      const fleckGx = gx + (0.28 + (hash % 3) * 0.18) * scale;
-      const fleckGy = gy + (0.34 + (hash % 2) * 0.24) * scale;
-      const fleckPt = gridToIso(fleckGx, fleckGy, 0, originX, originY);
-      drawIsoDiamond(
-        ctx,
-        fleckPt.sx,
-        fleckPt.sy,
-        0.1 * scale,
-        0.1 * scale,
-        hash % 3 === 0 ? STUDIO_PALETTE.oak.highlight : STUDIO_PALETTE.slate.trim,
-        undefined,
-        bounds,
-      );
-      return;
-    }
-
-    case 'studio_concrete': {
-      const alt = (tx + ty) % 2 === 0;
-      const fill = alt ? '#1f2431' : '#1b202b';
-      drawIsoDiamond(ctx, topPt.sx, topPt.sy, scale, scale, fill, '#141822', bounds);
-      const pN = gridToIso(gx + 0.06 * scale, gy + 0.06 * scale, 0, originX, originY);
-      const pE = gridToIso(gx + 0.94 * scale, gy + 0.06 * scale, 0, originX, originY);
-      drawIsoLine(ctx, pN, pE, '#2a3142', 1);
-      if ((tx * 7 + ty * 11) % 4 === 0) {
-        const dot = gridToIso(gx + 0.45 * scale, gy + 0.55 * scale, 0, originX, originY);
-        drawIsoDiamond(ctx, dot.sx, dot.sy, 0.14 * scale, 0.08 * scale, '#151923', undefined, bounds);
-      }
-      return;
-    }
-
-    case 'checker_kitchen': {
-      const isLight = (tx + ty) % 2 === 0;
-      const fill = isLight ? '#2e3647' : '#1a1f2b';
-      const shine = isLight ? '#3d475e' : '#242b3a';
-      drawIsoDiamond(ctx, topPt.sx, topPt.sy, scale, scale, fill, '#11151d', bounds);
-      const pN = gridToIso(gx + 0.1 * scale, gy + 0.1 * scale, 0, originX, originY);
-      const pE = gridToIso(gx + 0.9 * scale, gy + 0.1 * scale, 0, originX, originY);
-      const pW = gridToIso(gx + 0.1 * scale, gy + 0.9 * scale, 0, originX, originY);
-      drawIsoLine(ctx, pW, pN, shine, 1);
-      drawIsoLine(ctx, pN, pE, shine, 1);
-      return;
-    }
+  // Large-format tiles leave the walking lanes visually quiet.
+  const seam = 'rgba(12, 17, 27, 0.21)';
+  if (checker || tx % 2 === 1) drawIsoLine(ctx, top, point(0, 1), seam, 1);
+  if (checker || ty % 2 === 1) drawIsoLine(ctx, top, point(1, 0), seam, 1);
+  if (style === 'terrazzo_slate') {
+    const hash = (tx * 19 + ty * 31) % 7;
+    const chip = point(0.2 + (hash % 3) * 0.24, 0.24 + (hash % 2) * 0.4);
+    drawIsoDiamond(ctx, chip.sx, chip.sy, 0.09 * scale, 0.08 * scale, '#555d68', undefined, bounds);
   }
 }
 
@@ -957,47 +821,23 @@ function renderIsoRug(
   scale: number,
   bounds: PixelBounds,
 ): void {
-  const gx = rug.gx * scale;
-  const gy = rug.gy * scale;
-  const w = rug.wTiles * scale;
-  const d = rug.dTiles * scale;
-
-  const topPt = gridToIso(gx, gy, 0, originX, originY);
-  drawIsoDiamond(ctx, topPt.sx, topPt.sy, w, d, rug.borderColor, STUDIO_PALETTE.shell.outline, bounds);
-
-  const inset = 0.16 * scale;
-  const innerPt = gridToIso(gx + inset, gy + inset, 0, originX, originY);
-  drawIsoDiamond(
-    ctx,
-    innerPt.sx,
-    innerPt.sy,
-    Math.max(0.2, w - inset * 2),
-    Math.max(0.2, d - inset * 2),
-    rug.primaryColor,
-    undefined,
-    bounds,
-  );
-
-  // Subtle woven isometric runner bands
-  const stripeColor = hexWithAlpha(STUDIO_PALETTE.cream.mid, 0.22);
-  for (const offset of [0.28, d / scale - 0.36]) {
-    const sy = gy + offset * scale;
-    const p0 = gridToIso(gx + inset, sy, 0, originX, originY);
-    const p1 = gridToIso(gx + w - inset, sy, 0, originX, originY);
-    const p2 = gridToIso(gx + w - inset, sy + 0.1 * scale, 0, originX, originY);
-    const p3 = gridToIso(gx + inset, sy + 0.1 * scale, 0, originX, originY);
-    drawIsoParallelogram(ctx, p0, p1, p2, p3, stripeColor, undefined, bounds);
-  }
-
-  // Tassel fringes along left & right rug borders
-  for (let t = 0.25; t < d / scale - 0.15; t += 0.45) {
-    const leftBase = gridToIso(gx, gy + t * scale, 0, originX, originY);
-    const leftTip = gridToIso(gx - 0.12 * scale, gy + t * scale, 0, originX, originY);
-    drawIsoLine(ctx, leftBase, leftTip, STUDIO_PALETTE.cream.mid, 1);
-
-    const rightBase = gridToIso(gx + w, gy + t * scale, 0, originX, originY);
-    const rightTip = gridToIso(gx + w + 0.12 * scale, gy + t * scale, 0, originX, originY);
-    drawIsoLine(ctx, rightBase, rightTip, STUDIO_PALETTE.cream.mid, 1);
+  const point = (x: number, y: number) =>
+    gridToIso((rug.gx + x) * scale, (rug.gy + y) * scale, 0, originX, originY);
+  const { wTiles: w, dTiles: d } = rug;
+  const panel = (inset: number, fill: string, stroke?: string) => {
+    const top = point(inset, inset);
+    drawIsoDiamond(ctx, top.sx, top.sy, (w - inset * 2) * scale, (d - inset * 2) * scale,
+      fill, stroke, bounds);
+  };
+  const thread = 'rgba(245, 218, 172, 0.52)';
+  panel(0, rug.borderColor, STUDIO_PALETTE.shell.outline);
+  panel(0.13, rug.primaryColor, thread);
+  panel(0.27, 'rgba(255, 228, 190, 0.06)', rug.borderColor);
+  for (const x of [0.36, w - 0.56]) {
+    for (const y of [0.36, d - 0.56]) {
+      const knot = point(x, y);
+      drawIsoDiamond(ctx, knot.sx, knot.sy, 0.2 * scale, 0.2 * scale, thread, undefined, bounds);
+    }
   }
 }
 
@@ -1137,357 +977,6 @@ function renderCutawaySlabAndDropShadow(
   );
 }
 
-interface PanoramaWindowSpan {
-  readonly totalPanoTiles: number;
-  readonly winPanoLeft: number;
-  readonly winPanoRight: number;
-  readonly toLocalTile: (panoTile: number) => number;
-}
-
-function getWindowPanoramaSpan(win: IsoWindowSpec, layout: IsoStudioLayout): PanoramaWindowSpan {
-  const neTiles = Math.max(0, layout.interiorMaxGy - layout.interiorMinGy);
-  const nwTiles = Math.max(0, layout.interiorMaxGx - layout.interiorMinGx);
-  const totalPanoTiles = Math.max(1, neTiles + nwTiles);
-
-  if (win.wall === 'NE') {
-    const winEndTile = win.startTile + win.lengthTiles;
-    return {
-      totalPanoTiles,
-      winPanoLeft: layout.interiorMaxGy - winEndTile,
-      winPanoRight: layout.interiorMaxGy - win.startTile,
-      toLocalTile: (panoTile) => layout.interiorMaxGy - panoTile,
-    };
-  }
-
-  return {
-    totalPanoTiles,
-    winPanoLeft: neTiles + (win.startTile - layout.interiorMinGx),
-    winPanoRight: neTiles + (win.startTile + win.lengthTiles - layout.interiorMinGx),
-    toLocalTile: (panoTile) => layout.interiorMinGx + (panoTile - neTiles),
-  };
-}
-
-function renderIsoSkylineWindow(
-  ctx: IsoCanvasContext,
-  win: IsoWindowSpec,
-  wallCoord: number,
-  layout: IsoStudioLayout,
-  timeState: TimeOfDayLighting,
-  frameTick: number,
-  originX: number,
-  originY: number,
-  scale: number,
-  bounds: PixelBounds,
-): void {
-  const uStart = win.startTile * scale;
-  const uSpan = win.lengthTiles * scale;
-  const sill = win.sillPx * scale;
-  const winH = win.heightPx * scale;
-  const framePad = 0.08 * scale;
-  const framePadZ = 1.8 * scale;
-
-  // Outer recessed steel frame + warm top sill highlight
-  const outer = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    uStart - framePad,
-    uSpan + framePad * 2,
-    sill - framePadZ,
-    winH + framePadZ * 2,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(ctx, outer[0], outer[1], outer[2], outer[3], STUDIO_PALETTE.steel.shadow, STUDIO_PALETTE.shell.outline, bounds);
-
-  // Recessed interior windowsill ledge
-  const sillQuad = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    uStart - framePad,
-    uSpan + framePad * 2,
-    sill - framePadZ,
-    2.2 * scale,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(ctx, sillQuad[0], sillQuad[1], sillQuad[2], sillQuad[3], STUDIO_PALETTE.steel.light, undefined, bounds);
-
-  // 4-stop vertical pixel sky gradient in 2:1 wall skew (top -> bottom)
-  for (let b = 0; b < 4; b += 1) {
-    const color = timeState.skyGradient[b] ?? timeState.skyGradient[0];
-    const bandTopRatio = 1 - b / 4;
-    const bandBotRatio = 1 - (b + 1) / 4;
-    const bandZBot = sill + bandBotRatio * winH;
-    const bandZHeight = (bandTopRatio - bandBotRatio) * winH;
-    const q = wallRectToIsoQuad(
-      win.wall,
-      wallCoord,
-      uStart,
-      uSpan,
-      bandZBot,
-      bandZHeight,
-      originX,
-      originY,
-    );
-    drawIsoParallelogram(ctx, q[0], q[1], q[2], q[3], color, undefined, bounds);
-  }
-
-  // Horizon atmospheric band at lower glass
-  const horizonQuad = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    uStart,
-    uSpan,
-    sill,
-    winH * 0.22,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(
-    ctx,
-    horizonQuad[0],
-    horizonQuad[1],
-    horizonQuad[2],
-    horizonQuad[3],
-    hexWithAlpha(timeState.horizonGlow, 0.36),
-    undefined,
-    bounds,
-  );
-
-  // Twinkling stars
-  if (timeState.starIntensity > 0.05) {
-    const starCount = 7;
-    for (let i = 0; i < starCount; i += 1) {
-      const su = uStart + (((i * 17 + Math.round(win.startTile * 7)) % 84) / 100) * uSpan * 0.88 + 0.06 * uSpan;
-      const sz = sill + (0.48 + ((i * 13) % 42) / 100) * winH;
-      const twinkle = (Math.floor(frameTick / 10) + i) % 5 === 0 ? 0.45 : 1.0;
-      const sq = wallRectToIsoQuad(
-        win.wall,
-        wallCoord,
-        su,
-        0.06 * scale,
-        sz,
-        1.2 * scale,
-        originX,
-        originY,
-      );
-      drawIsoParallelogram(
-        ctx,
-        sq[0],
-        sq[1],
-        sq[2],
-        sq[3],
-        hexWithAlpha('#fff9e6', Math.min(1, timeState.starIntensity * twinkle)),
-        undefined,
-        bounds,
-      );
-    }
-  }
-
-  // Shared building-wide NW + NE exterior panorama projection for sun/moon + wind
-  const pano = getWindowPanoramaSpan(win, layout);
-  const celPanoTile = clamp01(timeState.celestialX) * pano.totalPanoTiles;
-
-  if (celPanoTile >= pano.winPanoLeft && celPanoTile < pano.winPanoRight) {
-    const celCenterU = pano.toLocalTile(celPanoTile) * scale;
-    const celZ = sill + (1 - clamp01(timeState.celestialY)) * winH * 0.56 + winH * 0.28;
-    const uEnd = uStart + uSpan;
-    const zTop = sill + winH;
-
-    const drawWindowClampedRect = (
-      rectU: number,
-      rectWidth: number,
-      rectZ: number,
-      rectHeight: number,
-      color: string,
-    ) => {
-      const clampedU0 = Math.max(uStart, rectU);
-      const clampedU1 = Math.min(uEnd, rectU + rectWidth);
-      const clampedZ0 = Math.max(sill, rectZ);
-      const clampedZ1 = Math.min(zTop, rectZ + rectHeight);
-      if (clampedU1 <= clampedU0 || clampedZ1 <= clampedZ0) return;
-      const quad = wallRectToIsoQuad(
-        win.wall,
-        wallCoord,
-        clampedU0,
-        clampedU1 - clampedU0,
-        clampedZ0,
-        clampedZ1 - clampedZ0,
-        originX,
-        originY,
-      );
-      drawIsoParallelogram(ctx, quad[0], quad[1], quad[2], quad[3], color, undefined, bounds);
-    };
-
-    drawWindowClampedRect(
-      celCenterU - 0.13 * scale,
-      0.26 * scale,
-      celZ - 1.5 * scale,
-      5.5 * scale,
-      hexWithAlpha(timeState.celestialHaloColor, 0.36),
-    );
-    drawWindowClampedRect(
-      celCenterU - 0.07 * scale,
-      0.14 * scale,
-      celZ,
-      3 * scale,
-      timeState.celestialColor,
-    );
-    if (timeState.celestialBody === 'moon') {
-      // Keep crescent shadow side facing screen-right on both NW (+gx) and NE (+gy) walls.
-      const cutU = win.wall === 'NE' ? celCenterU - 0.07 * scale : celCenterU - 0.01 * scale;
-      drawWindowClampedRect(
-        cutU,
-        0.08 * scale,
-        celZ + 0.8 * scale,
-        1.8 * scale,
-        timeState.skyGradient[0],
-      );
-    }
-  }
-
-  // Drifting stylized clouds (unified left-to-right screen-space wind across NW & NE walls)
-  const cw = Math.min(0.45 * scale, uSpan * 0.24);
-  const cloudTravelSpan = Math.max(0, uSpan - cw - 0.08 * uSpan);
-  const rawDrift = frameTick * 0.008 + timeState.cloudDriftOffset + pano.winPanoLeft * 0.07;
-  for (let c = 0; c < 2; c += 1) {
-    const screenPhase = (((rawDrift + c * 0.5) % 1) + 1) % 1;
-    const localProgress = win.wall === 'NE' ? 1 - screenPhase : screenPhase;
-    const cu = uStart + 0.04 * uSpan + localProgress * cloudTravelSpan;
-    const cz = sill + winH * (0.64 - c * 0.14);
-    const cloudBase = wallRectToIsoQuad(win.wall, wallCoord, cu, cw, cz, 2.0 * scale, originX, originY);
-    drawIsoParallelogram(ctx, cloudBase[0], cloudBase[1], cloudBase[2], cloudBase[3], timeState.cloudColor, undefined, bounds);
-    const cloudTop = wallRectToIsoQuad(
-      win.wall,
-      wallCoord,
-      cu + cw * 0.2,
-      cw * 0.6,
-      cz + 1.8 * scale,
-      1.2 * scale,
-      originX,
-      originY,
-    );
-    drawIsoParallelogram(ctx, cloudTop[0], cloudTop[1], cloudTop[2], cloudTop[3], timeState.cloudHighlightColor, undefined, bounds);
-  }
-
-  // Distant skyscraper city skyline silhouettes + lit office pixels
-  const towerCount = 6;
-  const towerStep = uSpan / towerCount;
-  for (let t = 0; t < towerCount; t += 1) {
-    const tu = uStart + t * towerStep;
-    const tw = towerStep * 0.84;
-    const thRatio = 0.28 + ((t * 7 + Math.round(win.startTile * 3)) % 5) * 0.09;
-    const th = winH * thRatio;
-
-    const towerQuad = wallRectToIsoQuad(win.wall, wallCoord, tu, tw, sill, th, originX, originY);
-    drawIsoParallelogram(ctx, towerQuad[0], towerQuad[1], towerQuad[2], towerQuad[3], timeState.skylineSilhouetteColor, undefined, bounds);
-
-    const roofQuad = wallRectToIsoQuad(
-      win.wall,
-      wallCoord,
-      tu,
-      tw,
-      sill + th - 1.1 * scale,
-      1.1 * scale,
-      originX,
-      originY,
-    );
-    drawIsoParallelogram(ctx, roofQuad[0], roofQuad[1], roofQuad[2], roofQuad[3], timeState.skylineHighlightColor, undefined, bounds);
-
-    // Rooftop antenna & blinking night beacon
-    if (t % 2 === 1) {
-      const antU = tu + tw * 0.46;
-      const antQ = wallRectToIsoQuad(
-        win.wall,
-        wallCoord,
-        antU,
-        0.04 * scale,
-        sill + th,
-        2.5 * scale,
-        originX,
-        originY,
-      );
-      drawIsoParallelogram(ctx, antQ[0], antQ[1], antQ[2], antQ[3], timeState.skylineHighlightColor, undefined, bounds);
-      if (timeState.skylineWindowLitRatio > 0.35 && Math.floor(frameTick / 16 + t) % 2 === 0) {
-        const beaconQ = wallRectToIsoQuad(
-          win.wall,
-          wallCoord,
-          antU,
-          0.045 * scale,
-          sill + th + 2.4 * scale,
-          1.1 * scale,
-          originX,
-          originY,
-        );
-        drawIsoParallelogram(ctx, beaconQ[0], beaconQ[1], beaconQ[2], beaconQ[3], '#ff6659', undefined, bounds);
-      }
-    }
-
-    // Lit skyscraper window dots
-    for (let r = 1; r <= 3; r += 1) {
-      const wz = sill + (r * th) / 4.2;
-      if (wz >= sill + th - 1.6 * scale) continue;
-      for (let c = 0; c < 2; c += 1) {
-        const seed = (t * 23 + r * 17 + c * 31 + Math.round(win.startTile * 5)) % 100;
-        if (seed < timeState.skylineWindowLitRatio * 100) {
-          const wu = tu + tw * (0.22 + c * 0.44);
-          const wColor =
-            timeState.skylineWindowColors[(t + r + c) % 3] ?? timeState.skylineWindowColors[0];
-          const winDot = wallRectToIsoQuad(
-            win.wall,
-            wallCoord,
-            wu,
-            0.055 * scale,
-            wz,
-            1.1 * scale,
-            originX,
-            originY,
-          );
-          drawIsoParallelogram(ctx, winDot[0], winDot[1], winDot[2], winDot[3], wColor, undefined, bounds);
-        }
-      }
-    }
-  }
-
-  // Steel window mullions & diagonal glass specular glint
-  const mullionCount = Math.max(1, Math.floor(win.lengthTiles) - 1);
-  for (let m = 1; m <= mullionCount; m += 1) {
-    const mu = uStart + (m * uSpan) / (mullionCount + 1);
-    const mullionQuad = wallRectToIsoQuad(
-      win.wall,
-      wallCoord,
-      mu,
-      0.055 * scale,
-      sill,
-      winH,
-      originX,
-      originY,
-    );
-    drawIsoParallelogram(ctx, mullionQuad[0], mullionQuad[1], mullionQuad[2], mullionQuad[3], STUDIO_PALETTE.steel.shadow, undefined, bounds);
-  }
-
-  const glintQuad = wallRectToIsoQuad(
-    win.wall,
-    wallCoord,
-    uStart + 0.14 * scale,
-    0.09 * scale,
-    sill + winH * 0.36,
-    winH * 0.48,
-    originX,
-    originY,
-  );
-  drawIsoParallelogram(
-    ctx,
-    glintQuad[0],
-    glintQuad[1],
-    glintQuad[2],
-    glintQuad[3],
-    hexWithAlpha(STUDIO_PALETTE.glass.specular, 0.22),
-    undefined,
-    bounds,
-  );
-}
-
 interface IsoWallSconceSpec {
   readonly wall: IsoWallSide;
   readonly tileCoord: number;
@@ -1496,11 +985,11 @@ interface IsoWallSconceSpec {
 }
 
 const ISO_WALL_SCONCES: readonly IsoWallSconceSpec[] = [
-  { wall: 'NW', tileCoord: 7.02, zBottomPx: 26, color: '#ffd382' },
-  { wall: 'NW', tileCoord: 11.55, zBottomPx: 26, color: '#ffd382' },
-  { wall: 'NW', tileCoord: 16.58, zBottomPx: 26, color: '#ffd382' },
-  { wall: 'NE', tileCoord: 5.55, zBottomPx: 26, color: '#ffd382' },
-  { wall: 'NE', tileCoord: 7.35, zBottomPx: 26, color: '#ffd382' },
+  { wall: 'NW', tileCoord: 6.04, zBottomPx: 14, color: '#ffd382' },
+  { wall: 'NW', tileCoord: 11.3, zBottomPx: 14, color: '#ffd382' },
+  { wall: 'NW', tileCoord: 16.1, zBottomPx: 14, color: '#ffd382' },
+  { wall: 'NE', tileCoord: 7.17, zBottomPx: 23, color: '#ffd382' },
+  { wall: 'NE', tileCoord: 12.02, zBottomPx: 14, color: '#ffd382' },
 ];
 
 function renderBackPerimeterWalls(
@@ -1521,10 +1010,10 @@ function renderBackPerimeterWalls(
   const nwLen = (layout.interiorMaxGx - layout.interiorMinGx) * scale;
   const neLen = (layout.interiorMaxGy - layout.interiorMinGy) * scale;
 
-  const wallBaseShade = deriveThreePlaneShade('#2b3346');
+  const wallBaseShade = deriveThreePlaneShade('#1f2a36');
   const wallShade: IsoBoxShade = {
     top: wallBaseShade.top,
-    left: '#2d3549',
+    left: '#354659',
     right: wallBaseShade.right,
     rim: wallBaseShade.rim,
     outline: STUDIO_PALETTE.shell.outline,
@@ -1581,7 +1070,9 @@ function renderBackPerimeterWalls(
 
   // Walnut baseboard & oak chair-rail molding along both interior back walls
   const renderWallTrim = (wall: IsoWallSide, wallCoord: number, startU: number, spanU: number) => {
-    const baseColor = wall === 'NE' ? STUDIO_PALETTE.walnut.mid : STUDIO_PALETTE.walnut.shadow;
+    const cove = wallRectToIsoQuad(wall, wallCoord, startU, spanU, 45 * scale, scale, originX, originY);
+    drawIsoPolygon(ctx, cove, hexWithAlpha('#ffc389', 0.45 + 0.5 * timeState.lampGlowStrength), undefined, bounds);
+    const baseColor = wall === 'NE' ? '#283644' : '#171f2f';
     const railColor = wall === 'NE' ? STUDIO_PALETTE.oak.highlight : STUDIO_PALETTE.oak.mid;
     const baseQ = wallRectToIsoQuad(wall, wallCoord, startU, spanU, 0, 5 * scale, originX, originY);
     drawIsoParallelogram(ctx, baseQ[0], baseQ[1], baseQ[2], baseQ[3], baseColor, undefined, bounds);
@@ -1613,18 +1104,18 @@ function renderBackPerimeterWalls(
   // Acoustic walnut wood slat accent panels
   for (const strip of layout.acousticSlats) {
     const wallCoord = strip.wall === 'NW' ? minGy : minGx;
-    const slatCount = Math.max(3, Math.floor(strip.lengthTiles * 8));
+    const slatCount = Math.max(3, Math.floor(strip.lengthTiles * 5));
     const stepU = (strip.lengthTiles * scale) / slatCount;
     for (let i = 0; i < slatCount; i += 1) {
       const su = strip.startTile * scale + i * stepU;
-      const slatColor = i % 2 === 0 ? STUDIO_PALETTE.walnut.warm : STUDIO_PALETTE.walnut.shadow;
+      const slatColor = strip.wall === 'NE' ? '#ac7452' : '#89553e';
       const slatQ = wallRectToIsoQuad(
         strip.wall,
         wallCoord,
         su,
-        stepU * 0.72,
+        stepU * 0.64,
         7 * scale,
-        34 * scale,
+        36 * scale,
         originX,
         originY,
       );
@@ -1699,8 +1190,8 @@ function renderBackPerimeterWalls(
       hexWithAlpha(sign.color, 0.28 * timeState.neonGlowStrength),
       originX,
       originY,
-      0.11 * scale,
-      1.8 * scale,
+      0.094 * scale,
+      1.6 * scale,
       bounds,
     );
   }
@@ -1876,7 +1367,7 @@ export function renderIsoFloorAndShell(
       floorTop.sy,
       room.zone.width * scale,
       room.zone.height * scale,
-      getFloorBaseColor(room.floorStyle),
+      FLOOR_COLORS[room.floorStyle],
       undefined,
       bounds,
     );
@@ -2092,7 +1583,7 @@ function renderIsoWindowLightShaft(
     toBeamPoint(u1, 0, win.sillPx * scale),
     toBeamPoint(u1 + skew, reach, 0),
     toBeamPoint(u0 + skew, reach, 0),
-    hexWithAlpha(timeState.windowShaftColor, 0.065 * intensity),
+    hexWithAlpha(timeState.windowShaftColor, 0.03 * intensity),
     undefined,
     bounds,
   );
@@ -2108,27 +1599,19 @@ function renderIsoWindowLightShaft(
     const p1 = Math.min(u1, p0 + paneWidth);
     if (p1 <= p0) continue;
 
-    // Outer beam pane + bright windowsill header pane
-    drawIsoParallelogram(
-      ctx,
-      toBeamPoint(p0, 0, 0),
-      toBeamPoint(p1, 0, 0),
-      toBeamPoint(p1 + skew, reach, 0),
-      toBeamPoint(p0 + skew, reach, 0),
-      hexWithAlpha(timeState.windowShaftColor, 0.13 * intensity),
-      undefined,
-      bounds,
-    );
-    drawIsoParallelogram(
-      ctx,
-      toBeamPoint(p0 + 0.05 * scale, 0, 0),
-      toBeamPoint(p1 - 0.05 * scale, 0, 0),
-      toBeamPoint(p1 - 0.05 * scale + skew * 0.45, reach * 0.5, 0),
-      toBeamPoint(p0 + 0.05 * scale + skew * 0.45, reach * 0.5, 0),
-      hexWithAlpha(timeState.windowShaftColor, 0.16 * intensity),
-      undefined,
-      bounds,
-    );
+    // Overlap progressively shorter panes to soften the edge away from the sill.
+    for (const fraction of [1, 0.84, 0.68, 0.52, 0.36, 0.2]) {
+      drawIsoParallelogram(
+        ctx,
+        toBeamPoint(p0, 0),
+        toBeamPoint(p1, 0),
+        toBeamPoint(p1 + skew * fraction, reach * fraction),
+        toBeamPoint(p0 + skew * fraction, reach * fraction),
+        hexWithAlpha(timeState.windowShaftColor, 0.035 * intensity),
+        undefined,
+        bounds,
+      );
+    }
   }
 
   // Bayer-dithered 2:1 micro-diamond feathering along the trailing beam edge
@@ -2160,7 +1643,7 @@ function renderIsoWindowLightShaft(
         pt.sy,
         dotSize,
         dotSize,
-        hexWithAlpha(timeState.windowShaftColor, 0.12 * intensity),
+        hexWithAlpha(timeState.windowShaftColor, 0.045 * intensity),
         undefined,
         bounds,
       );
@@ -2294,7 +1777,7 @@ export function renderIsoLightingLayer(
       }
     }
 
-    // 4. True 2:1 isometric additive floor light pools + suspended pendant cones + glints
+    // 4. True 2:1 isometric additive floor light pools + suspended pendant cones
     for (const light of layout.lightSources) {
       let strength = 0;
       if (light.kind === 'pendant') {
@@ -2350,35 +1833,6 @@ export function renderIsoLightingLayer(
             ctx,
             conePts,
             hexWithAlpha(light.color, 0.032 * timeState.lampGlowStrength),
-            undefined,
-            bounds,
-          );
-        }
-      }
-
-      // Crisp desk-level screen glint for active workstation monitors
-      if (light.kind === 'monitor' && timeState.monitorGlowStrength > 0.3) {
-        const glintSize = 0.28 * scale;
-        const glintPt = gridToIso(
-          (light.gx - 0.14) * scale,
-          (light.gy - 0.1) * scale,
-          14 * scale,
-          originX,
-          originY,
-        );
-        if (
-          glintPt.sx - glintSize * ISO_HALF_W >= bounds.minX &&
-          glintPt.sx + glintSize * ISO_HALF_W <= bounds.maxX &&
-          glintPt.sy >= bounds.minY &&
-          glintPt.sy + glintSize * ISO_TILE_H <= bounds.maxY
-        ) {
-          drawIsoDiamond(
-            ctx,
-            glintPt.sx,
-            glintPt.sy,
-            glintSize,
-            glintSize * 0.75,
-            hexWithAlpha(light.color, 0.12 * timeState.monitorGlowStrength),
             undefined,
             bounds,
           );

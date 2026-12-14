@@ -858,180 +858,81 @@ export function renderIsoPropShadow(
 // 15 Isometric 3-Plane Office Props
 // ============================================================================
 
-function paintIsoWorkstationDualBack(h: IsoContextHelpers): void {
-  const { tick, accent, variant, box, pt, quad, diamond, line, contactAo, cylinder } = h;
-  const mugColors = ['#e6decb', '#2bb3a3', '#e07a63', '#e0a63e'] as const;
-  const mugHex = mugColors[variant % mugColors.length] ?? '#e6decb';
-  const steelLeg = makeShade(STUDIO_PALETTE.steel.mid, { outline: OUTLINE, rim: false });
-  const walnutShade = makeShade(STUDIO_PALETTE.walnut.warm, { outline: OUTLINE });
-  const chairFabric = makeShade('#262d3d', { outline: OUTLINE });
-  const bezelShade = makeShade(STUDIO_PALETTE.slate.mid, { outline: OUTLINE });
+const GRAPHITE = makeShade('#394452', { rim: false });
+const OAK = makeShade('#b17750');
+const UPHOLSTERY = makeShade('#344956', { rim: false });
 
-  // Ground contact AO beneath desk legs and chair casters
-  contactAo(0.1, 0.1, 1.82, 0.86, 0.24);
-  contactAo(0.12, 0.76, 0.15, 0.15, 0.48);
-  contactAo(1.72, 1.04, 0.15, 0.15, 0.48);
-  contactAo(0.56, 1.06, 0.66, 0.64, 0.44);
+function paintDisplay(h: IsoContextHelpers, secondary: boolean): void {
+  const { pt, quad, line, tick, variant, accent } = h;
+  // Each panel folds inward about its inside edge.
+  const panel = (u: number, z: number, rear = 0) =>
+    pt((secondary ? 1.03 : 0.16) + u * 0.81, 0.22 + (secondary ? u : 1 - u) * 0.1 - rear, z);
+  quad(panel(0, 26), panel(0, 26, 0.08), panel(1, 26, 0.08), panel(1, 26), '#687586');
+  quad(panel(1, 26), panel(1, 26, 0.08), panel(1, 15, 0.08), panel(1, 15), '#333d4b');
+  quad(panel(0, 26), panel(1, 26), panel(1, 15), panel(0, 15), STUDIO_PALETTE.screen.bg, OUTLINE);
+  const glow = mixHexColors('#16283e', accent, 0.17);
+  quad(panel(0.07, 25), panel(0.93, 25), panel(0.93, 16), panel(0.07, 16), glow);
 
-  // 1. Back steel desk legs & rear modesty bar (drawn before tabletop)
-  box(0.14, 0.14, 0, 0.11, 0.11, 11, steelLeg);
-  box(1.72, 0.14, 0, 0.11, 0.11, 11, steelLeg);
-  box(0.24, 0.22, 8.5, 1.48, 0.08, 1.8, makeShade(STUDIO_PALETTE.steel.shadow, { rim: false }));
-
-  // Front steel legs (visible beneath cantilevered walnut desk)
-  box(0.14, 0.78, 0, 0.11, 0.11, 11, steelLeg);
-  box(1.74, 1.06, 0, 0.11, 0.11, 11, steelLeg);
-
-  // 2. Modern walnut L-shaped desk slab (main span + right return wing)
-  box(0.08, 0.08, 11, 1.84, 0.84, 2.8, walnutShade);
-  box(1.3, 0.86, 11, 0.62, 0.36, 2.8, walnutShade);
-  // Subtle wood grain highlights across tabletop
-  line(pt(0.2, 0.42, 13.8), pt(1.7, 0.42, 13.8), STUDIO_PALETTE.walnut.glint, 1);
-  line(pt(0.3, 0.66, 13.8), pt(1.2, 0.66, 13.8), STUDIO_PALETTE.walnut.highlight, 1);
-
-  // 3. Deskmat, backlit mechanical keyboard & mouse (flat on desk z = 13.85)
-  diamond(0.56, 0.48, 0.78, 0.32, 13.82, STUDIO_PALETTE.slate.deep);
-  box(0.64, 0.54, 13.85, 0.44, 0.16, 0.9, makeShade(STUDIO_PALETTE.slate.light, { outline: OUTLINE }));
-  const keyShift = (tick % 6) * 0.06;
-  line(pt(0.68 + keyShift, 0.62, 14.8), pt(0.82 + keyShift, 0.62, 14.8), accent, 1);
-  // Mouse on pad
-  box(1.18, 0.56, 13.85, 0.1, 0.14, 0.8, makeShade(STUDIO_PALETTE.steel.mid, { rim: true }));
-
-  // 4. Dual monitor steel arm & angled ultrawide monitors (gy = 0.18..0.38)
-  box(0.92, 0.16, 13.8, 0.16, 0.14, 4.5, makeShade(STUDIO_PALETTE.steel.light, { outline: OUTLINE }));
-  line(pt(0.62, 0.26, 17.5), pt(1.36, 0.26, 17.5), STUDIO_PALETTE.steel.light, 1);
-
-  const drawAngledMonitor = (
-    gx0: number,
-    gy0: number,
-    gx1: number,
-    gy1: number,
-    phaseOffset: number,
-  ) => {
-    const zBot = 15.5;
-    const zTop = 25.5;
-    const backDx = -0.05;
-    const backDy = -0.08;
-    // Monitor back/top bezel housing
-    quad(
-      pt(gx0 + backDx, gy0 + backDy, zTop),
-      pt(gx1 + backDx, gy1 + backDy, zTop),
-      pt(gx1, gy1, zTop),
-      pt(gx0, gy0, zTop),
-      bezelShade.top,
-      OUTLINE,
-    );
-    quad(
-      pt(gx1, gy1, zTop),
-      pt(gx1 + backDx, gy1 + backDy, zTop),
-      pt(gx1 + backDx, gy1 + backDy, zBot),
-      pt(gx1, gy1, zBot),
-      bezelShade.right,
-      OUTLINE,
-    );
-    // Monitor front frame + recessed OLED screen
-    quad(
-      pt(gx0, gy0, zTop),
-      pt(gx1, gy1, zTop),
-      pt(gx1, gy1, zBot),
-      pt(gx0, gy0, zBot),
-      STUDIO_PALETTE.screen.bezel,
-      OUTLINE,
-    );
-    const lerpMon = (u: number, zNorm: number) =>
-      pt(
-        gx0 + (gx1 - gx0) * u,
-        gy0 + (gy1 - gy0) * u,
-        zBot + 1 + (zTop - zBot - 2) * zNorm,
-      );
-    quad(
-      lerpMon(0.06, 0.96),
-      lerpMon(0.94, 0.96),
-      lerpMon(0.94, 0.04),
-      lerpMon(0.06, 0.04),
-      STUDIO_PALETTE.screen.bg,
-    );
-
-    // Animated scrolling code lines or waveform traces
-    const scroll = Math.floor((tick + phaseOffset) / 8) % 4;
-    const colors = [
-      accent,
-      STUDIO_PALETTE.screen.cyan,
-      STUDIO_PALETTE.screen.amber,
-      STUDIO_PALETTE.screen.violet,
-    ] as const;
-
-    if (phaseOffset === 0) {
-      for (let row = 0; row < 4; row += 1) {
-        const zn = 0.78 - row * 0.18;
-        const barLen = 0.28 + ((row * 2 + scroll + variant) % 4) * 0.14;
-        const col = colors[(row + scroll + variant) % colors.length] ?? accent;
-        line(lerpMon(0.14, zn), lerpMon(0.14 + barLen, zn), col, 1);
-      }
-      if (Math.floor(tick / 10) % 2 === 0) {
-        line(lerpMon(0.76, 0.24), lerpMon(0.84, 0.24), STUDIO_PALETTE.cream.bright, 1);
-      }
-    } else {
-      // Right monitor: terminal split + waveform bars
-      for (let bar = 0; bar < 5; bar += 1) {
-        const u = 0.18 + bar * 0.15;
-        const val = 0.22 + ((Math.floor(tick / 4) + bar * 2 + variant) % 4) * 0.16;
-        const col = bar % 2 === 0 ? STUDIO_PALETTE.screen.cyan : accent;
-        line(lerpMon(u, 0.18), lerpMon(u, 0.18 + val), col, 1);
-      }
+  const phase = Math.floor(tick / 8) + variant;
+  if (secondary) {
+    for (let i = 0; i < 4; i++) {
+      const x = 0.2 + i * 0.19;
+      const peak = 19 + ((phase + i * 3) % 5);
+      line(panel(x, 17), panel(x, peak), i === 2 ? '#ffcf89' : accent, h.scale);
     }
+    return;
+  }
+  line(panel(0.14, 23.5), panel(0.58, 23.5), '#b2eddc', h.scale);
+  line(panel(0.26, 21), panel(0.82, 21), accent, h.scale);
+  line(panel(0.26, 18.5), panel(0.48 + (phase % 3) * 0.12, 18.5), '#91a9d3', h.scale);
+}
 
-    // Subtle monitor screen bounce glow on desk surface
-    diamond(gx0 + 0.08, gy0 + 0.14, 0.36, 0.18, 13.85, hexWithAlpha(accent, 0.14));
-  };
+function paintIsoWorkstationDualBack(h: IsoContextHelpers): void {
+  const { tick, accent, variant, box, pt, diamond, line, contactAo, cylinder } = h;
+  contactAo(0.1, 0.1, 1.8, 0.86, 0.3);
+  contactAo(0.58, 1.04, 0.64, 0.64, 0.42);
 
-  drawAngledMonitor(0.24, 0.34, 0.92, 0.18, 0);
-  drawAngledMonitor(1.02, 0.18, 1.66, 0.38, 3);
+  // Powder-coated trestle and recessed oak drawer pedestal.
+  box(0.14, 0.16, 0, 0.1, 0.72, 1, GRAPHITE);
+  box(0.14, 0.46, 1, 0.1, 0.12, 10, GRAPHITE);
+  box(0.2, 0.24, 8, 1.54, 0.12, 3, GRAPHITE);
+  box(1.46, 0.2, 0, 0.36, 0.62, 1.5, GRAPHITE);
+  box(1.42, 0.16, 1.5, 0.44, 0.72, 9.5, makeShade('#875438'));
+  for (const z of [4.5, 8]) {
+    line(pt(1.42, 0.88, z), pt(1.86, 0.88, z), '#512f29');
+    line(pt(1.56, 0.88, z - 1), pt(1.72, 0.88, z - 1), '#e1b278');
+  }
+  box(0.04, 0.04, 11, 1.92, 0.94, 2, OAK);
+  diamond(0.46, 0.46, 0.94, 0.42, 13, '#354254');
+  diamond(0.23, 0.32, 1.52, 0.27, 13, hexWithAlpha(accent, 0.19));
+  box(0.94, 0.18, 13, 0.12, 0.11, 5, GRAPHITE);
+  line(pt(0.46, 0.2, 17), pt(1.54, 0.2, 17), '#414b5a', h.scale);
+  paintDisplay(h, false);
+  paintDisplay(h, true);
 
-  // 5. Desk lamp on front-left corner (in front of left monitor)
-  cylinder(0.26, 0.62, 0.09, 0.09, 13.8, 1.2, STUDIO_PALETTE.steel.mid);
-  line(pt(0.26, 0.62, 15), pt(0.24, 0.56, 20), STUDIO_PALETTE.brass.mid, 1);
-  line(pt(0.24, 0.56, 20), pt(0.36, 0.58, 21.5), STUDIO_PALETTE.brass.glint, 1);
-  cylinder(0.36, 0.58, 0.1, 0.1, 19.5, 2.2, STUDIO_PALETTE.brass.light, { outline: OUTLINE });
-  diamond(0.26, 0.52, 0.24, 0.18, 13.8, hexWithAlpha('#ffd382', 0.15));
-
-  // 6. Ceramic mug with steam on return wing
-  cylinder(1.56, 0.88, 0.08, 0.08, 13.8, 2.6, mugHex, {
+  box(0.58, 0.56, 13, 0.48, 0.2, 0.85, makeShade('#afa99c', { rim: false }));
+  line(pt(0.68, 0.7, 14), pt(0.94, 0.7, 14), '#746e67');
+  diamond(1.19, 0.56, 0.1, 0.16, 13.5, '#f4e9d5');
+  cylinder(1.7, 0.74, 0.11, 0.11, 13, 3, variant % 2 ? '#d08051' : '#ddd2b8', {
     topHex: STUDIO_PALETTE.coffee.roast,
-    outline: OUTLINE,
   });
-  if (Math.floor(tick / 8) % 2 === 0) {
-    const sy = (tick % 4) * 0.4;
-    line(
-      pt(1.56, 0.88, 17 + sy),
-      pt(1.58, 0.86, 18.2 + sy),
-      hexWithAlpha(STUDIO_PALETTE.cream.bright, 0.62),
-      1,
-    );
+  if (tick % 16 < 8) {
+    const z = 17 + (tick % 8) / 4;
+    line(pt(1.7, 0.74, z), pt(1.66, 0.74, z + 1.5), hexWithAlpha('#fff1d6', 0.6));
   }
 
-  // 7. Ergonomic swivel chair base: 5-star chrome casters, pedestal & seat cushion (behind/under seated avatar)
-  line(pt(0.7, 1.22, 0.8), pt(1.12, 1.54, 0.8), STUDIO_PALETTE.steel.light, 1);
-  line(pt(1.12, 1.22, 0.8), pt(0.7, 1.54, 0.8), STUDIO_PALETTE.steel.shadow, 1);
-  box(0.84, 1.32, 0.8, 0.14, 0.14, 0.9, steelLeg);
-  cylinder(0.91, 1.38, 0.06, 0.06, 1.5, 3.6, STUDIO_PALETTE.steel.mid, { outline: OUTLINE });
-  box(0.64, 1.12, 5, 0.54, 0.52, 2.2, chairFabric);
-  line(pt(0.68, 1.6, 7.2), pt(1.14, 1.6, 7.2), STUDIO_PALETTE.slate.highlight, 1);
-  // Low side armrests tucked beside seat cushion
-  box(0.6, 1.18, 7.2, 0.08, 0.36, 1.5, steelLeg);
-  box(1.12, 1.18, 7.2, 0.08, 0.36, 1.5, steelLeg);
+  line(pt(0.6, 1.35, 1), pt(1.2, 1.35, 1), '#778392', h.scale);
+  line(pt(0.9, 1.05, 1), pt(0.9, 1.65, 1), '#525e6d', h.scale);
+  box(0.84, 1.29, 1, 0.12, 0.12, 4, GRAPHITE);
+  box(0.61, 1.1, 5, 0.58, 0.52, 2, UPHOLSTERY);
+  for (const x of [0.59, 1.14]) box(x, 1.16, 7, 0.08, 0.36, 1.5, GRAPHITE);
 }
 
 function paintIsoWorkstationDualFront(h: IsoContextHelpers): void {
   const { box, pt, line } = h;
-  const steelLeg = makeShade(STUDIO_PALETTE.steel.mid, { outline: OUTLINE, rim: false });
-  const chairFabric = makeShade('#262d3d', { outline: OUTLINE });
-
-  // Slim ergonomic chair backrest & lower lumbar rim strictly in front of lower torso/legs
-  box(0.87, 1.54, 6.2, 0.08, 0.08, 2.2, steelLeg);
-  box(0.7, 1.52, 7.8, 0.42, 0.08, 4.2, chairFabric);
-  line(pt(0.72, 1.51, 9.2), pt(1.1, 1.51, 9.2), STUDIO_PALETTE.steel.mid, 1);
-  line(pt(0.72, 1.53, 12.0), pt(1.1, 1.53, 12.0), STUDIO_PALETTE.steel.highlight, 1);
+  box(0.84, 1.54, 6, 0.12, 0.12, 3, GRAPHITE);
+  box(0.62, 1.53, 8, 0.56, 0.12, 4, UPHOLSTERY);
+  line(pt(0.68, 1.65, 11), pt(1.12, 1.65, 11), STUDIO_PALETTE.steel.highlight);
 }
 
 function paintIsoRefrigerator(h: IsoContextHelpers): void {
@@ -1331,105 +1232,47 @@ function paintIsoWhiteboardRelease(h: IsoContextHelpers): void {
   line(pt(0.66, 0.52, 9.5), pt(0.81, 0.52, 9.5), '#e07a63', 1);
 }
 
+function paintCanopy(h: IsoContextHelpers, tall: boolean): void {
+  const { tick, variant, pt, line, poly } = h;
+  const sway = Math.sin((tick + variant * 7) * 0.12) * 0.04;
+  const crown = tall ? 24 : 20;
+  const root = pt(0.5, 0.5, tall ? 9 : 8);
+  const stem = (z: number) => pt(0.5 + sway * (z / crown), 0.5, z);
+  line(root, stem(crown), tall ? '#8d653d' : '#427453', h.scale * 1.5);
+
+  // Fold each leaf along its spine. Rear leaves rise, lower leaves drape over the rim.
+  function leaf(side: number, z: number, reach: number, rise: number, lit: string, shade: string) {
+    const tip = (t: number, lift: number) =>
+      pt(0.5 + sway + side * reach * t, 0.5 - side * reach * t, z + rise * t + lift);
+    const base = stem(z);
+    const end = tip(1, 0);
+    const fold = tip(0.55, 1);
+    poly([base, tip(0.32, 3), tip(0.76, 2.5), end, fold], lit);
+    poly([base, fold, end, tip(0.76, -1.8), tip(0.32, -2)], shade);
+  }
+
+  leaf(-1, crown - 1, 0.2, 2, '#9dc477', '#599c61');
+  leaf(1, crown - 2, 0.28, 3, '#73b673', '#307561');
+  leaf(-1, crown - 5, 0.35, 1, '#70ac64', '#326e50');
+  leaf(1, crown - 6, 0.34, 0, '#528e58', '#204f46');
+  leaf(-1, crown - 8, 0.28, tall ? 0 : -3, '#47855b', '#255748');
+  leaf(1, crown - 9, 0.22, tall ? 0 : -2, '#82af60', '#3e7854');
+}
+
 function paintIsoPlantMonstera(h: IsoContextHelpers): void {
-  const { tick, variant, pt, poly, line, contactAo, cylinder } = h;
-  const sway = Math.sin((tick + variant * 9) * 0.14) * 0.065;
-
-  contactAo(0.2, 0.2, 0.6, 0.6, 0.42);
-
-  // Terracotta planter cylinder + top collar + dark soil
-  cylinder(0.5, 0.5, 0.26, 0.26, 0, 7.5, STUDIO_PALETTE.terracotta.mid, {
-    topHex: STUDIO_PALETTE.walnut.deep,
-    outline: OUTLINE,
-  });
-  cylinder(0.5, 0.5, 0.29, 0.29, 6.8, 2.2, STUDIO_PALETTE.terracotta.light, {
-    topHex: STUDIO_PALETTE.walnut.deep,
-    outline: OUTLINE,
-  });
-
-  // Stems
-  line(pt(0.5, 0.5, 8.5), pt(0.28 + sway, 0.58, 16), STUDIO_PALETTE.foliage.shadow, 1);
-  line(pt(0.5, 0.5, 8.5), pt(0.72 + sway, 0.38, 18), STUDIO_PALETTE.foliage.shadow, 1);
-  line(pt(0.5, 0.5, 8.5), pt(0.48 + sway, 0.3, 22), STUDIO_PALETTE.foliage.mid, 1);
-
-  // Layered split monstera leaves (3D diamond fronds with sunlit highlight + fenestration tick)
-  const drawLeaf = (
-    cx: number,
-    cy: number,
-    z: number,
-    rx: number,
-    ry: number,
-    tiltZ: number,
-    color: string,
-    vein: string,
-  ) => {
-    const pts = [
-      pt(cx - rx, cy, z + tiltZ * 0.4),
-      pt(cx, cy - ry, z + tiltZ),
-      pt(cx + rx, cy, z + tiltZ * 0.2),
-      pt(cx, cy + ry, z - tiltZ * 0.5),
-    ] as const;
-    poly(pts, color, STUDIO_PALETTE.foliage.deep);
-    line(pts[0], pts[2], vein, 1);
-  };
-
-  drawLeaf(0.32 + sway, 0.68, 13.5, 0.24, 0.16, 2, STUDIO_PALETTE.foliage.shadow, STUDIO_PALETTE.foliage.mid);
-  drawLeaf(0.72 + sway, 0.62, 14.5, 0.24, 0.18, 2, STUDIO_PALETTE.foliage.mid, STUDIO_PALETTE.foliage.light);
-  drawLeaf(0.26 + sway, 0.42, 17, 0.26, 0.2, 2.5, STUDIO_PALETTE.foliage.mid, STUDIO_PALETTE.foliage.highlight);
-  drawLeaf(0.74 + sway, 0.36, 18.5, 0.26, 0.2, 2.5, STUDIO_PALETTE.foliage.light, STUDIO_PALETTE.foliage.highlight);
-  drawLeaf(0.48 + sway, 0.32, 22, 0.28, 0.2, 2.2, STUDIO_PALETTE.foliage.light, STUDIO_PALETTE.foliage.highlight);
-  drawLeaf(0.54 + sway, 0.54, 19.5, 0.22, 0.16, 1.8, STUDIO_PALETTE.foliage.highlight, '#b5ebbc');
+  h.contactAo(0.2, 0.2, 0.6, 0.6, 0.42);
+  h.cylinder(0.5, 0.5, 0.26, 0.26, 0, 7, '#b55e42');
+  h.cylinder(0.5, 0.5, 0.3, 0.3, 7, 2, '#ce8059', { topHex: '#49332b' });
+  paintCanopy(h, false);
 }
 
 function paintIsoPlantFiddle(h: IsoContextHelpers): void {
-  const { tick, variant, pt, poly, line, contactAo, cylinder } = h;
-  const sway = Math.sin((tick + variant * 7) * 0.12) * 0.065;
-
-  contactAo(0.22, 0.22, 0.56, 0.56, 0.42);
-
-  // Brass tripod legs
-  for (const [lx, ly] of [
-    [0.34, 0.64],
-    [0.64, 0.34],
-    [0.64, 0.66],
-  ] as const) {
-    line(pt(lx, ly, 0), pt(lx, ly, 3), STUDIO_PALETTE.brass.mid, 1);
+  h.contactAo(0.22, 0.22, 0.56, 0.56, 0.42);
+  for (const [x, y] of [[0.34, 0.64], [0.64, 0.34], [0.64, 0.66]] as const) {
+    h.line(h.pt(x, y), h.pt(x, y, 3), STUDIO_PALETTE.brass.mid, h.scale);
   }
-
-  // Fluted cream ceramic pot
-  cylinder(0.5, 0.5, 0.24, 0.24, 2.5, 7.5, STUDIO_PALETTE.cream.mid, {
-    topHex: STUDIO_PALETTE.walnut.deep,
-    outline: OUTLINE,
-  });
-
-  // Sculptural woody trunk
-  line(pt(0.5, 0.5, 9), pt(0.48 + sway * 0.5, 0.48, 22), STUDIO_PALETTE.walnut.warm, 2);
-
-  // Broad sculptural fiddle leaves arranged at ascending elevations
-  const drawFiddleLeaf = (
-    cx: number,
-    cy: number,
-    z: number,
-    rx: number,
-    ry: number,
-    col: string,
-    hi: string,
-  ) => {
-    const pts = [
-      pt(cx - rx, cy - ry * 0.2, z + 1),
-      pt(cx + rx * 0.2, cy - ry, z + 2),
-      pt(cx + rx, cy + ry * 0.2, z),
-      pt(cx - rx * 0.2, cy + ry, z - 1),
-    ] as const;
-    poly(pts, col, STUDIO_PALETTE.foliage.deep);
-    line(pt(cx - rx * 0.6, cy, z + 0.5), pt(cx + rx * 0.6, cy, z + 0.5), hi, 1);
-  };
-
-  drawFiddleLeaf(0.3 + sway, 0.62, 16, 0.22, 0.18, STUDIO_PALETTE.foliage.shadow, STUDIO_PALETTE.foliage.mid);
-  drawFiddleLeaf(0.7 + sway, 0.56, 18, 0.24, 0.18, STUDIO_PALETTE.foliage.mid, STUDIO_PALETTE.foliage.light);
-  drawFiddleLeaf(0.32 + sway, 0.36, 22, 0.24, 0.2, STUDIO_PALETTE.foliage.light, STUDIO_PALETTE.foliage.highlight);
-  drawFiddleLeaf(0.68 + sway, 0.34, 24, 0.22, 0.18, STUDIO_PALETTE.foliage.mid, STUDIO_PALETTE.foliage.highlight);
-  drawFiddleLeaf(0.48 + sway, 0.44, 26.5, 0.24, 0.18, STUDIO_PALETTE.foliage.light, '#b5ebbc');
+  h.cylinder(0.5, 0.5, 0.24, 0.24, 2.5, 7.5, '#dbccb4', { topHex: '#49332b' });
+  paintCanopy(h, true);
 }
 
 function paintIsoWaterCooler(h: IsoContextHelpers): void {
@@ -1468,9 +1311,9 @@ function paintIsoWaterCooler(h: IsoContextHelpers): void {
 
 function getLoungeCouchScheme(variant: number) {
   const schemes = [
-    { fabric: '#345751', pillowA: '#e0a63e', pillowB: '#e07a63' },
-    { fabric: '#59363f', pillowA: '#6fa8dc', pillowB: '#f2c66d' },
-    { fabric: '#384059', pillowA: '#2bb3a3', pillowB: '#e0a63e' },
+    { fabric: '#367567', pillowA: '#e0a63e', pillowB: '#e07a63' },
+    { fabric: '#b45c3c', pillowA: '#6fa8dc', pillowB: '#f2c66d' },
+    { fabric: '#435d7d', pillowA: '#2bb3a3', pillowB: '#e0a63e' },
   ] as const;
   return schemes[variant % schemes.length] ?? schemes[0];
 }
@@ -1478,9 +1321,9 @@ function getLoungeCouchScheme(variant: number) {
 function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
   const { variant, box, pt, quad, contactAo } = h;
   const scheme = getLoungeCouchScheme(variant);
-  const fabricShade = makeShade(scheme.fabric, { outline: OUTLINE });
-  const cushionShade = makeShade(mixHexColors(scheme.fabric, '#ffffff', 0.14), { outline: OUTLINE });
-  const walnutShade = makeShade(STUDIO_PALETTE.walnut.warm, { outline: OUTLINE });
+  const fabricShade = makeShade(scheme.fabric, { rim: false });
+  const cushionShade = makeShade(mixHexColors(scheme.fabric, '#ffffff', 0.14), { rim: false });
+  const walnutShade = makeShade(STUDIO_PALETTE.walnut.warm, { rim: false });
 
   contactAo(0.08, 0.14, 1.84, 0.78, 0.44);
 
@@ -1492,7 +1335,10 @@ function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
   box(0.08, 0.14, 3, 1.84, 0.78, 2, walnutShade);
 
   // Plush backrest
-  box(0.08, 0.14, 5, 1.84, 0.24, 13.5, fabricShade);
+  for (const x of [0.08, 1.01]) {
+    box(x, 0.14, 5, 0.91, 0.24, 13, fabricShade);
+    h.line(pt(x + 0.06, 0.38, 17), pt(x + 0.85, 0.38, 17), cushionShade.top);
+  }
   // Dual plush seat cushions
   box(0.28, 0.38, 5, 0.72, 0.52, 4.5, cushionShade);
   box(1.0, 0.38, 5, 0.72, 0.52, 4.5, cushionShade);
@@ -1500,10 +1346,10 @@ function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
   box(0.08, 0.36, 5, 0.22, 0.56, 7.5, fabricShade);
 
   // Throw pillows tucked into corners
-  const pillowAShade = makeShade(scheme.pillowA, { outline: OUTLINE });
-  const pillowBShade = makeShade(scheme.pillowB, { outline: OUTLINE });
-  box(0.32, 0.4, 9.5, 0.28, 0.16, 4.2, pillowAShade);
-  box(1.4, 0.4, 9.5, 0.28, 0.16, 4.2, pillowBShade);
+  const pillowAShade = makeShade(scheme.pillowA, { rim: false });
+  const pillowBShade = makeShade(scheme.pillowB, { rim: false });
+  box(0.32, 0.4, 9.5, 0.31, 0.18, 5.5, pillowAShade);
+  box(1.4, 0.4, 9.5, 0.31, 0.18, 5.5, pillowBShade);
 
   // Folded cream knit throw blanket draped across center-left seat
   quad(
@@ -1512,7 +1358,6 @@ function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
     pt(1.06, 0.9, 9.6),
     pt(0.72, 0.9, 9.6),
     STUDIO_PALETTE.cream.light,
-    OUTLINE,
   );
   quad(
     pt(0.72, 0.9, 9.6),
@@ -1520,14 +1365,13 @@ function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
     pt(1.06, 0.9, 5.5),
     pt(0.72, 0.9, 5.5),
     STUDIO_PALETTE.cream.mid,
-    OUTLINE,
   );
 }
 
 function paintIsoLoungeCouchFront(h: IsoContextHelpers): void {
   const { variant, box } = h;
   const scheme = getLoungeCouchScheme(variant);
-  const fabricShade = makeShade(scheme.fabric, { outline: OUTLINE });
+  const fabricShade = makeShade(scheme.fabric, { rim: false });
 
   // Front-right armrest sits cleanly beside/in front of seated sofa guest
   box(1.7, 0.36, 5, 0.22, 0.56, 7.5, fabricShade);

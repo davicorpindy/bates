@@ -623,15 +623,42 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
     // Across all 4 presets and multiple ticks, at most 1 window ever draws the celestial body + halo
     for (const preset of TIME_OF_DAY_PRESETS) {
       const timeState = getTimeOfDayLighting(preset);
-      const haloFill = hexWithAlpha(timeState.celestialHaloColor, 0.36);
+      const haloFill = hexWithAlpha(timeState.celestialHaloColor, 0.25);
       for (const tick of [0, 16, 48]) {
         const mock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
         renderIsoDioramaShell(mock.ctx, layout, timeState, tick);
         mock.assertAllInBounds();
         const bodyPolys = mock.polygonFills.filter((p) => p.fillStyle === timeState.celestialColor);
         const haloPolys = mock.polygonFills.filter((p) => p.fillStyle === haloFill);
-        expect(bodyPolys.length).toBeLessThanOrEqual(1);
-        expect(haloPolys.length).toBe(bodyPolys.length);
+        const windowsWithBody = layout.windows.filter((win) => {
+          const range = getWindowScreenRange(win.id);
+          return bodyPolys.some((poly) => {
+            const cx = avgPolyX(poly);
+            return cx >= range.minX - 1 && cx <= range.maxX + 1;
+          });
+        });
+        const windowsWithHalo = layout.windows.filter((win) => {
+          const range = getWindowScreenRange(win.id);
+          return haloPolys.some((poly) => {
+            const cx = avgPolyX(poly);
+            return cx >= range.minX - 1 && cx <= range.maxX + 1;
+          });
+        });
+        expect(windowsWithBody.length).toBeLessThanOrEqual(1);
+        expect(windowsWithHalo.length).toBeLessThanOrEqual(1);
+        if (windowsWithBody.length === 1) {
+          expect(windowsWithHalo).toEqual(windowsWithBody);
+          const activeRange = getWindowScreenRange(windowsWithBody[0]!.id);
+          for (const poly of [...bodyPolys, ...haloPolys]) {
+            for (const v of poly.vertices) {
+              expect(v.x).toBeGreaterThanOrEqual(activeRange.minX - 1);
+              expect(v.x).toBeLessThanOrEqual(activeRange.maxX + 1);
+            }
+          }
+        } else {
+          expect(bodyPolys).toHaveLength(0);
+          expect(haloPolys).toHaveLength(0);
+        }
       }
     }
 
@@ -647,20 +674,26 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
     let prevCenterX = Number.NEGATIVE_INFINITY;
     for (const sweep of expectedWindowSweeps) {
       const timeState = getTimeOfDayLighting(sweep.hour);
+      const haloFill = hexWithAlpha(timeState.celestialHaloColor, 0.25);
       const mock = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
       renderIsoDioramaShell(mock.ctx, layout, timeState, 0);
       mock.assertAllInBounds();
 
       const bodyPolys = mock.polygonFills.filter((p) => p.fillStyle === timeState.celestialColor);
-      expect(bodyPolys).toHaveLength(1);
-      const bodyPoly = bodyPolys[0]!;
-      const centerX = avgPolyX(bodyPoly);
+      const haloPolys = mock.polygonFills.filter((p) => p.fillStyle === haloFill);
+      expect(bodyPolys.length).toBeGreaterThan(0);
+      expect(haloPolys.length).toBeGreaterThan(0);
+
+      const centerX =
+        bodyPolys.reduce((sum, poly) => sum + avgPolyX(poly), 0) / bodyPolys.length;
       const winRange = getWindowScreenRange(sweep.winId);
       expect(centerX).toBeGreaterThanOrEqual(winRange.minX);
       expect(centerX).toBeLessThanOrEqual(winRange.maxX);
-      for (const v of bodyPoly.vertices) {
-        expect(v.x).toBeGreaterThanOrEqual(winRange.minX - 1);
-        expect(v.x).toBeLessThanOrEqual(winRange.maxX + 1);
+      for (const poly of [...bodyPolys, ...haloPolys]) {
+        for (const v of poly.vertices) {
+          expect(v.x).toBeGreaterThanOrEqual(winRange.minX - 1);
+          expect(v.x).toBeLessThanOrEqual(winRange.maxX + 1);
+        }
       }
       expect(centerX).toBeGreaterThan(prevCenterX);
       prevCenterX = centerX;
@@ -671,19 +704,20 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
     const layout = createDefaultIsoStudioLayout();
     const metrics = getDefaultIsoRoomMetrics(layout);
     const timeState = getTimeOfDayLighting('daylight');
+    const cloudBaseFill = hexWithAlpha(timeState.cloudColor, 0.65);
     const avgPolyX = (poly: RecordedPolygonFill) =>
       poly.vertices.reduce((sum, v) => sum + v.x, 0) / poly.vertices.length;
 
     const tickA = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
-    renderIsoDioramaShell(tickA.ctx, layout, timeState, 5);
+    renderIsoDioramaShell(tickA.ctx, layout, timeState, 0);
     tickA.assertAllInBounds();
 
     const tickB = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
-    renderIsoDioramaShell(tickB.ctx, layout, timeState, 15);
+    renderIsoDioramaShell(tickB.ctx, layout, timeState, 40);
     tickB.assertAllInBounds();
 
-    const cloudsA = tickA.polygonFills.filter((p) => p.fillStyle === timeState.cloudColor);
-    const cloudsB = tickB.polygonFills.filter((p) => p.fillStyle === timeState.cloudColor);
+    const cloudsA = tickA.polygonFills.filter((p) => p.fillStyle === cloudBaseFill);
+    const cloudsB = tickB.polygonFills.filter((p) => p.fillStyle === cloudBaseFill);
     const highlightsA = tickA.polygonFills.filter(
       (p) => p.fillStyle === timeState.cloudHighlightColor,
     );
@@ -691,17 +725,17 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
       (p) => p.fillStyle === timeState.cloudHighlightColor,
     );
 
-    // 2 clouds per exterior window across 5 windows (2 NE + 3 NW)
-    expect(cloudsA).toHaveLength(layout.windows.length * 2);
-    expect(cloudsB).toHaveLength(layout.windows.length * 2);
-    expect(highlightsA).toHaveLength(layout.windows.length * 2);
-    expect(highlightsB).toHaveLength(layout.windows.length * 2);
+    // 3 clouds per exterior window across 5 windows (2 NE + 3 NW)
+    expect(cloudsA).toHaveLength(layout.windows.length * 3);
+    expect(cloudsB).toHaveLength(layout.windows.length * 3);
+    expect(highlightsA.length).toBeGreaterThan(0);
+    expect(highlightsB).toHaveLength(highlightsA.length);
 
     const neIndices = layout.windows.flatMap((win, idx) =>
-      win.wall === 'NE' ? [idx * 2, idx * 2 + 1] : [],
+      win.wall === 'NE' ? [idx * 3, idx * 3 + 1, idx * 3 + 2] : [],
     );
     const nwIndices = layout.windows.flatMap((win, idx) =>
-      win.wall === 'NW' ? [idx * 2, idx * 2 + 1] : [],
+      win.wall === 'NW' ? [idx * 3, idx * 3 + 1, idx * 3 + 2] : [],
     );
     expect(neIndices.length).toBeGreaterThan(0);
     expect(nwIndices.length).toBeGreaterThan(0);
@@ -709,8 +743,10 @@ describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
     // Every cloud on both NE and NW walls drifts rightward in screen space (+sx)
     for (const idx of [...neIndices, ...nwIndices]) {
       const dxBase = avgPolyX(cloudsB[idx]!) - avgPolyX(cloudsA[idx]!);
-      const dxHighlight = avgPolyX(highlightsB[idx]!) - avgPolyX(highlightsA[idx]!);
       expect(dxBase).toBeGreaterThan(0);
+    }
+    for (let i = 0; i < highlightsA.length; i += 1) {
+      const dxHighlight = avgPolyX(highlightsB[i]!) - avgPolyX(highlightsA[i]!);
       expect(dxHighlight).toBeGreaterThan(0);
     }
   });
