@@ -71,6 +71,7 @@ export const SSE_EVENT_TYPES = [
   'policy.drift_detected',
   'projects.changed',
   'project.switched',
+  'update.available',
 ] as const;
 
 export const PROJECT_SSE_EVENT_TYPES = [
@@ -2108,12 +2109,74 @@ export function parseProjectSseEvent(
   }
 }
 
+export function parseUpdateAvailableSseEvent(
+  rawData: string,
+): HealthStatusUpdate | null {
+  try {
+    const parsed: unknown = JSON.parse(rawData);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const root = parsed as Record<string, unknown>;
+    const candidate =
+      typeof root.update === 'object' && root.update !== null && !Array.isArray(root.update)
+        ? (root.update as Record<string, unknown>)
+        : root;
+
+    if (
+      typeof candidate.current_version !== 'string' ||
+      candidate.current_version.trim().length === 0 ||
+      typeof candidate.update_available !== 'boolean'
+    ) {
+      return null;
+    }
+
+    let latestVersion: string | null;
+    if (candidate.latest_version === null) {
+      latestVersion = null;
+    } else if (typeof candidate.latest_version === 'string') {
+      const trimmed = candidate.latest_version.trim();
+      latestVersion = trimmed.length > 0 ? trimmed : null;
+    } else {
+      return null;
+    }
+
+    const releaseUrl =
+      typeof candidate.release_url === 'string' &&
+      candidate.release_url.trim().length > 0
+        ? candidate.release_url.trim()
+        : null;
+
+    const sourceRaw = candidate.source;
+    const source =
+      sourceRaw === 'cache' ||
+      sourceRaw === 'network' ||
+      sourceRaw === 'disabled' ||
+      sourceRaw === 'error'
+        ? sourceRaw
+        : undefined;
+
+    return {
+      current_version: candidate.current_version.trim(),
+      latest_version: latestVersion,
+      update_available: candidate.update_available,
+      release_url: releaseUrl,
+      checked_at:
+        typeof candidate.checked_at === 'string' ? candidate.checked_at : undefined,
+      source,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeToBoardEvents(params: {
   baseUrl: string;
   sinceSeq: number;
   projectId?: string | null | undefined;
   onEvent: (event: EventRecord) => void;
   onProjectEvent?: ((event: ProjectSseEventPayload) => void) | undefined;
+  onUpdateAvailable?: ((info: HealthStatusUpdate) => void) | undefined;
   onStatusChange: (status: 'open' | 'error') => void;
   onHello?: ((serverVersion: string) => void) | undefined;
 }): () => void {
@@ -2150,6 +2213,16 @@ export function subscribeToBoardEvents(params: {
     }
   };
 
+  const handleUpdateAvailable = (raw: MessageEvent<string>) => {
+    if (!params.onUpdateAvailable) {
+      return;
+    }
+    const parsed = parseUpdateAvailableSseEvent(raw.data);
+    if (parsed !== null) {
+      params.onUpdateAvailable(parsed);
+    }
+  };
+
   const handleHello = (raw: MessageEvent<string>) => {
     if (!params.onHello) {
       return;
@@ -2175,6 +2248,11 @@ export function subscribeToBoardEvents(params: {
       source.addEventListener(
         eventType,
         handleProjectEvent(eventType) as EventListener,
+      );
+    } else if (eventType === 'update.available') {
+      source.addEventListener(
+        eventType,
+        handleUpdateAvailable as EventListener,
       );
     } else {
       source.addEventListener(eventType, handleMessage as EventListener);
