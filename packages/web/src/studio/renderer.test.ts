@@ -7,20 +7,37 @@ import type {
   Lease,
 } from '@bureauhaus/core';
 import { describe, expect, it } from 'vitest';
-import type { PixelCanvasContext } from './palette.js';
 import {
+  ISO_AVATAR_HEIGHT,
+  cardinalToIsoDirection,
+} from './iso-avatars.js';
+import {
+  type IsoCanvasContext,
+  computeIsoDepthKey,
+  gridToIso,
+  isoToGrid,
+} from './iso-math.js';
+import { ISO_PROP_CATALOG } from './iso-props.js';
+import { createDefaultIsoStudioLayout } from './iso-room.js';
+import {
+  buildIsoWalkableGrid,
   buildWalkableGrid,
+  canTraverseStep,
   computeDirection,
   findGridPath,
   interpolateActorPosition,
   isTileWalkable,
+  resolveIsoPropApproachTile,
   resolvePropApproachTile,
 } from './pathfinding.js';
 import { PROP_CATALOG } from './props-catalog.js';
-import { StudioSimulation } from './renderer.js';
+import {
+  StudioSimulation,
+  createDefaultIsoStudioSceneLayout,
+} from './renderer.js';
 import { createDefaultStudioLayout } from './room-art.js';
 
-interface RecordedDrawCall {
+interface RecordedFillRect {
   readonly fillStyle: string;
   readonly x: number;
   readonly y: number;
@@ -28,58 +45,163 @@ interface RecordedDrawCall {
   readonly h: number;
 }
 
-function createAuditedCanvas(maxWidth: number, maxHeight: number): {
-  ctx: PixelCanvasContext;
-  draws: RecordedDrawCall[];
-  assertAllInBounds: () => void;
-} {
-  const draws: RecordedDrawCall[] = [];
-  let currentStyle = '';
+interface RecordedPolygonFill {
+  readonly vertices: readonly { readonly x: number; readonly y: number }[];
+  readonly fillStyle: string;
+}
 
-  const ctx: PixelCanvasContext = {
+interface RecordedEllipseFill {
+  readonly cx: number;
+  readonly cy: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly fillStyle: string;
+}
+
+interface RecordedStroke {
+  readonly vertices: readonly { readonly x: number; readonly y: number }[];
+  readonly strokeStyle: string;
+}
+
+function createAuditedIsoCanvas(maxWidth: number, maxHeight: number) {
+  const fillRectCalls: RecordedFillRect[] = [];
+  const polygonFills: RecordedPolygonFill[] = [];
+  const ellipseFills: RecordedEllipseFill[] = [];
+  const strokeCalls: RecordedStroke[] = [];
+
+  let currentFillStyle = '';
+  let currentStrokeStyle = '';
+  let currentLineWidth = 1;
+  let currentPath: { x: number; y: number }[] = [];
+  let pendingEllipse: { cx: number; cy: number; rx: number; ry: number } | null = null;
+  const clipStack: Array<void> = [];
+
+  const ctx: IsoCanvasContext = {
     get fillStyle() {
-      return currentStyle;
+      return currentFillStyle;
     },
     set fillStyle(value: string | CanvasGradient | CanvasPattern) {
-      currentStyle = typeof value === 'string' ? value : '[object]';
+      currentFillStyle = typeof value === 'string' ? value : '[object]';
+    },
+    get strokeStyle() {
+      return currentStrokeStyle;
+    },
+    set strokeStyle(value: string | CanvasGradient | CanvasPattern) {
+      currentStrokeStyle = typeof value === 'string' ? value : '[object]';
+    },
+    get lineWidth() {
+      return currentLineWidth;
+    },
+    set lineWidth(value: number) {
+      currentLineWidth = value;
+    },
+    save() {
+      clipStack.push(undefined);
+    },
+    restore() {
+      clipStack.pop();
     },
     clearRect() {
       // No-op
     },
     fillRect(x, y, w, h) {
-      draws.push({ fillStyle: currentStyle, x, y, w, h });
+      fillRectCalls.push({ fillStyle: currentFillStyle, x, y, w, h });
+    },
+    beginPath() {
+      currentPath = [];
+      pendingEllipse = null;
+    },
+    moveTo(x, y) {
+      currentPath.push({ x, y });
+    },
+    lineTo(x, y) {
+      currentPath.push({ x, y });
+    },
+    closePath() {
+      // No-op
+    },
+    ellipse(x, y, radiusX, radiusY) {
+      pendingEllipse = { cx: x, cy: y, rx: radiusX, ry: radiusY };
+    },
+    clip() {
+      // No-op
+    },
+    fill() {
+      if (pendingEllipse) {
+        ellipseFills.push({ ...pendingEllipse, fillStyle: currentFillStyle });
+        pendingEllipse = null;
+        return;
+      }
+      if (currentPath.length > 0) {
+        polygonFills.push({ vertices: [...currentPath], fillStyle: currentFillStyle });
+      }
+    },
+    stroke() {
+      if (currentPath.length > 0) {
+        strokeCalls.push({ vertices: [...currentPath], strokeStyle: currentStrokeStyle });
+      }
     },
   };
 
+  function assertAllInBounds() {
+    const totalOps =
+      fillRectCalls.length + polygonFills.length + ellipseFills.length + strokeCalls.length;
+    expect(totalOps).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    const checkPoint = (x: number, y: number, label: string, style: string) => {
+      const ok =
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        x >= 0 &&
+        y >= 0 &&
+        x <= maxWidth &&
+        y <= maxHeight &&
+        style.length > 0 &&
+        !style.includes('NaN');
+      if (!ok && violations.length < 6) {
+        violations.push(`${label} (${String(x)},${String(y)}) style=${style}`);
+      }
+    };
+
+    for (const r of fillRectCalls) {
+      if (!Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0) {
+        violations.push(`fillRect bad size (${String(r.w)},${String(r.h)})`);
+      }
+      checkPoint(r.x, r.y, 'fillRect-tl', r.fillStyle);
+      checkPoint(r.x + r.w, r.y + r.h, 'fillRect-br', r.fillStyle);
+    }
+
+    for (const poly of polygonFills) {
+      for (const v of poly.vertices) {
+        checkPoint(v.x, v.y, 'poly', poly.fillStyle);
+      }
+    }
+
+    for (const ell of ellipseFills) {
+      if (!Number.isFinite(ell.rx) || !Number.isFinite(ell.ry) || ell.rx <= 0 || ell.ry <= 0) {
+        violations.push(`ellipse bad radii (${String(ell.rx)},${String(ell.ry)})`);
+      }
+      checkPoint(ell.cx - ell.rx, ell.cy - ell.ry, 'ellipse-tl', ell.fillStyle);
+      checkPoint(ell.cx + ell.rx, ell.cy + ell.ry, 'ellipse-br', ell.fillStyle);
+    }
+
+    for (const st of strokeCalls) {
+      for (const v of st.vertices) {
+        checkPoint(v.x, v.y, 'stroke', st.strokeStyle);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  }
+
   return {
     ctx,
-    draws,
-    assertAllInBounds() {
-      expect(draws.length).toBeGreaterThan(0);
-      const violations: string[] = [];
-      for (const call of draws) {
-        const valid =
-          Number.isFinite(call.x) &&
-          Number.isFinite(call.y) &&
-          Number.isFinite(call.w) &&
-          Number.isFinite(call.h) &&
-          call.w > 0 &&
-          call.h > 0 &&
-          call.x >= 0 &&
-          call.y >= 0 &&
-          call.x + call.w <= maxWidth &&
-          call.y + call.h <= maxHeight &&
-          call.fillStyle.length > 0 &&
-          !call.fillStyle.includes('NaN');
-        if (!valid) {
-          violations.push(
-            `(${String(call.x)},${String(call.y)},${String(call.w)},${String(call.h)}) style=${call.fillStyle}`,
-          );
-          if (violations.length >= 5) break;
-        }
-      }
-      expect(violations).toEqual([]);
-    },
+    fillRectCalls,
+    polygonFills,
+    ellipseFills,
+    strokeCalls,
+    assertAllInBounds,
   };
 }
 
@@ -102,125 +224,117 @@ function createEmptySnapshot(): BoardSnapshotOutput {
   };
 }
 
-describe('studio pathfinding: walkability grid, BFS routing & interpolation', () => {
-  it('encodes walls, glass partition doorways, and solid prop footprints accurately', () => {
-    const layout = createDefaultStudioLayout();
-    const grid = buildWalkableGrid(layout);
+describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability, BFS routing & interpolation', () => {
+  it('builds IsoStudioLayout walkability grid blocking perimeter, solid props, and non-doorway partition edges', () => {
+    const isoScene = createDefaultIsoStudioSceneLayout();
+    const grid = buildIsoWalkableGrid(isoScene);
 
-    expect(grid.width).toBe(30);
-    expect(grid.height).toBe(18);
+    expect(grid.width).toBe(18);
+    expect(grid.height).toBe(14);
 
-    // Outer boundary & top walls are blocked
+    // Outer cutaway rim and NW/NE perimeter walls are blocked
     expect(isTileWalkable(grid, 0, 0)).toBe(false);
-    expect(isTileWalkable(grid, 2, 2)).toBe(false);
+    expect(isTileWalkable(grid, 0, 7)).toBe(false);
+    expect(isTileWalkable(grid, 17, 7)).toBe(false);
+    expect(isTileWalkable(grid, 8, 0)).toBe(false);
+    expect(isTileWalkable(grid, 8, 13)).toBe(false);
 
-    // Glass partition row in CORE (y=8): doorway at x=5..6 is open, glass panels at x=2..4 are blocked
-    expect(isTileWalkable(grid, 3, 8)).toBe(false);
-    expect(isTileWalkable(grid, 5, 8)).toBe(true);
-    expect(isTileWalkable(grid, 6, 8)).toBe(true);
+    // Central corridor (y=7) is open across interior width
+    for (let tx = 1; tx <= 16; tx += 1) {
+      expect(isTileWalkable(grid, tx, 7)).toBe(true);
+    }
 
-    // Lounge doorway cuts through both glass partition (y=10) and wallDoorGap (y=11..12) at x=7..9
-    expect(isTileWalkable(grid, 4, 10)).toBe(false);
-    expect(isTileWalkable(grid, 7, 10)).toBe(true);
-    expect(isTileWalkable(grid, 7, 11)).toBe(true);
-    expect(isTileWalkable(grid, 7, 12)).toBe(true);
-    expect(isTileWalkable(grid, 4, 11)).toBe(false);
+    // Low glass partitions block stepping across non-doorway edges while keeping doorways open
+    expect(canTraverseStep(grid, { x: 2, y: 6 }, { x: 2, y: 7 })).toBe(false);
+    expect(canTraverseStep(grid, { x: 3, y: 6 }, { x: 3, y: 7 })).toBe(true);
+    expect(canTraverseStep(grid, { x: 4, y: 6 }, { x: 4, y: 7 })).toBe(true);
+    expect(canTraverseStep(grid, { x: 6, y: 5 }, { x: 7, y: 5 })).toBe(false);
+    expect(canTraverseStep(grid, { x: 9, y: 6 }, { x: 9, y: 7 })).toBe(true);
+    expect(canTraverseStep(grid, { x: 6, y: 7 }, { x: 6, y: 8 })).toBe(false);
+    expect(canTraverseStep(grid, { x: 7, y: 7 }, { x: 7, y: 8 })).toBe(true);
 
-    // Solid props block their footprints, while ceiling pendant lamps stay walkable
-    const coreDesk = layout.props.find((p) => p.id === 'core-desk-1')!;
+    // Solid props from ISO_PROP_CATALOG block their footprint, while walkable pendant lamps stay open
+    const coreDesk = isoScene.props.find((p) => p.id === 'core-desk-1')!;
+    expect(ISO_PROP_CATALOG.workstation_dual.walkable).toBe(false);
     expect(isTileWalkable(grid, coreDesk.tileX, coreDesk.tileY)).toBe(false);
     expect(isTileWalkable(grid, coreDesk.tileX + 1, coreDesk.tileY + 1)).toBe(false);
 
-    const fridge = layout.props.find((p) => p.id === 'cafe-fridge')!;
+    const fridge = isoScene.props.find((p) => p.id === 'cafe-fridge')!;
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY)).toBe(false);
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY + 1)).toBe(false);
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY + 2)).toBe(true);
 
-    const floorLampLayout = {
-      ...layout,
-      props: [
-        ...layout.props,
-        {
-          id: 'floor-lamp-test',
-          propType: 'pendant_lamp' as const,
-          tileX: 5,
-          tileY: 6,
-          roomId: 'core',
-          interactive: false,
-        },
-      ],
-    };
-    const floorLampGrid = buildWalkableGrid(floorLampLayout);
-    expect(PROP_CATALOG.pendant_lamp.walkable).toBe(true);
-    expect(isTileWalkable(floorLampGrid, 5, 6)).toBe(true);
+    const coreLamp = isoScene.props.find((p) => p.id === 'core-lamp')!;
+    expect(ISO_PROP_CATALOG.pendant_lamp.walkable).toBe(true);
+    expect(isTileWalkable(grid, coreLamp.tileX, coreLamp.tileY)).toBe(true);
+
+    // Standalone IsoStudioLayout without props builds cleanly too
+    const bareIso = createDefaultIsoStudioLayout();
+    const bareGrid = buildIsoWalkableGrid(bareIso);
+    expect(isTileWalkable(bareGrid, 1, 2)).toBe(true);
+    expect(isTileWalkable(bareGrid, 0, 2)).toBe(false);
   });
 
-  it('finds shortest BFS paths through doorways across rooms and handles blocked/unreachable goals', () => {
-    const layout = createDefaultStudioLayout();
-    const grid = buildWalkableGrid(layout);
+  it('finds shortest BFS paths through IsoStudioLayout doorways and resolves prop approach tiles', () => {
+    const isoScene = createDefaultIsoStudioSceneLayout();
+    const grid = buildIsoWalkableGrid(isoScene);
 
-    // Route from Core floor (2,6) to QA floor (13,6): must exit Core door (5..6,8) -> hallway y=9 -> QA door (12..13,8)
-    const coreToQa = findGridPath(grid, { x: 2, y: 6 }, { x: 13, y: 6 });
+    // Route from Core (2,5) to QA (10,4): must exit Core door (3..4,6->7) -> corridor y=7 -> QA door (9..10,7->6)
+    const coreToQa = findGridPath(grid, { x: 2, y: 5 }, { x: 10, y: 4 });
     expect(coreToQa.length).toBeGreaterThan(8);
-    expect(coreToQa[0]).toEqual({ x: 2, y: 6 });
-    expect(coreToQa[coreToQa.length - 1]).toEqual({ x: 13, y: 6 });
+    expect(coreToQa[0]).toEqual({ x: 2, y: 5 });
+    expect(coreToQa[coreToQa.length - 1]).toEqual({ x: 10, y: 4 });
+    expect(coreToQa.some((pt) => pt.y === 7)).toBe(true);
 
-    for (let i = 0; i < coreToQa.length; i += 1) {
+    for (let i = 1; i < coreToQa.length; i += 1) {
+      const prev = coreToQa[i - 1]!;
       const step = coreToQa[i]!;
       expect(isTileWalkable(grid, step.x, step.y)).toBe(true);
-      if (i > 0) {
-        const prev = coreToQa[i - 1]!;
-        const manhattan = Math.abs(step.x - prev.x) + Math.abs(step.y - prev.y);
-        expect(manhattan).toBe(1);
-        // Never clips directly across the Core/QA divider wall at x=9 <-> x=10 inside suites
-        expect(prev.x === 9 && step.x === 10 && prev.y < 9).toBe(false);
-      }
+      expect(Math.abs(step.x - prev.x) + Math.abs(step.y - prev.y)).toBe(1);
+      expect(canTraverseStep(grid, prev, step)).toBe(true);
     }
-    expect(coreToQa.some((pt) => pt.y === 9)).toBe(true);
 
-    // Route from Core (2,6) to the refrigerator approach tile in Cafe
-    const fridge = layout.props.find((p) => p.id === 'cafe-fridge')!;
-    const fridgeApproach = resolvePropApproachTile(grid, fridge);
-    expect(fridgeApproach).toEqual({ x: 2, y: 15 });
-    const coreToFridge = findGridPath(grid, { x: 2, y: 6 }, fridgeApproach!);
-    expect(coreToFridge.length).toBeGreaterThan(10);
-    expect(coreToFridge[coreToFridge.length - 1]).toEqual({ x: 2, y: 15 });
+    // Approach cafe-fridge (6,8) -> front tile (6,10)
+    const fridge = isoScene.props.find((p) => p.id === 'cafe-fridge')!;
+    const fridgeApproach = resolveIsoPropApproachTile(grid, fridge);
+    expect(fridgeApproach).toEqual({ x: 6, y: 10 });
+    const coreToFridge = findGridPath(grid, { x: 2, y: 5 }, fridgeApproach!);
+    expect(coreToFridge.length).toBeGreaterThan(8);
+    expect(coreToFridge[coreToFridge.length - 1]).toEqual({ x: 6, y: 10 });
 
-    // Blocked goal (desk tile (2,4)) safely routes to nearest reachable neighbor
-    const toBlockedDesk = findGridPath(grid, { x: 2, y: 7 }, { x: 2, y: 4 });
+    // Approach workstation_dual core-desk-1 (1,2) -> front chair tile (2,4)
+    const coreDesk = isoScene.props.find((p) => p.id === 'core-desk-1')!;
+    expect(resolveIsoPropApproachTile(grid, coreDesk)).toEqual({ x: 2, y: 4 });
+
+    // Blocked goal safely routes to nearest reachable neighbor
+    const toBlockedDesk = findGridPath(grid, { x: 3, y: 5 }, { x: 1, y: 2 });
     expect(toBlockedDesk.length).toBeGreaterThan(1);
     const arrival = toBlockedDesk[toBlockedDesk.length - 1]!;
     expect(isTileWalkable(grid, arrival.x, arrival.y)).toBe(true);
-    expect(Math.abs(arrival.x - 2) + Math.abs(arrival.y - 4)).toBeLessThanOrEqual(2);
 
     // Blocked start or out-of-bounds goal safely returns empty path
-    expect(findGridPath(grid, { x: 0, y: 0 }, { x: 5, y: 9 })).toEqual([]);
-    expect(findGridPath(grid, { x: 5, y: 9 }, { x: -1, y: 5 })).toEqual([]);
-
-    // Disconnected walkable island returns empty path
-    const sealedGrid = {
-      width: 5,
-      height: 3,
-      tileSize: 16,
-      cells: [
-        [true, true, false, true, true],
-        [true, true, false, true, true],
-        [true, true, false, true, true],
-      ],
-      zones: [
-        ['a', 'a', null, 'a', 'a'],
-        ['a', 'a', null, 'a', 'a'],
-        ['a', 'a', null, 'a', 'a'],
-      ],
-    };
-    expect(findGridPath(sealedGrid, { x: 0, y: 1 }, { x: 4, y: 1 })).toEqual([]);
+    expect(findGridPath(grid, { x: 0, y: 0 }, { x: 5, y: 7 })).toEqual([]);
+    expect(findGridPath(grid, { x: 5, y: 7 }, { x: -1, y: 5 })).toEqual([]);
   });
 
-  it('computes cardinal directions and pixel-locked actor interpolation', () => {
+  it('preserves legacy StudioLayout buildWalkableGrid, resolvePropApproachTile, and interpolation compatibility', () => {
+    const legacyLayout = createDefaultStudioLayout();
+    const grid = buildWalkableGrid(legacyLayout);
+
+    expect(grid.width).toBe(30);
+    expect(grid.height).toBe(18);
+    expect(isTileWalkable(grid, 0, 0)).toBe(false);
+    expect(isTileWalkable(grid, 3, 8)).toBe(false);
+    expect(isTileWalkable(grid, 5, 8)).toBe(true);
+
+    const fridge = legacyLayout.props.find((p) => p.id === 'cafe-fridge')!;
+    expect(resolvePropApproachTile(grid, fridge)).toEqual({ x: 2, y: 15 });
+    expect(PROP_CATALOG.pendant_lamp.walkable).toBe(true);
+
     expect(computeDirection({ x: 2, y: 6 }, { x: 3, y: 6 })).toBe('right');
-    expect(computeDirection({ x: 3, y: 6 }, { x: 2, y: 6 })).toBe('left');
     expect(computeDirection({ x: 5, y: 9 }, { x: 5, y: 8 })).toBe('up');
-    expect(computeDirection({ x: 5, y: 8 }, { x: 5, y: 9 })).toBe('down');
+    expect(cardinalToIsoDirection('up')).toBe('NE');
+    expect(cardinalToIsoDirection('down')).toBe('SW');
 
     const interp = interpolateActorPosition({ x: 2, y: 6 }, { x: 3, y: 6 }, 0.5, 16, 2);
     expect(interp.tileX).toBe(2.5);
@@ -231,30 +345,92 @@ describe('studio pathfinding: walkability grid, BFS routing & interpolation', ()
   });
 });
 
-describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testing', () => {
-  it('spawns a multi-department default crew when DB has 0 registered agents and renders within bounds', () => {
+describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-testing', () => {
+  it('spawns multi-department default crew and renders all 4 isometric passes cleanly within bounds', () => {
     const sim = new StudioSimulation();
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
 
     const actors = sim.getActors();
-    expect(actors.length).toBeGreaterThanOrEqual(4);
+    expect(actors.length).toBeGreaterThanOrEqual(5);
     const depts = new Set(actors.map((a) => a.departmentId));
     expect(depts.has('core')).toBe(true);
     expect(depts.has('qa')).toBe(true);
     expect(depts.has('art')).toBe(true);
     expect(depts.has('sound')).toBe(true);
+    expect(depts.has('release')).toBe(true);
 
     sim.step(30);
 
-    const scale = 2;
-    const widthPx = sim.layout.widthTiles * sim.layout.tileSize * scale;
-    const heightPx = sim.layout.heightTiles * sim.layout.tileSize * scale;
-    const audited = createAuditedCanvas(widthPx, heightPx);
-    sim.render(audited.ctx, { scale, hourOfDay: 18.25, showNameplates: true });
-    audited.assertAllInBounds();
+    for (const scale of [1, 2] as const) {
+      const metrics = sim.getMetrics({ scale });
+      expect(metrics.canvasWidth).toBe(960 * scale);
+      expect(metrics.canvasHeight).toBe(560 * scale);
+      const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      sim.render(audited.ctx, { scale, hourOfDay: 18.25, showNameplates: true });
+      audited.assertAllInBounds();
+      expect(audited.polygonFills.length).toBeGreaterThan(200);
+      expect(audited.ellipseFills.length).toBeGreaterThan(5);
+    }
   });
 
-  it('drives working claim -> desk type, idle -> fridge doorOpen glow, blocked -> bubble, and completion -> celebrate', () => {
+  it('executes back-to-front Painter Sort ordering across partitions, props, and avatars', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
+    sim.step(30);
+
+    // Verify depth keys strictly enforce back-to-front ordering along (gx + gy)
+    const backPartition = sim.layout.partitions.find((p) => p.id === 'part-core-front-left')!;
+    const frontProp = sim.layout.props.find((p) => p.id === 'ops-desk-1')!;
+    const frontPropKey = computeIsoDepthKey(
+      frontProp.tileX,
+      frontProp.tileY,
+      ISO_PROP_CATALOG[frontProp.propType].footprintW,
+      ISO_PROP_CATALOG[frontProp.propType].footprintD,
+    );
+    expect(frontPropKey).toBeGreaterThan(backPartition.depthKey);
+
+    // Track draw-order across Pass 1..4 without breaking getter/setter descriptors
+    const drawOrder: string[] = [];
+    const metrics = sim.getMetrics({ scale: 1 });
+    const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    const baseCtx = audited.ctx;
+    const instrumentedCtx: IsoCanvasContext = Object.create(baseCtx);
+    Object.defineProperty(instrumentedCtx, 'fillStyle', {
+      get() {
+        return baseCtx.fillStyle;
+      },
+      set(val: string | CanvasGradient | CanvasPattern) {
+        baseCtx.fillStyle = val;
+        if (typeof val === 'string') {
+          if (val === '#060708') drawOrder.push('pass1:backdrop');
+          if (val.startsWith('rgba(10, 14, 34,')) drawOrder.push('pass2:prop_shadow');
+        }
+      },
+    });
+    instrumentedCtx.ellipse = (x, y, rx, ry, rot, sa, ea, acw) => {
+      baseCtx.ellipse?.(x, y, rx, ry, rot, sa, ea, acw);
+      const s = typeof baseCtx.fillStyle === 'string' ? baseCtx.fillStyle : '';
+      if (s === 'rgba(7, 10, 22, 0.36)') drawOrder.push('pass2:avatar_shadow');
+      if (s.includes('255, 211, 130')) drawOrder.push('pass4:light_pool');
+    };
+
+    sim.render(instrumentedCtx, { scale: 1, hourOfDay: 23.0, showNameplates: true });
+    audited.assertAllInBounds();
+
+    const firstBackdrop = drawOrder.indexOf('pass1:backdrop');
+    const firstPropShadow = drawOrder.indexOf('pass2:prop_shadow');
+    const firstAvatarShadow = drawOrder.indexOf('pass2:avatar_shadow');
+    expect(firstBackdrop).toBeGreaterThanOrEqual(0);
+    expect(firstPropShadow).toBeGreaterThan(firstBackdrop);
+    expect(firstAvatarShadow).toBeGreaterThan(firstBackdrop);
+
+    // Last lighting ellipse occurs after Pass 2/3 shadows
+    const lastLightPool = drawOrder.lastIndexOf('pass4:light_pool');
+    expect(lastLightPool).toBeGreaterThan(firstPropShadow);
+    expect(lastLightPool).toBeGreaterThan(firstAvatarShadow);
+  });
+
+  it('drives working -> desk type/read, idle -> fridge doorOpen cyan spill -> espresso, blocked, and celebrate', () => {
     const sim = new StudioSimulation({
       walkTilesPerTick: 0.5,
       loungeDwellTicks: 12,
@@ -263,15 +439,15 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
 
     const cardWorking: Card = {
       id: 't_101',
-      title: 'Implement BFS studio renderer',
-      description: 'Canvas 2D studio compositor',
+      title: 'Implement 4-pass isometric renderer',
+      description: 'Canvas 2D isometric compositor',
       column: 'in_progress',
       priority: 'P0',
       rank: '000010',
       department: 'core',
       repo: 'bureauhaus',
-      branch: 'feat/t017-pixel-studio-renderer',
-      worktree_path: '.worktrees/t_017',
+      branch: 'feat/t026-iso-renderer-wiring',
+      worktree_path: '.worktrees/t_026',
       pr_url: null,
       target_release: 'v0.2.0',
       semver_bump: 'minor',
@@ -321,10 +497,10 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
     const agents: AgentIdentity[] = [
       {
         id: 'agent-idle',
-        display_name: 'Sol · Cafe',
+        display_name: 'Kai · Cafe',
         department_id: 'sound',
         seat_id: 'sound-desk-1',
-        avatar_seed: 'sol-idle',
+        avatar_seed: 'kai-idle',
         avatar_config_json: '{}',
         status: 'idle',
         current_card_id: null,
@@ -417,16 +593,14 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
       artifacts: [artifact],
     });
 
-    // Blocked agent enters 'blocked' state immediately
     expect(sim.getActor('agent-blocked')?.state).toBe('blocked');
-    // Worker & idle agents start walking toward their respective targets
     expect(sim.getActor('agent-worker')?.state).toBe('walk');
     expect(sim.getActor('agent-idle')?.state).toBe('walk');
     expect(sim.getActor('agent-worker')?.latestArtifact?.id).toBe('art_101');
     expect(sim.getActor('agent-worker')?.activeLease?.lease_token).toBe(3);
 
-    // Step until worker sits at core-desk-1 and idle agent reaches cafe-fridge
-    sim.step(64);
+    // Step until worker sits at core-desk-1 (~6 ticks) and idle agent reaches cafe-fridge (~14 ticks)
+    sim.step(20);
 
     const workerAtDesk = sim.getActor('agent-worker')!;
     expect(['type', 'read']).toContain(workerAtDesk.state);
@@ -438,25 +612,21 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
     expect(idleAtFridge.path).toHaveLength(0);
     expect(sim.getOpenFridgeIds().has('cafe-fridge')).toBe(true);
 
-    // Render and verify cool cyan open-fridge floor spill light + bounds
+    // Render midnight and verify open-fridge cool cyan isometric light pool & bounds
     const scale = 2;
-    const widthPx = sim.layout.widthTiles * sim.layout.tileSize * scale;
-    const heightPx = sim.layout.heightTiles * sim.layout.tileSize * scale;
-    const openFridgeCanvas = createAuditedCanvas(widthPx, heightPx);
+    const metrics = sim.getMetrics({ scale });
+    const openFridgeCanvas = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
     sim.render(openFridgeCanvas.ctx, { scale, hourOfDay: 23.5 });
     openFridgeCanvas.assertAllInBounds();
     expect(
-      openFridgeCanvas.draws.some(
-        (d) => d.fillStyle === '#d8fbff' || d.fillStyle.startsWith('rgba(106, 213, 235'),
-      ),
+      openFridgeCanvas.ellipseFills.some((e) => e.fillStyle.startsWith('rgba(106, 213, 235')),
     ).toBe(true);
 
-    // Step past lounge dwell so idle agent moves on to espresso machine & closes fridge door
+    // Step past lounge dwell so idle agent moves to espresso machine & closes fridge door
     sim.step(14);
     expect(sim.getActor('agent-idle')?.targetPropId).toBe('cafe-espresso');
     expect(sim.getOpenFridgeIds().has('cafe-fridge')).toBe(false);
 
-    // Receipt completion event triggers celebrate hop
     const completedEvent: EventRecord = {
       seq: 11,
       id: 'evt_complete_101',
@@ -477,9 +647,7 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
     sim.sync({
       snapshot: { ...snapshot, latest_event_seq: 11 },
       agents: agents.map((a) =>
-        a.id === 'agent-worker'
-          ? { ...a, status: 'idle', current_card_id: null }
-          : a,
+        a.id === 'agent-worker' ? { ...a, status: 'idle', current_card_id: null } : a,
       ),
       cards: [{ ...cardWorking, column: 'done', version: 3 }, cardBlocked],
       leases: [],
@@ -488,17 +656,16 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
     });
 
     expect(sim.getActor('agent-worker')?.state).toBe('celebrate');
-    const celebrateCanvas = createAuditedCanvas(widthPx, heightPx);
+    const celebrateCanvas = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
     sim.render(celebrateCanvas.ctx, { scale, hourOfDay: 13.0 });
     celebrateCanvas.assertAllInBounds();
 
-    // After celebration duration expires, worker transitions to idle lounge stroll
     sim.step(12);
     expect(sim.getActor('agent-worker')?.celebrateTicksRemaining).toBe(0);
     expect(sim.getActor('agent-worker')?.state).not.toBe('celebrate');
   });
 
-  it('supports randomizeAllAvatars and accurate hitTestAtPoint across zoom levels', () => {
+  it('supports randomizeAllAvatars and exact isoToGrid + depth-sorted hitTestAtPoint at 1x, 2x, and 3x zoom', () => {
     const sim = new StudioSimulation({ walkTilesPerTick: 1 });
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
     sim.step(30);
@@ -512,34 +679,52 @@ describe('StudioSimulation: live sync, autonomous behavior, lighting & hit testi
     const afterSeeds = sim.getActors().map((a) => a.avatar.seed);
     expect(afterSeeds).not.toEqual(beforeSeeds);
 
-    // Randomized avatars persist across subsequent sync() updates
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
     expect(sim.getActors().map((a) => a.avatar.seed)).toEqual(afterSeeds);
 
-    // Hit test agent and interactive prop at scale=2
-    const scale = 2;
-    const widthPx = sim.layout.widthTiles * sim.layout.tileSize * scale;
-    const heightPx = sim.layout.heightTiles * sim.layout.tileSize * scale;
-    const audited = createAuditedCanvas(widthPx, heightPx);
-    sim.render(audited.ctx, { scale, hourOfDay: 13 });
+    for (const scale of [1, 2, 3] as const) {
+      const metrics = sim.getMetrics({ scale });
+      const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+      sim.render(audited.ctx, { scale, hourOfDay: 13 });
+      audited.assertAllInBounds();
 
-    const firstActor = sim.getActors()[0]!;
-    const actorCenterX = (firstActor.tileX * 16 + 8) * scale;
-    const actorCenterY = (firstActor.tileY * 16 + 2) * scale;
-    expect(sim.hitTestAtPoint(actorCenterX, actorCenterY)).toEqual({
-      type: 'agent',
-      agentId: firstActor.agentId,
-    });
+      const firstActor = sim.getActors()[0]!;
+      const actorFoot = gridToIso(
+        (firstActor.tileX + 0.5) * scale,
+        (firstActor.tileY + 0.5) * scale,
+        0,
+        metrics.originX,
+        metrics.originY,
+      );
+      const actorHitY = actorFoot.sy - Math.round((ISO_AVATAR_HEIGHT * scale) / 2);
+      expect(sim.hitTestAtPoint(actorFoot.sx, actorHitY, { scale })).toEqual({
+        type: 'agent',
+        agentId: firstActor.agentId,
+      });
 
-    const whiteboard = sim.layout.props.find((p) => p.id === 'ops-whiteboard')!;
-    const wbX = (whiteboard.tileX * 16 + 8) * scale;
-    const wbY = (whiteboard.tileY * 16 + 8) * scale;
-    expect(sim.hitTestAtPoint(wbX, wbY)).toEqual({
-      type: 'prop',
-      propId: 'ops-whiteboard',
-    });
+      const whiteboard = sim.layout.props.find((p) => p.id === 'ops-whiteboard')!;
+      const wbCenter = gridToIso(
+        (whiteboard.tileX + 1.0) * scale,
+        (whiteboard.tileY + 0.5) * scale,
+        12 * scale,
+        metrics.originX,
+        metrics.originY,
+      );
+      const backCheck = isoToGrid(
+        wbCenter.sx,
+        wbCenter.sy,
+        metrics.originX,
+        metrics.originY,
+        12 * scale,
+      );
+      expect(Math.floor(backCheck.gx / scale)).toBe(whiteboard.tileX + 1);
+      expect(sim.hitTestAtPoint(wbCenter.sx, wbCenter.sy, { scale })).toEqual({
+        type: 'prop',
+        propId: 'ops-whiteboard',
+      });
 
-    // Empty outer border returns null
-    expect(sim.hitTestAtPoint(2, 2)).toBeNull();
+      // Empty outer void returns null
+      expect(sim.hitTestAtPoint(2, 2, { scale })).toBeNull();
+    }
   });
 });

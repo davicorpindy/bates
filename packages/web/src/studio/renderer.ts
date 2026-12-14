@@ -1,9 +1,11 @@
 /**
- * Bureauhaus Pixel Studio simulation engine and depth-sorted Canvas 2D compositor.
+ * Bureauhaus Pixel Studio simulation engine and 4-pass 2:1 isometric Painter's
+ * Sort Canvas 2D compositor.
  *
  * Syncs live from BoardSnapshotOutput, AgentIdentity[], Card[], Lease[],
- * Artifact[], and EventRecord[] with BFS pathfinding, autonomous lounge visits,
- * celebration particles, and dynamic lighting.
+ * Artifact[], and EventRecord[] with BFS pathfinding across IsoStudioLayout
+ * doorways, autonomous lounge visits, celebration particles, and sculpted
+ * isometric lighting.
  */
 
 import type {
@@ -18,19 +20,45 @@ import type {
   Lease,
 } from '@bureauhaus/core';
 import {
-  AVATAR_ANCHOR_OFFSET_X,
-  AVATAR_ANCHOR_OFFSET_Y,
-  AVATAR_SPRITE_HEIGHT,
-  AVATAR_SPRITE_WIDTH,
   type AvatarDirection,
   type AvatarState,
   type ResolvedAvatarConfig,
   composeAvatarConfig,
   randomizeAvatarConfig,
-  renderAvatarFrame,
   renderDeskCompanion,
   resolveAgentAvatarConfig,
 } from './avatar-composer.js';
+import {
+  ISO_AVATAR_HEIGHT,
+  ISO_AVATAR_WIDTH,
+  cardinalToIsoDirection,
+  renderIsoAvatarFrame,
+  renderIsoAvatarShadow,
+} from './iso-avatars.js';
+import {
+  type IsoCanvasContext,
+  computeIsoDepthKey,
+  drawIsoDiamond,
+  gridToIso,
+  isoToGrid,
+} from './iso-math.js';
+import {
+  ISO_PROP_CATALOG,
+  renderIsoProp,
+  renderIsoPropShadow,
+} from './iso-props.js';
+import {
+  type IsoPartitionSegment,
+  type IsoRoomMetrics,
+  type IsoRoomRenderOptions,
+  type IsoStudioLayout,
+  createDefaultIsoStudioLayout,
+  getDefaultIsoRoomMetrics,
+  renderIsoAmbientOcclusion,
+  renderIsoFloorAndShell,
+  renderIsoLightingLayer,
+  renderIsoPartitionSegment,
+} from './iso-room.js';
 import {
   type PixelBounds,
   type PixelCanvasContext,
@@ -48,24 +76,21 @@ import {
 import {
   type GridPoint,
   type WalkableGrid,
-  buildWalkableGrid,
+  buildIsoWalkableGrid,
   computeDirection,
   findGridPath,
   interpolateActorPosition,
   isTileWalkable,
-  resolvePropApproachTile,
+  resolveIsoPropApproachTile,
 } from './pathfinding.js';
-import { PROP_CATALOG, renderProp } from './props-catalog.js';
-import {
-  type StudioLayout,
-  type StudioPropPlacement,
-  type StudioRenderOptions,
-  createDefaultStudioLayout,
-  renderLightingLayer,
-  renderStudioEnvironment,
-} from './room-art.js';
+import { PROP_CATALOG } from './props-catalog.js';
+import type { StudioPropPlacement } from './room-art.js';
 
 export type StudioCardLike = Card | BoardSnapshotCardSummary;
+
+export interface IsoStudioSceneLayout extends IsoStudioLayout {
+  readonly props: readonly StudioPropPlacement[];
+}
 
 export interface StudioSyncInput {
   readonly snapshot: BoardSnapshotOutput;
@@ -108,6 +133,8 @@ export interface StudioCompositorOptions {
   readonly scale?: number | undefined;
   readonly originX?: number | undefined;
   readonly originY?: number | undefined;
+  readonly canvasWidth?: number | undefined;
+  readonly canvasHeight?: number | undefined;
   readonly hourOfDay?: number | undefined;
   readonly lighting?: TimeOfDayLighting | undefined;
   readonly selectedAgentId?: string | null | undefined;
@@ -115,10 +142,12 @@ export interface StudioCompositorOptions {
   readonly selectedPropId?: string | null | undefined;
   readonly hoveredPropId?: string | null | undefined;
   readonly showNameplates?: boolean | undefined;
+  readonly paintBackdrop?: boolean | undefined;
 }
 
 export interface StudioSimulationOptions {
-  readonly layout?: StudioLayout | undefined;
+  readonly layout?: IsoStudioSceneLayout | IsoStudioLayout | undefined;
+  readonly props?: readonly StudioPropPlacement[] | undefined;
   readonly walkTilesPerTick?: number | undefined;
   readonly loungeDwellTicks?: number | undefined;
   readonly celebrateDurationTicks?: number | undefined;
@@ -147,6 +176,13 @@ interface MutableActorRecord {
   loungeCycleIndex: number;
   isDefaultCrew: boolean;
   workTick: number;
+}
+
+interface ScreenBox {
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
 }
 
 const DEFAULT_WALK_TILES_PER_TICK = 0.25;
@@ -210,6 +246,314 @@ const DEFAULT_CREW_ROSTER: readonly {
   },
 ];
 
+export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
+  const coreRamp = getDepartmentRamp('core');
+  const qaRamp = getDepartmentRamp('qa');
+  const artRamp = getDepartmentRamp('art');
+  const soundRamp = getDepartmentRamp('sound');
+  const releaseRamp = getDepartmentRamp('release');
+
+  return [
+    // CORE suite (x=1..6, y=1..6, doorway at x=3..4)
+    {
+      id: 'core-desk-1',
+      propType: 'workstation_dual',
+      tileX: 1,
+      tileY: 2,
+      roomId: 'core',
+      interactive: true,
+      options: { accentColor: coreRamp.base, variant: 0 },
+    },
+    {
+      id: 'core-desk-2',
+      propType: 'workstation_dual',
+      tileX: 4,
+      tileY: 2,
+      roomId: 'core',
+      interactive: true,
+      options: { accentColor: coreRamp.light, variant: 1 },
+    },
+    {
+      id: 'core-bookshelf',
+      propType: 'bookshelf',
+      tileX: 2,
+      tileY: 1,
+      roomId: 'core',
+      interactive: true,
+      options: { variant: 0 },
+    },
+    {
+      id: 'core-server',
+      propType: 'server_rack',
+      tileX: 6,
+      tileY: 1,
+      roomId: 'core',
+      interactive: true,
+      options: { accentColor: coreRamp.base },
+    },
+    {
+      id: 'core-plant',
+      propType: 'plant_monstera',
+      tileX: 1,
+      tileY: 5,
+      roomId: 'core',
+      interactive: false,
+    },
+    {
+      id: 'core-lamp',
+      propType: 'pendant_lamp',
+      tileX: 4,
+      tileY: 4,
+      roomId: 'core',
+      interactive: false,
+      options: { accentColor: '#ffd382' },
+    },
+
+    // QA suite (x=7..11, y=1..6, doorway at x=9..10)
+    {
+      id: 'qa-desk-1',
+      propType: 'workstation_dual',
+      tileX: 8,
+      tileY: 2,
+      roomId: 'qa',
+      interactive: true,
+      options: { accentColor: qaRamp.base, variant: 2 },
+    },
+    {
+      id: 'qa-scope',
+      propType: 'qa_oscilloscope',
+      tileX: 10,
+      tileY: 1,
+      roomId: 'qa',
+      interactive: true,
+      options: { accentColor: qaRamp.base },
+    },
+    {
+      id: 'qa-plant',
+      propType: 'plant_fiddle',
+      tileX: 7,
+      tileY: 5,
+      roomId: 'qa',
+      interactive: false,
+    },
+    {
+      id: 'qa-lamp',
+      propType: 'pendant_lamp',
+      tileX: 9,
+      tileY: 4,
+      roomId: 'qa',
+      interactive: false,
+      options: { accentColor: '#ffd382' },
+    },
+
+    // ART suite (x=12..16, y=1..6, doorway at x=14..15)
+    {
+      id: 'art-desk-1',
+      propType: 'workstation_dual',
+      tileX: 13,
+      tileY: 2,
+      roomId: 'art',
+      interactive: true,
+      options: { accentColor: artRamp.base, variant: 3 },
+    },
+    {
+      id: 'art-bookshelf',
+      propType: 'bookshelf',
+      tileX: 13,
+      tileY: 1,
+      roomId: 'art',
+      interactive: true,
+      options: { variant: 1 },
+    },
+    {
+      id: 'art-easel',
+      propType: 'art_easel',
+      tileX: 16,
+      tileY: 2,
+      roomId: 'art',
+      interactive: true,
+      options: { accentColor: artRamp.base },
+    },
+    {
+      id: 'art-plant',
+      propType: 'plant_monstera',
+      tileX: 12,
+      tileY: 5,
+      roomId: 'art',
+      interactive: false,
+    },
+    {
+      id: 'art-lamp',
+      propType: 'pendant_lamp',
+      tileX: 14,
+      tileY: 4,
+      roomId: 'art',
+      interactive: false,
+      options: { accentColor: '#ffd382' },
+    },
+
+    // SOUND suite (x=1..5, y=8..12, doorway at x=3..4)
+    {
+      id: 'sound-turntable',
+      propType: 'sound_turntable',
+      tileX: 1,
+      tileY: 8,
+      roomId: 'sound',
+      interactive: true,
+      options: { accentColor: soundRamp.base },
+    },
+    {
+      id: 'sound-desk-1',
+      propType: 'workstation_dual',
+      tileX: 1,
+      tileY: 10,
+      roomId: 'sound',
+      interactive: true,
+      options: { accentColor: soundRamp.base, variant: 1 },
+    },
+    {
+      id: 'sound-plant',
+      propType: 'plant_fiddle',
+      tileX: 5,
+      tileY: 9,
+      roomId: 'sound',
+      interactive: false,
+    },
+    {
+      id: 'sound-lamp',
+      propType: 'pendant_lamp',
+      tileX: 3,
+      tileY: 10,
+      roomId: 'sound',
+      interactive: false,
+      options: { accentColor: '#ffd382' },
+    },
+
+    // CAFE & LOUNGE suite (x=6..11, y=8..12, doorway at x=7..10)
+    {
+      id: 'cafe-fridge',
+      propType: 'refrigerator',
+      tileX: 6,
+      tileY: 8,
+      roomId: 'cafe',
+      interactive: true,
+    },
+    {
+      id: 'cafe-espresso',
+      propType: 'espresso_machine',
+      tileX: 7,
+      tileY: 11,
+      roomId: 'cafe',
+      interactive: true,
+      options: { accentColor: '#f2a85b' },
+    },
+    {
+      id: 'cafe-cooler',
+      propType: 'water_cooler',
+      tileX: 8,
+      tileY: 12,
+      roomId: 'cafe',
+      interactive: true,
+    },
+    {
+      id: 'cafe-couch',
+      propType: 'lounge_couch',
+      tileX: 10,
+      tileY: 10,
+      roomId: 'cafe',
+      interactive: true,
+      options: { accentColor: '#e89c4a' },
+    },
+    {
+      id: 'cafe-snack',
+      propType: 'snack_shelf',
+      tileX: 10,
+      tileY: 12,
+      roomId: 'cafe',
+      interactive: true,
+    },
+    {
+      id: 'cafe-plant',
+      propType: 'plant_monstera',
+      tileX: 11,
+      tileY: 8,
+      roomId: 'cafe',
+      interactive: false,
+    },
+    {
+      id: 'cafe-lamp-1',
+      propType: 'pendant_lamp',
+      tileX: 7,
+      tileY: 10,
+      roomId: 'cafe',
+      interactive: false,
+      options: { accentColor: '#ffc973' },
+    },
+    {
+      id: 'cafe-lamp-2',
+      propType: 'pendant_lamp',
+      tileX: 10,
+      tileY: 10,
+      roomId: 'cafe',
+      interactive: false,
+      options: { accentColor: '#ffd68c' },
+    },
+
+    // OPS / RELEASE suite (x=12..16, y=8..12, doorway at x=13..14)
+    {
+      id: 'ops-desk-1',
+      propType: 'workstation_dual',
+      tileX: 13,
+      tileY: 9,
+      roomId: 'ops',
+      interactive: true,
+      options: { accentColor: releaseRamp.base, variant: 0 },
+    },
+    {
+      id: 'ops-whiteboard',
+      propType: 'whiteboard_release',
+      tileX: 15,
+      tileY: 8,
+      roomId: 'ops',
+      interactive: true,
+      options: { accentColor: releaseRamp.base },
+    },
+    {
+      id: 'ops-server',
+      propType: 'server_rack',
+      tileX: 16,
+      tileY: 10,
+      roomId: 'ops',
+      interactive: true,
+      options: { accentColor: releaseRamp.base },
+    },
+    {
+      id: 'ops-plant',
+      propType: 'plant_fiddle',
+      tileX: 12,
+      tileY: 12,
+      roomId: 'ops',
+      interactive: false,
+    },
+    {
+      id: 'ops-lamp',
+      propType: 'pendant_lamp',
+      tileX: 14,
+      tileY: 10,
+      roomId: 'ops',
+      interactive: false,
+      options: { accentColor: '#ffd382' },
+    },
+  ];
+}
+
+export function createDefaultIsoStudioSceneLayout(): IsoStudioSceneLayout {
+  return {
+    ...createDefaultIsoStudioLayout(),
+    props: createDefaultIsoStudioProps(),
+  };
+}
+
 function normalizeDepartmentId(raw: string | null | undefined): StudioDepartmentId {
   if (!raw) {
     return 'core';
@@ -226,7 +570,10 @@ function normalizeDepartmentId(raw: string | null | undefined): StudioDepartment
 
 function departmentToRoomId(dept: StudioDepartmentId): string {
   if (dept === 'release') {
-    return 'release_hub';
+    return 'ops';
+  }
+  if (dept === 'lounge') {
+    return 'cafe';
   }
   return dept;
 }
@@ -274,77 +621,122 @@ function snapshotSummaryToIdentity(summary: BoardSnapshotAgentSummary): AgentIde
 }
 
 function getRoomDoorSpawnTile(
-  layout: StudioLayout,
+  layout: IsoStudioLayout,
   grid: WalkableGrid,
   roomId: string,
 ): GridPoint | null {
   const room = layout.rooms.find((r) => r.id === roomId);
-  if (room?.glassPartitionRow) {
-    const tx = room.glassPartitionRow.doorStartTileX;
-    const ty = room.glassPartitionRow.tileY;
-    if (isTileWalkable(grid, tx, ty)) {
-      return { x: tx, y: ty };
+  if (room) {
+    const doorRowY =
+      room.zone.y < layout.corridorZone.y
+        ? room.zone.y + room.zone.height - 1
+        : room.zone.y;
+    for (const door of room.doorways) {
+      for (let tx = door.startTile; tx < door.startTile + door.widthTiles; tx += 1) {
+        if (isTileWalkable(grid, tx, doorRowY)) {
+          return { x: tx, y: doorRowY };
+        }
+      }
     }
   }
-  const corridorX = Math.max(1, Math.min(grid.width - 2, layout.corridorZone.x + 2));
-  const corridorY = layout.corridorZone.y;
-  return isTileWalkable(grid, corridorX, corridorY) ? { x: corridorX, y: corridorY } : null;
+
+  for (
+    let tx = layout.corridorZone.x;
+    tx < layout.corridorZone.x + layout.corridorZone.width;
+    tx += 1
+  ) {
+    if (isTileWalkable(grid, tx, layout.corridorZone.y)) {
+      return { x: tx, y: layout.corridorZone.y };
+    }
+  }
+  return null;
 }
 
-function computeActorSpriteBounds(
+function getActorFootScreenPoint(
   actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>,
-  tileSize: number,
   originX: number,
   originY: number,
   scale: number,
-): { x: number; y: number; width: number; height: number; sortY: number } {
-  const baseX = Math.round(actor.tileX * tileSize + tileSize / 2 - AVATAR_ANCHOR_OFFSET_X);
-  const baseY = Math.round(actor.tileY * tileSize + tileSize - 3 - AVATAR_ANCHOR_OFFSET_Y);
+): { readonly sx: number; readonly sy: number } {
+  return gridToIso(
+    (actor.tileX + 0.5) * scale,
+    (actor.tileY + 0.5) * scale,
+    0,
+    originX,
+    originY,
+  );
+}
+
+function computeIsoActorScreenBox(
+  actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>,
+  originX: number,
+  originY: number,
+  scale: number,
+): ScreenBox {
+  const foot = getActorFootScreenPoint(actor, originX, originY, scale);
+  const halfW = Math.round((ISO_AVATAR_WIDTH * scale) / 2);
   return {
-    x: originX + baseX * scale,
-    y: originY + baseY * scale,
-    width: AVATAR_SPRITE_WIDTH * scale,
-    height: AVATAR_SPRITE_HEIGHT * scale,
-    sortY: actor.tileY * tileSize + (tileSize - 3),
+    minX: Math.round(foot.sx - halfW),
+    maxX: Math.round(foot.sx + halfW),
+    minY: Math.round(foot.sy - ISO_AVATAR_HEIGHT * scale),
+    maxY: Math.round(foot.sy + 2 * scale),
   };
 }
 
-function getPropSortY(prop: StudioPropPlacement, tileSize: number): number {
-  const def = PROP_CATALOG[prop.propType];
-  if (prop.propType === 'workstation_dual') {
-    // Desk apron sits above the chair row so a seated avatar at tileY + 1 draws cleanly in the chair.
-    return (prop.tileY + 1) * tileSize + 10;
-  }
-  return (prop.tileY + def.footprintHeightTiles) * tileSize;
+function computeIsoPropScreenBox(
+  prop: StudioPropPlacement,
+  originX: number,
+  originY: number,
+  scale: number,
+): ScreenBox {
+  const spec = ISO_PROP_CATALOG[prop.propType];
+  const minGx = prop.tileX * scale;
+  const minGy = prop.tileY * scale;
+  const maxGx = (prop.tileX + spec.footprintW) * scale;
+  const maxGy = (prop.tileY + spec.footprintD) * scale;
+  const zBot = spec.zOffsetPx * scale;
+  const zTop = (spec.zOffsetPx + spec.heightPx) * scale;
+
+  const leftCorner = gridToIso(minGx, maxGy, zBot, originX, originY);
+  const rightCorner = gridToIso(maxGx, minGy, zBot, originX, originY);
+  const topCorner = gridToIso(minGx, minGy, zTop, originX, originY);
+  const botCorner = gridToIso(maxGx, maxGy, zBot, originX, originY);
+
+  return {
+    minX: Math.round(leftCorner.sx),
+    maxX: Math.round(rightCorner.sx),
+    minY: Math.round(topCorner.sy),
+    maxY: Math.round(botCorner.sy),
+  };
 }
 
-function drawSelectionBrackets(
-  ctx: PixelCanvasContext,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  scale: number,
-  color: string,
-  bounds: PixelBounds,
-): void {
-  const arm = Math.max(2, 4 * scale);
-  const thickness = Math.max(1, scale);
-  drawPixelRect(ctx, x, y, arm, thickness, color, bounds);
-  drawPixelRect(ctx, x, y, thickness, arm, color, bounds);
+function isPointInBox(x: number, y: number, box: ScreenBox): boolean {
+  return x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY;
+}
 
-  drawPixelRect(ctx, x + w - arm, y, arm, thickness, color, bounds);
-  drawPixelRect(ctx, x + w - thickness, y, thickness, arm, color, bounds);
+function getActorDepthKey(actor: Pick<MutableActorRecord, 'tileX' | 'tileY'>): number {
+  return computeIsoDepthKey(actor.tileX + 0.5, actor.tileY + 0.5, 0, 0, 0, 1);
+}
 
-  drawPixelRect(ctx, x, y + h - thickness, arm, thickness, color, bounds);
-  drawPixelRect(ctx, x, y + h - arm, thickness, arm, color, bounds);
+function getPropDepthKey(prop: StudioPropPlacement): number {
+  const spec = ISO_PROP_CATALOG[prop.propType];
+  return computeIsoDepthKey(
+    prop.tileX,
+    prop.tileY,
+    spec.footprintW,
+    spec.footprintD,
+    spec.zOffsetPx,
+  );
+}
 
-  drawPixelRect(ctx, x + w - arm, y + h - thickness, arm, thickness, color, bounds);
-  drawPixelRect(ctx, x + w - thickness, y + h - arm, thickness, arm, color, bounds);
+function hasLayoutProps(
+  layout: IsoStudioSceneLayout | IsoStudioLayout,
+): layout is IsoStudioSceneLayout {
+  return 'props' in layout && Array.isArray(layout.props);
 }
 
 export class StudioSimulation {
-  readonly layout: StudioLayout;
+  readonly layout: IsoStudioSceneLayout;
   readonly grid: WalkableGrid;
 
   private readonly walkTilesPerTick: number;
@@ -359,15 +751,29 @@ export class StudioSimulation {
   private readonly processedEventIds = new Set<string>();
 
   private frameTick = 0;
-  private lastTransform: { originX: number; originY: number; scale: number } = {
-    originX: 0,
-    originY: 0,
-    scale: 1,
-  };
+  private lastTransform: { originX: number; originY: number; scale: number };
 
   constructor(options: StudioSimulationOptions = {}) {
-    this.layout = options.layout ?? createDefaultStudioLayout();
-    this.grid = buildWalkableGrid(this.layout);
+    const baseLayout = options.layout ?? createDefaultIsoStudioSceneLayout();
+    const existingProps = hasLayoutProps(baseLayout) ? baseLayout.props : undefined;
+    const resolvedProps: readonly StudioPropPlacement[] =
+      options.props ??
+      existingProps ??
+      (baseLayout.id === 'bureauhaus-iso-studio' ? createDefaultIsoStudioProps() : []);
+
+    this.layout = {
+      ...baseLayout,
+      props: resolvedProps,
+    };
+    this.grid = buildIsoWalkableGrid(this.layout);
+
+    const defaultMetrics = getDefaultIsoRoomMetrics(this.layout, { scale: 1 });
+    this.lastTransform = {
+      originX: defaultMetrics.originX,
+      originY: defaultMetrics.originY,
+      scale: defaultMetrics.scale,
+    };
+
     this.walkTilesPerTick =
       options.walkTilesPerTick !== undefined && options.walkTilesPerTick > 0
         ? options.walkTilesPerTick
@@ -399,6 +805,15 @@ export class StudioSimulation {
 
   getTick(): number {
     return this.frameTick;
+  }
+
+  getMetrics(
+    options: Pick<
+      StudioCompositorOptions,
+      'scale' | 'originX' | 'originY' | 'canvasWidth' | 'canvasHeight'
+    > = {},
+  ): IsoRoomMetrics {
+    return getDefaultIsoRoomMetrics(this.layout, options);
   }
 
   getActors(): StudioActorState[] {
@@ -624,7 +1039,6 @@ export class StudioSimulation {
       }
     } else {
       const identities = Array.from(mergedIdentities.values());
-      // Reserve explicit seat_id values first so dynamic seat allocation never collides.
       for (const identity of identities) {
         if (identity.seat_id && this.propsById.has(identity.seat_id)) {
           claimedSeatIds.add(identity.seat_id);
@@ -692,14 +1106,12 @@ export class StudioSimulation {
       }
     }
 
-    // Remove departed actors no longer present in the live roster.
     for (const existingId of Array.from(this.actors.keys())) {
       if (!activeIds.has(existingId)) {
         this.actors.delete(existingId);
       }
     }
 
-    // Detect newly observed receipt / task completion events -> trigger celebration hop.
     for (const event of input.events ?? []) {
       if (this.processedEventIds.has(event.id)) {
         continue;
@@ -782,8 +1194,8 @@ export class StudioSimulation {
       const roomId = seatProp?.roomId ?? departmentToRoomId(params.departmentId);
       const spawnTile =
         getRoomDoorSpawnTile(this.layout, this.grid, roomId) ??
-        (seatProp ? resolvePropApproachTile(this.grid, seatProp) : null) ??
-        { x: 5, y: 9 };
+        (seatProp ? resolveIsoPropApproachTile(this.grid, seatProp) : null) ??
+        { x: 3, y: 7 };
 
       const actorIndex = this.actors.size;
       const created: MutableActorRecord = {
@@ -854,18 +1266,14 @@ export class StudioSimulation {
         return;
       }
       if (actor.targetPropId === seatProp.id && actor.path.length === 0) {
-        const def = PROP_CATALOG[seatProp.propType];
-        actor.tileX = seatProp.tileX + def.interactionSlot.offsetTilesX;
-        actor.tileY = seatProp.tileY + def.interactionSlot.offsetTilesY;
-        actor.direction = def.interactionSlot.facing;
-        actor.state = def.interactionSlot.pose;
+        this.applyPropAnchor(actor, seatProp);
+        actor.state = PROP_CATALOG[seatProp.propType].interactionSlot.pose;
         return;
       }
       this.routeActorToProp(actor, seatProp);
       return;
     }
 
-    // Idle or offline -> cozy lounge visit
     const currentTarget = actor.targetPropId ? this.propsById.get(actor.targetPropId) : undefined;
     const isLoungeProp =
       currentTarget !== undefined &&
@@ -893,7 +1301,7 @@ export class StudioSimulation {
   }
 
   private routeActorToProp(actor: MutableActorRecord, targetProp: StudioPropPlacement): void {
-    const goalTile = resolvePropApproachTile(this.grid, targetProp);
+    const goalTile = resolveIsoPropApproachTile(this.grid, targetProp);
     if (!goalTile) {
       actor.targetPropId = targetProp.id;
       actor.path = [];
@@ -910,7 +1318,6 @@ export class StudioSimulation {
       return;
     }
 
-    // Snap back onto walkable dock tile when departing a recessed chair slot.
     actor.tileX = actor.dockTile.x;
     actor.tileY = actor.dockTile.y;
     actor.path = fullPath.slice(1);
@@ -922,6 +1329,20 @@ export class StudioSimulation {
     }
   }
 
+  private applyPropAnchor(actor: MutableActorRecord, prop: StudioPropPlacement): void {
+    if (prop.propType === 'workstation_dual') {
+      // Align avatar foot-center directly inside the isometric ergonomic swivel chair (dx=0.9, dy=1.35)
+      actor.tileX = prop.tileX + 0.4;
+      actor.tileY = prop.tileY + 0.85;
+      actor.direction = 'up';
+      return;
+    }
+    const def = PROP_CATALOG[prop.propType];
+    actor.tileX = actor.dockTile.x;
+    actor.tileY = actor.dockTile.y;
+    actor.direction = def.interactionSlot.facing;
+  }
+
   private applyArrivalAtProp(
     actor: MutableActorRecord,
     prop: StudioPropPlacement,
@@ -929,9 +1350,7 @@ export class StudioSimulation {
   ): void {
     const def = PROP_CATALOG[prop.propType];
     actor.dockTile = dockTile;
-    actor.tileX = prop.tileX + def.interactionSlot.offsetTilesX;
-    actor.tileY = prop.tileY + def.interactionSlot.offsetTilesY;
-    actor.direction = def.interactionSlot.facing;
+    this.applyPropAnchor(actor, prop);
 
     if (actor.status === 'blocked') {
       actor.state = 'blocked';
@@ -1013,7 +1432,7 @@ export class StudioSimulation {
             actor.dockTile,
             nextTile,
             actor.pathProgress,
-            this.layout.tileSize,
+            this.layout.tileH,
             this.lastTransform.scale,
             actor.direction,
           );
@@ -1030,12 +1449,10 @@ export class StudioSimulation {
         this.reconcileActorGoal(actor);
         return;
       }
-      // Alternate subtly between typing and reading docs/screens.
       actor.state = actor.workTick % 128 >= 96 ? 'read' : 'type';
       return;
     }
 
-    // Idle at lounge prop: dwell then stroll to the next cozy lounge target.
     if (!actor.targetPropId) {
       this.pickNextLoungeTarget(actor);
       return;
@@ -1048,20 +1465,10 @@ export class StudioSimulation {
     }
   }
 
-  render(ctx: PixelCanvasContext, options: StudioCompositorOptions = {}): void {
-    const scale =
-      options.scale !== undefined && Number.isFinite(options.scale) && options.scale >= 1
-        ? Math.round(options.scale)
-        : 1;
-    const originX =
-      options.originX !== undefined && Number.isFinite(options.originX)
-        ? Math.round(options.originX)
-        : 0;
-    const originY =
-      options.originY !== undefined && Number.isFinite(options.originY)
-        ? Math.round(options.originY)
-        : 0;
-
+  render(ctx: PixelCanvasContext | IsoCanvasContext, options: StudioCompositorOptions = {}): void {
+    const isoCtx: IsoCanvasContext = ctx;
+    const metrics = this.getMetrics(options);
+    const { originX, originY, scale, bounds } = metrics;
     this.lastTransform = { originX, originY, scale };
 
     const lighting =
@@ -1071,69 +1478,119 @@ export class StudioSimulation {
     const openFridgeIds = this.getOpenFridgeIds();
     const activePropIds = this.getActivePropIds();
 
-    const renderOptions: StudioRenderOptions = {
+    const roomOptions: IsoRoomRenderOptions = {
       originX,
       originY,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
       scale,
       openFridgeIds,
-      activePropIds,
+      paintBackdrop: options.paintBackdrop,
     };
 
-    const widthPx = this.layout.widthTiles * this.layout.tileSize * scale;
-    const heightPx = this.layout.heightTiles * this.layout.tileSize * scale;
-    const bounds: PixelBounds = {
-      minX: Math.max(0, originX),
-      minY: Math.max(0, originY),
-      maxX: Math.max(0, originX + widthPx),
-      maxY: Math.max(0, originY + heightPx),
-    };
+    // Pass 1: Cutaway diorama backdrop, floor slab, suite floors, rugs, and NW/NE exterior walls
+    renderIsoFloorAndShell(isoCtx, this.layout, lighting, this.frameTick, roomOptions);
 
-    renderStudioEnvironment(ctx, this.layout, lighting, this.frameTick, renderOptions);
-
-    // Build depth-sorted Y list of ground props and actors
-    type DrawItem =
-      | { readonly kind: 'prop'; readonly sortY: number; readonly prop: StudioPropPlacement }
-      | { readonly kind: 'actor'; readonly sortY: number; readonly actor: MutableActorRecord };
-
-    const drawList: DrawItem[] = [];
-    const ceilingLamps: StudioPropPlacement[] = [];
+    // Pass 2: Corner/wall-base AO, prop contact + cast shadows, and grounded avatar oval shadows
+    renderIsoAmbientOcclusion(isoCtx, this.layout, roomOptions);
 
     for (const prop of this.layout.props) {
-      if (prop.propType === 'pendant_lamp') {
-        ceilingLamps.push(prop);
-        continue;
-      }
-      drawList.push({
-        kind: 'prop',
-        sortY: getPropSortY(prop, this.layout.tileSize),
-        prop,
-      });
+      const doorOpen = openFridgeIds.has(prop.id) || prop.options?.doorOpen === true;
+      renderIsoPropShadow(
+        isoCtx,
+        {
+          propType: prop.propType,
+          gx: prop.tileX,
+          gy: prop.tileY,
+          doorOpen,
+        },
+        originX,
+        originY,
+        lighting,
+        { scale, bounds },
+      );
     }
 
     for (const actor of this.actors.values()) {
-      const spriteBox = computeActorSpriteBounds(
-        actor,
-        this.layout.tileSize,
-        originX,
-        originY,
-        scale,
-      );
-      drawList.push({
+      const foot = getActorFootScreenPoint(actor, originX, originY, scale);
+      const celebrateHop = actor.state === 'celebrate' && Math.floor(this.frameTick / 4) % 4 >= 1;
+      renderIsoAvatarShadow(isoCtx, foot.sx, foot.sy, scale, {
+        bounds,
+        airborne: celebrateHop,
+      });
+
+      const isSelected = options.selectedAgentId === actor.agentId;
+      const isHovered = options.hoveredAgentId === actor.agentId;
+      if (isSelected || isHovered) {
+        const deptRamp = getDepartmentRamp(actor.departmentId);
+        const reticleTop = gridToIso(
+          (actor.tileX + 0.05) * scale,
+          (actor.tileY + 0.05) * scale,
+          0,
+          originX,
+          originY,
+        );
+        drawIsoDiamond(
+          isoCtx,
+          reticleTop.sx,
+          reticleTop.sy,
+          0.9 * scale,
+          0.9 * scale,
+          hexWithAlpha(deptRamp.base, isSelected ? 0.28 : 0.16),
+          isSelected ? deptRamp.highlight : deptRamp.light,
+          bounds,
+        );
+      }
+    }
+
+    // Pass 3: Unified Back-to-Front Painter's Sort (partitions + props + 3/4 avatars)
+    type IsoRenderItem =
+      | {
+          readonly kind: 'partition';
+          readonly depthKey: number;
+          readonly order: number;
+          readonly partition: IsoPartitionSegment;
+        }
+      | {
+          readonly kind: 'prop';
+          readonly depthKey: number;
+          readonly order: number;
+          readonly prop: StudioPropPlacement;
+        }
+      | {
+          readonly kind: 'actor';
+          readonly depthKey: number;
+          readonly order: number;
+          readonly actor: MutableActorRecord;
+        };
+
+    const queue: IsoRenderItem[] = [];
+    for (const partition of this.layout.partitions) {
+      queue.push({
+        kind: 'partition',
+        depthKey: partition.depthKey,
+        order: 0,
+        partition,
+      });
+    }
+    for (const prop of this.layout.props) {
+      queue.push({
+        kind: 'prop',
+        depthKey: getPropDepthKey(prop),
+        order: 1,
+        prop,
+      });
+    }
+    for (const actor of this.actors.values()) {
+      queue.push({
         kind: 'actor',
-        sortY: spriteBox.sortY,
+        depthKey: getActorDepthKey(actor),
+        order: 2,
         actor,
       });
     }
 
-    drawList.sort((a, b) => {
-      if (a.sortY !== b.sortY) {
-        return a.sortY - b.sortY;
-      }
-      if (a.kind !== b.kind) {
-        return a.kind === 'prop' ? -1 : 1;
-      }
-      return 0;
-    });
+    queue.sort((a, b) => a.depthKey - b.depthKey || a.order - b.order);
 
     const companionOwnerByDesk = new Map<string, MutableActorRecord>();
     for (const actor of this.actors.values()) {
@@ -1142,49 +1599,80 @@ export class StudioSimulation {
       }
     }
 
-    for (const item of drawList) {
+    for (const item of queue) {
+      if (item.kind === 'partition') {
+        renderIsoPartitionSegment(
+          isoCtx,
+          item.partition,
+          originX,
+          originY,
+          scale,
+          lighting.neonGlowStrength,
+          bounds,
+        );
+        continue;
+      }
+
       if (item.kind === 'prop') {
         const prop = item.prop;
-        const propX = originX + prop.tileX * this.layout.tileSize * scale;
-        const propY = originY + prop.tileY * this.layout.tileSize * scale;
         const doorOpen = openFridgeIds.has(prop.id) || prop.options?.doorOpen === true;
         const active = activePropIds.has(prop.id);
-
-        renderProp(ctx, prop.propType, propX, propY, scale, this.frameTick, {
-          ...prop.options,
-          doorOpen,
-          active,
-          bounds,
-        });
-
-        const owner = companionOwnerByDesk.get(prop.id);
-        if (owner && prop.propType === 'workstation_dual') {
-          renderDeskCompanion(
-            ctx,
-            owner.avatar.quirk,
-            propX + 21 * scale,
-            propY + 6 * scale,
-            scale,
-            this.frameTick,
-            bounds,
-          );
-        }
 
         const isSelectedProp = options.selectedPropId === prop.id;
         const isHoveredProp = options.hoveredPropId === prop.id;
         if (isSelectedProp || isHoveredProp) {
-          const def = PROP_CATALOG[prop.propType];
-          const bracketColor = isSelectedProp
+          const spec = ISO_PROP_CATALOG[prop.propType];
+          const topCorner = gridToIso(prop.tileX * scale, prop.tileY * scale, 0, originX, originY);
+          const highlightColor = isSelectedProp
             ? STUDIO_PALETTE.cream.bright
-            : hexWithAlpha(STUDIO_PALETTE.screen.cyan, 0.78);
-          drawSelectionBrackets(
-            ctx,
-            propX - scale,
-            propY - scale,
-            (def.pixelWidth + 2) * scale,
-            (def.pixelHeight + 2) * scale,
+            : hexWithAlpha(STUDIO_PALETTE.screen.cyan, 0.82);
+          drawIsoDiamond(
+            isoCtx,
+            topCorner.sx,
+            topCorner.sy,
+            spec.footprintW * scale,
+            spec.footprintD * scale,
+            hexWithAlpha(STUDIO_PALETTE.screen.cyan, isSelectedProp ? 0.16 : 0.1),
+            highlightColor,
+            bounds,
+          );
+        }
+
+        renderIsoProp(
+          isoCtx,
+          prop.propType,
+          prop.tileX,
+          prop.tileY,
+          originX,
+          originY,
+          this.frameTick,
+          {
+            ...prop.options,
+            doorOpen,
+            active,
             scale,
-            bracketColor,
+            bounds,
+            lighting,
+            drawShadow: false,
+          },
+        );
+
+        const owner = companionOwnerByDesk.get(prop.id);
+        if (owner && prop.propType === 'workstation_dual') {
+          const deskSurfacePt = gridToIso(
+            (prop.tileX + 1.55) * scale,
+            (prop.tileY + 0.55) * scale,
+            14 * scale,
+            originX,
+            originY,
+          );
+          renderDeskCompanion(
+            isoCtx,
+            owner.avatar.quirk,
+            Math.round(deskSurfacePt.sx - 4 * scale),
+            Math.round(deskSurfacePt.sy - 8 * scale),
+            scale,
+            this.frameTick,
             bounds,
           );
         }
@@ -1192,104 +1680,73 @@ export class StudioSimulation {
       }
 
       const actor = item.actor;
-      const spriteBox = computeActorSpriteBounds(
-        actor,
-        this.layout.tileSize,
-        originX,
-        originY,
-        scale,
-      );
+      const foot = getActorFootScreenPoint(actor, originX, originY, scale);
       const deptRamp = getDepartmentRamp(actor.departmentId);
+      const isoDir = cardinalToIsoDirection(actor.direction);
 
-      renderAvatarFrame(
-        ctx,
-        spriteBox.x,
-        spriteBox.y,
-        scale,
+      renderIsoAvatarFrame(
+        isoCtx,
+        foot.sx,
+        foot.sy,
         actor.avatar,
         actor.state,
-        actor.direction,
+        isoDir,
         this.frameTick,
+        scale,
         {
           bounds,
+          drawShadow: false,
           monitorGlowColor: deptRamp.base,
         },
       );
     }
 
-    for (const lamp of ceilingLamps) {
-      renderProp(
-        ctx,
-        lamp.propType,
-        originX + lamp.tileX * this.layout.tileSize * scale,
-        originY + lamp.tileY * this.layout.tileSize * scale,
-        scale,
-        this.frameTick,
-        {
-          ...lamp.options,
-          active: true,
-          bounds,
-        },
-      );
-    }
+    // Pass 4: Sculpted 2:1 isometric window sun/moonbeams + elliptical floor light pools
+    renderIsoLightingLayer(isoCtx, this.layout, lighting, this.frameTick, roomOptions);
 
-    renderLightingLayer(ctx, this.layout, lighting, this.frameTick, renderOptions);
-
-    // Draw crisp actor selection/hover brackets and optional pixel nameplates above lighting
+    // Crisp floating pixel nameplates rendered above atmospheric tint for legibility
     for (const actor of this.actors.values()) {
-      const spriteBox = computeActorSpriteBounds(
-        actor,
-        this.layout.tileSize,
-        originX,
-        originY,
-        scale,
-      );
       const isSelected = options.selectedAgentId === actor.agentId;
       const isHovered = options.hoveredAgentId === actor.agentId;
+      if (!options.showNameplates && !isSelected && !isHovered) {
+        continue;
+      }
+
+      const foot = getActorFootScreenPoint(actor, originX, originY, scale);
       const deptRamp = getDepartmentRamp(actor.departmentId);
+      const rawTag = actor.displayName.split(' ')[0] ?? actor.agentId;
+      const cleanTag = rawTag.slice(0, 8).toUpperCase();
+      const textW = measurePixelTextWidth(cleanTag);
+      const pillW = (textW + 4) * scale;
+      const pillH = 7 * scale;
+      const pillX = Math.max(
+        bounds.minX,
+        Math.min(bounds.maxX - pillW, Math.round(foot.sx - pillW / 2)),
+      );
+      const pillY = Math.max(
+        bounds.minY,
+        Math.min(bounds.maxY - pillH, Math.round(foot.sy - (ISO_AVATAR_HEIGHT + 9) * scale)),
+      );
 
-      if (isSelected || isHovered) {
-        drawSelectionBrackets(
-          ctx,
-          spriteBox.x,
-          spriteBox.y,
-          spriteBox.width,
-          spriteBox.height,
-          scale,
-          isSelected ? deptRamp.highlight : deptRamp.light,
-          bounds,
-        );
-      }
-
-      if (options.showNameplates || isSelected || isHovered) {
-        const rawTag = actor.displayName.split(' ')[0] ?? actor.agentId;
-        const cleanTag = rawTag.slice(0, 8).toUpperCase();
-        const textW = measurePixelTextWidth(cleanTag);
-        const pillW = (textW + 4) * scale;
-        const pillH = 7 * scale;
-        const pillX = Math.round(spriteBox.x + (spriteBox.width - pillW) / 2);
-        const pillY = Math.max(bounds.minY, spriteBox.y - 8 * scale);
-
-        drawPixelRect(
-          ctx,
-          pillX,
-          pillY,
-          pillW,
-          pillH,
-          hexWithAlpha(STUDIO_PALETTE.shell.dark, 0.86),
-          bounds,
-        );
-        drawPixelRect(ctx, pillX, pillY, scale, pillH, deptRamp.base, bounds);
-        renderPixelText(
-          ctx,
-          cleanTag,
-          pillX + 2 * scale,
-          pillY + scale,
-          scale,
-          isSelected ? deptRamp.highlight : STUDIO_PALETTE.cream.bright,
-          bounds,
-        );
-      }
+      drawPixelRect(
+        isoCtx,
+        pillX,
+        pillY,
+        pillW,
+        pillH,
+        hexWithAlpha(STUDIO_PALETTE.shell.dark, 0.88),
+        bounds,
+      );
+      drawPixelRect(isoCtx, pillX, pillY, scale, pillH, deptRamp.base, bounds);
+      renderPixelText(
+        isoCtx,
+        cleanTag,
+        pillX + 2 * scale,
+        pillY + scale,
+        scale,
+        isSelected ? deptRamp.highlight : STUDIO_PALETTE.cream.bright,
+        bounds,
+      );
     }
   }
 
@@ -1300,62 +1757,82 @@ export class StudioSimulation {
       readonly scale?: number | undefined;
       readonly originX?: number | undefined;
       readonly originY?: number | undefined;
+      readonly canvasWidth?: number | undefined;
+      readonly canvasHeight?: number | undefined;
     },
   ): StudioHitTarget | null {
     if (!Number.isFinite(canvasX) || !Number.isFinite(canvasY)) {
       return null;
     }
 
-    const scale =
-      transform?.scale !== undefined && Number.isFinite(transform.scale) && transform.scale >= 1
-        ? Math.round(transform.scale)
-        : this.lastTransform.scale;
-    const originX =
-      transform?.originX !== undefined && Number.isFinite(transform.originX)
-        ? Math.round(transform.originX)
-        : this.lastTransform.originX;
-    const originY =
-      transform?.originY !== undefined && Number.isFinite(transform.originY)
-        ? Math.round(transform.originY)
-        : this.lastTransform.originY;
+    const metrics = transform
+      ? this.getMetrics({
+          scale: transform.scale ?? this.lastTransform.scale,
+          originX:
+            transform.originX !== undefined
+              ? transform.originX
+              : transform.scale === undefined
+                ? this.lastTransform.originX
+                : undefined,
+          originY:
+            transform.originY !== undefined
+              ? transform.originY
+              : transform.scale === undefined
+                ? this.lastTransform.originY
+                : undefined,
+          canvasWidth: transform.canvasWidth,
+          canvasHeight: transform.canvasHeight,
+        })
+      : {
+          ...this.getMetrics({
+            scale: this.lastTransform.scale,
+            originX: this.lastTransform.originX,
+            originY: this.lastTransform.originY,
+          }),
+        };
 
-    // 1. Front-most actor wins
+    const { originX, originY, scale } = metrics;
+
+    // 1. Front-most avatar sprite bounds win (so seated/standing crew are always pickable)
     const actorsByFront = Array.from(this.actors.values())
       .map((actor) => ({
         actor,
-        box: computeActorSpriteBounds(actor, this.layout.tileSize, originX, originY, scale),
+        depthKey: getActorDepthKey(actor),
+        box: computeIsoActorScreenBox(actor, originX, originY, scale),
       }))
-      .sort((a, b) => b.box.sortY - a.box.sortY);
+      .sort((a, b) => b.depthKey - a.depthKey);
 
-    for (const { actor, box } of actorsByFront) {
-      if (
-        canvasX >= box.x &&
-        canvasX < box.x + box.width &&
-        canvasY >= box.y &&
-        canvasY < box.y + box.height
-      ) {
-        return { type: 'agent', agentId: actor.agentId };
+    for (const entry of actorsByFront) {
+      if (isPointInBox(canvasX, canvasY, entry.box)) {
+        return { type: 'agent', agentId: entry.actor.agentId };
       }
     }
 
-    // 2. Interactive props (front-most first)
-    const propsByFront = [...this.layout.props]
-      .filter((p) => p.propType !== 'pendant_lamp')
-      .sort((a, b) => {
-        if (a.interactive !== b.interactive) {
-          return a.interactive ? -1 : 1;
-        }
-        return b.tileY - a.tileY || b.tileX - a.tileX;
-      });
+    // 2. Invert pointer coordinates via isoToGrid for exact floor-tile footprint matching
+    const rawGrid = isoToGrid(canvasX, canvasY, originX, originY, 0);
+    const gx = rawGrid.gx / scale;
+    const gy = rawGrid.gy / scale;
 
-    for (const prop of propsByFront) {
-      const def = PROP_CATALOG[prop.propType];
-      const px = originX + prop.tileX * this.layout.tileSize * scale;
-      const py = originY + prop.tileY * this.layout.tileSize * scale;
-      const pw = def.pixelWidth * scale;
-      const ph = def.pixelHeight * scale;
-      if (canvasX >= px && canvasX < px + pw && canvasY >= py && canvasY < py + ph) {
-        return { type: 'prop', propId: prop.id };
+    // 3. Depth-sorted isometric props (front-most / highest depth key first)
+    const propsByFront = this.layout.props
+      .filter((p) => p.propType !== 'pendant_lamp')
+      .map((prop) => ({
+        prop,
+        spec: ISO_PROP_CATALOG[prop.propType],
+        depthKey: getPropDepthKey(prop),
+        box: computeIsoPropScreenBox(prop, originX, originY, scale),
+      }))
+      .sort((a, b) => b.depthKey - a.depthKey);
+
+    for (const entry of propsByFront) {
+      const inScreenBox = isPointInBox(canvasX, canvasY, entry.box);
+      const inFloorFootprint =
+        gx >= entry.prop.tileX &&
+        gx < entry.prop.tileX + entry.spec.footprintW &&
+        gy >= entry.prop.tileY &&
+        gy < entry.prop.tileY + entry.spec.footprintD;
+      if (inScreenBox || inFloorFootprint) {
+        return { type: 'prop', propId: entry.prop.id };
       }
     }
 
@@ -1364,7 +1841,7 @@ export class StudioSimulation {
 }
 
 export function renderStudioSceneWithActors(
-  ctx: PixelCanvasContext,
+  ctx: PixelCanvasContext | IsoCanvasContext,
   simulation: StudioSimulation,
   options: StudioCompositorOptions = {},
 ): void {
