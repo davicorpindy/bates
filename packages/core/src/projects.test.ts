@@ -6,10 +6,13 @@ import { isBureauhausError } from './errors.js';
 import {
   ProjectsRegistrySchema,
   deriveProjectId,
+  inferProjectName,
   loadProjectsRegistry,
   registerProject,
   resolveProjectsRegistryPath,
+  saveProjectsRegistry,
   setActiveProject,
+  stripUtf8Bom,
   unregisterProject,
 } from './projects.js';
 
@@ -123,5 +126,105 @@ describe('@bureauhaus/core projects registry', () => {
     await expect(unregisterProject('alpha', registryFile)).rejects.toSatisfy(
       (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
     );
+  });
+
+  it('strips UTF-8 BOM from projects.json on load and writes BOM-free UTF-8 on save', async () => {
+    const dir = await makeTempDir();
+    const registryFile = path.join(dir, 'projects.json');
+    const repoDir = path.join(dir, 'bom-repo');
+    await fs.mkdir(repoDir, { recursive: true });
+
+    expect(stripUtf8Bom('\uFEFF{"version":1}')).toBe('{"version":1}');
+    expect(stripUtf8Bom('{"version":1}')).toBe('{"version":1}');
+
+    const initialPayload = {
+      version: 1 as const,
+      active_project_id: 'bom-repo',
+      projects: [
+        {
+          id: 'bom-repo',
+          name: 'BOM Repo',
+          repo_path: path.resolve(repoDir),
+          db_path: path.join(path.resolve(repoDir), '.bureauhaus', 'bureauhaus.db'),
+          artifacts_dir: path.join(path.resolve(repoDir), '.bureauhaus', 'artifacts'),
+          created_at: '2026-12-14T00:00:00.000Z',
+          last_opened_at: '2026-12-14T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const bomBytes = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(JSON.stringify(initialPayload, null, 2), 'utf8'),
+    ]);
+    await fs.writeFile(registryFile, bomBytes);
+
+    const loaded = await loadProjectsRegistry(registryFile);
+    expect(loaded).toEqual(initialPayload);
+
+    await saveProjectsRegistry(loaded, registryFile);
+    const savedBytes = await fs.readFile(registryFile);
+    expect(savedBytes.subarray(0, 3)).not.toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    expect(savedBytes.toString('utf8').startsWith('\uFEFF')).toBe(false);
+    expect(JSON.parse(savedBytes.toString('utf8'))).toEqual(initialPayload);
+  });
+
+  it('infers project names from package.json, scoped names, BOM files, and directory fallbacks', async () => {
+    const dir = await makeTempDir();
+
+    const plainPkgRepo = path.join(dir, 'folder-plain');
+    await fs.mkdir(plainPkgRepo, { recursive: true });
+    await fs.writeFile(
+      path.join(plainPkgRepo, 'package.json'),
+      JSON.stringify({ name: 'clovis-hardware' }),
+      'utf8',
+    );
+    expect(inferProjectName(plainPkgRepo)).toBe('clovis-hardware');
+
+    const scopedPkgRepo = path.join(dir, 'folder-scoped');
+    await fs.mkdir(scopedPkgRepo, { recursive: true });
+    await fs.writeFile(
+      path.join(scopedPkgRepo, 'package.json'),
+      '\uFEFF' + JSON.stringify({ name: '@davicorp/clovis-app' }),
+      'utf8',
+    );
+    expect(inferProjectName(scopedPkgRepo)).toBe('clovis-app');
+
+    const spoofedBureauhausRepo = path.join(dir, 'my-other-app');
+    await fs.mkdir(spoofedBureauhausRepo, { recursive: true });
+    await fs.writeFile(
+      path.join(spoofedBureauhausRepo, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus' }),
+      'utf8',
+    );
+    expect(inferProjectName(spoofedBureauhausRepo)).toBe('my-other-app');
+
+    const realBureauhausRepo = path.join(dir, 'bureauhaus');
+    await fs.mkdir(realBureauhausRepo, { recursive: true });
+    await fs.writeFile(
+      path.join(realBureauhausRepo, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus' }),
+      'utf8',
+    );
+    expect(inferProjectName(realBureauhausRepo)).toBe('bureauhaus');
+
+    const malformedPkgRepo = path.join(dir, 'malformed-repo');
+    await fs.mkdir(malformedPkgRepo, { recursive: true });
+    await fs.writeFile(path.join(malformedPkgRepo, 'package.json'), '{not-valid-json', 'utf8');
+    expect(inferProjectName(malformedPkgRepo)).toBe('malformed-repo');
+
+    const emptyPkgRepo = path.join(dir, 'missing-pkg-repo');
+    await fs.mkdir(emptyPkgRepo, { recursive: true });
+    expect(inferProjectName(emptyPkgRepo)).toBe('missing-pkg-repo');
+
+    const rootDir = path.parse(dir).root;
+    expect(inferProjectName(rootDir)).toBe('Project');
+
+    const registryFile = path.join(dir, 'projects.json');
+    const registeredScoped = await registerProject({ repoPath: scopedPkgRepo }, registryFile);
+    expect(registeredScoped.project.name).toBe('clovis-app');
+
+    const registeredFallback = await registerProject({ repoPath: emptyPkgRepo }, registryFile);
+    expect(registeredFallback.project.name).toBe('missing-pkg-repo');
   });
 });
