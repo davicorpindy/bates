@@ -6,14 +6,18 @@ import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
 import {
   UPDATE_CHECK_CACHE_TTL_MS,
   checkForUpdates,
+  createDefaultCommandRunner,
   detectInstallMode,
   formatUpdateNotice,
+  hasUnsafeShellMetacharacters,
   isNewerSemver,
+  needsWindowsShell,
   resolveGlobalUpdateCachePath,
   resolveInstalledVersion,
   resolveUpdateCacheTtlMs,
   runSelfUpdate,
   type CommandRunner,
+  type ExecFileFn,
 } from './update-checker.js';
 
 const tempDirs: string[] = [];
@@ -648,5 +652,175 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(notice).toContain('Bureauhaus v0.10.0 is available');
     expect(notice).toContain('b8s update');
     expect(notice).toContain('bureauhaus update');
+  });
+
+  it('needsWindowsShell detects Windows .cmd/.bat/npm/npx shims while keeping git and POSIX direct', () => {
+    expect(needsWindowsShell('npm', 'win32')).toBe(true);
+    expect(needsWindowsShell('npm.cmd', 'win32')).toBe(true);
+    expect(needsWindowsShell('NPM.CMD', 'win32')).toBe(true);
+    expect(needsWindowsShell('npx', 'win32')).toBe(true);
+    expect(needsWindowsShell('npx.cmd', 'win32')).toBe(true);
+    expect(needsWindowsShell('C:\\Program Files\\nodejs\\npm.cmd', 'win32')).toBe(true);
+    expect(needsWindowsShell('script.bat', 'win32')).toBe(true);
+
+    expect(needsWindowsShell('git', 'win32')).toBe(false);
+    expect(needsWindowsShell('git.exe', 'win32')).toBe(false);
+    expect(needsWindowsShell('schtasks.exe', 'win32')).toBe(false);
+    expect(needsWindowsShell('', 'win32')).toBe(false);
+
+    for (const posixPlatform of ['darwin', 'linux'] as const) {
+      expect(needsWindowsShell('npm', posixPlatform)).toBe(false);
+      expect(needsWindowsShell('npm.cmd', posixPlatform)).toBe(false);
+      expect(needsWindowsShell('npx', posixPlatform)).toBe(false);
+      expect(needsWindowsShell('npx.cmd', posixPlatform)).toBe(false);
+      expect(needsWindowsShell('script.bat', posixPlatform)).toBe(false);
+      expect(needsWindowsShell('git', posixPlatform)).toBe(false);
+    }
+  });
+
+  it('passes shell: true only on win32 shim commands and rejects shell metacharacters fail-closed', async () => {
+    const calls: Array<{
+      file: string;
+      args: ReadonlyArray<string>;
+      options: { cwd: string; shell?: boolean | undefined };
+    }> = [];
+
+    const fakeExecFile: ExecFileFn = (file, args, options, callback) => {
+      calls.push({ file, args, options });
+      callback(null, 'ok', '');
+      return {};
+    };
+
+    const winRunner = createDefaultCommandRunner({
+      platform: 'win32',
+      execFileFn: fakeExecFile,
+    });
+
+    const npmRes = await winRunner('npm.cmd', ['install'], 'C:\\repo');
+    expect(npmRes.exitCode).toBe(0);
+    const gitRes = await winRunner('git', ['status', '--porcelain'], 'C:\\repo');
+    expect(gitRes.exitCode).toBe(0);
+    const linkRes = await winRunner(
+      'npm.cmd',
+      ['link', '--workspace=@bureauhaus/cli'],
+      'C:\\repo',
+    );
+    expect(linkRes.exitCode).toBe(0);
+
+    expect(calls).toHaveLength(3);
+    expect(calls[0]!.options).toEqual({ cwd: 'C:\\repo', shell: true });
+    expect(calls[1]!.options).toEqual({ cwd: 'C:\\repo' });
+    expect('shell' in calls[1]!.options).toBe(false);
+    expect(calls[2]!.options).toEqual({ cwd: 'C:\\repo', shell: true });
+
+    const darwinRunner = createDefaultCommandRunner({
+      platform: 'darwin',
+      execFileFn: fakeExecFile,
+    });
+    await darwinRunner('npm', ['install'], '/tmp/repo');
+    expect(calls[3]!.options).toEqual({ cwd: '/tmp/repo' });
+    expect('shell' in calls[3]!.options).toBe(false);
+
+    // Reject shell metacharacters on the win32 shell path without calling execFile
+    const unsafeSamples = [
+      'install & calc',
+      'install | whoami',
+      'install < in',
+      'install > out',
+      'install^foo',
+      '%COMSPEC%',
+      '!VAR!',
+      '"quoted"',
+      "'single'",
+      'install;whoami',
+      '`id`',
+      'install\ncalc',
+      'install\rcalc',
+    ];
+    for (const badArg of unsafeSamples) {
+      expect(hasUnsafeShellMetacharacters(badArg)).toBe(true);
+      const beforeCount = calls.length;
+      const rejected = await winRunner('npm.cmd', [badArg], 'C:\\repo');
+      expect(rejected.exitCode).toBe(1);
+      expect(rejected.stderr).toContain('disallowed shell metacharacters');
+      expect(calls.length).toBe(beforeCount);
+    }
+
+    // Preserves EINVAL / ENOENT codes in stderr when execFile fails with ErrnoException
+    const failingExecFile: ExecFileFn = (_file, _args, _options, callback) => {
+      const err = Object.assign(new Error('spawn failed'), { code: 'EINVAL' });
+      callback(err, '', '');
+      return {};
+    };
+    const failingRunner = createDefaultCommandRunner({
+      platform: 'win32',
+      execFileFn: failingExecFile,
+    });
+    const einvalRes = await failingRunner('npm.cmd', ['install'], 'C:\\repo');
+    expect(einvalRes.exitCode).toBe(1);
+    expect(einvalRes.stderr).toContain('EINVAL');
+  });
+
+  it('prints manual fallback hint when an update step fails with EINVAL or ENOENT', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-einval-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.9.0-dev' }),
+      'utf8',
+    );
+
+    const einvalStderr: string[] = [];
+    const einvalRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd) => {
+        if (cmd === 'npm') {
+          return { exitCode: 1, stdout: '', stderr: 'spawn npm.cmd EINVAL' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: (line) => einvalStderr.push(line),
+    });
+    expect(einvalRes.exitCode).toBe(1);
+    expect(einvalRes.updated).toBe(false);
+    expect(einvalStderr.join('\n')).toContain('EINVAL');
+    expect(einvalStderr.join('\n')).toContain(
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+    );
+
+    const enoentStderr: string[] = [];
+    const enoentRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd) => {
+        if (cmd === 'npm') {
+          return { exitCode: 1, stdout: '', stderr: 'spawn npm ENOENT' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: (line) => enoentStderr.push(line),
+    });
+    expect(enoentRes.exitCode).toBe(1);
+    expect(enoentStderr.join('\n')).toContain(
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+    );
+
+    const npmModeDir = await makeTempDir('bureauhaus-npm-enoent-');
+    const npmEnoentStderr: string[] = [];
+    const npmEnoentRes = await runSelfUpdate({
+      cwd: npmModeDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async () => ({ exitCode: 1, stdout: '', stderr: 'spawn npm ENOENT' }),
+      stdout: () => undefined,
+      stderr: (line) => npmEnoentStderr.push(line),
+    });
+    expect(npmEnoentRes.exitCode).toBe(1);
+    expect(npmEnoentStderr.join('\n')).toContain('npm install -g @bureauhaus/cli@latest');
   });
 });
