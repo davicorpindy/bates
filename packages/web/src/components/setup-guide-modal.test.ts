@@ -30,6 +30,10 @@ describe('SetupGuideModal and buildSetupCommands', () => {
       expect(result.addProjectCommand).toBe(
         'npx bureauhaus projects add /path/to/repo --use',
       );
+      expect(result.tokenCommand).toBe('npx bureauhaus token');
+      expect(result.windowsInstallCommand).toBe(
+        `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install.ps1 -RepoPath C:\\Projects\\my-app -Client ${client} -InstallService`,
+      );
       expect(result.updateCommand).toBe('npx bureauhaus update');
     }
   });
@@ -43,6 +47,8 @@ describe('SetupGuideModal and buildSetupCommands', () => {
     expect(result.serverUrl).toBe('http://127.0.0.1:8767/');
     expect(result.mcpConfigCommand).toBe('bureauhaus config codex --write');
     expect(result.addProjectCommand).toBe('bureauhaus projects add /path/to/repo --use');
+    expect(result.tokenCommand).toBe('bureauhaus token');
+    expect(result.windowsInstallCommand).toContain('-Client codex');
     expect(result.updateCommand).toBe('bureauhaus update');
   });
 
@@ -60,6 +66,17 @@ describe('SetupGuideModal and buildSetupCommands', () => {
       expect(html).toContain('role="dialog"');
       expect(html).toContain('aria-modal="true"');
       expect(html).toContain('/srv/demo-repo');
+      expect(html).toContain('Primary Project Onboarding');
+      expect(html).toContain('never silently initialize the cloned');
+      expect(html).toContain('list_projects');
+      expect(html).toContain('register_project');
+      expect(html).toContain('select_project');
+      expect(html).toContain('node.exe');
+      expect(html).toContain('PowerShell 5.1');
+      expect(html).toContain('scripts\\install.ps1');
+      expect(html).toContain('bureauhaus token');
+      expect(html).toContain('~/.bureauhaus/auth-token');
+      expect(html).toContain('docs/setup-agents.md');
       expect(html).toContain('Antigravity');
       expect(html).toContain('Claude Code');
       expect(html).toContain('Codex');
