@@ -77,6 +77,8 @@ export interface SetupCommandsResult {
   serviceStatusCommand: string;
   serviceCombinedCommand: string;
   addProjectCommand: string;
+  tokenCommand: string;
+  windowsInstallCommand: string;
   updateCommand: string;
 }
 
@@ -123,6 +125,8 @@ export function buildSetupCommands(
     serviceStatusCommand,
     serviceCombinedCommand: `${serviceInstallCommand}\n${serviceStatusCommand}`,
     addProjectCommand: `${cliBin} projects add ${DEFAULT_PROJECT_PLACEHOLDER} --use`,
+    tokenCommand: `${cliBin} token`,
+    windowsInstallCommand: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\install.ps1 -RepoPath C:\\Projects\\my-app -Client ${meta.id} -InstallService`,
     updateCommand: `${cliBin} update`,
   };
 }
@@ -329,12 +333,30 @@ export function SetupGuideModal({
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          <div className="rounded border border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.08)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+            <span className="font-semibold text-[var(--bh-text-primary)]">
+              Primary Project Onboarding:
+            </span>{' '}
+            Always ask which repository is your primary project before running{' '}
+            <code className="text-[var(--bh-text-primary)]">bureauhaus init</code> or{' '}
+            <code className="text-[var(--bh-text-primary)]">register_project</code> — never
+            silently initialize the cloned{' '}
+            <code className="text-[var(--bh-text-primary)]">bureauhaus</code> tool repo unless you
+            are developing Bureauhaus itself. Keep global MCP entries workspace/registry-aware (no
+            hardcoded <code className="text-[var(--bh-text-primary)]">--db</code> path) and bind
+            boards via <code className="text-[var(--bh-text-primary)]">list_projects</code>,{' '}
+            <code className="text-[var(--bh-text-primary)]">register_project</code>, and{' '}
+            <code className="text-[var(--bh-text-primary)]">select_project</code>.
+          </div>
+
           <div className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.08)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
             <span className="font-semibold text-[var(--bh-text-primary)]">
               Never start MCP manually:
             </span>{' '}
             agent harnesses spawn <code className="text-[var(--bh-text-primary)]">stdio</code>{' '}
-            MCP on demand and automatically keep the detached{' '}
+            MCP on demand (<code className="text-[var(--bh-text-primary)]">bureauhaus mcp</code>,
+            or <code className="text-[var(--bh-text-primary)]">node.exe &lt;abs-cli-entry&gt; mcp</code>{' '}
+            on Windows) and automatically keep the detached{' '}
             <code className="text-[var(--bh-text-primary)]">{commands.serverUrl}</code> Ops
             Board alive unless <code className="text-[var(--bh-text-primary)]">--no-ui</code> or{' '}
             <code className="text-[var(--bh-text-primary)]">BUREAUHAUS_NO_AUTO_UI=1</code> is
@@ -392,8 +414,8 @@ export function SetupGuideModal({
           <div className="space-y-3">
             <CommandBlock
               id="mcp-config"
-              title={`1. Harness MCP Auto-Config (${commands.clientLabel})`}
-              subtitle={`Writes the Bureauhaus stdio MCP entry into ${commands.configPath} without overwriting existing servers.`}
+              title={`1. Workspace-Aware Harness MCP (${commands.clientLabel})`}
+              subtitle={`Merges a workspace-aware stdio entry into ${commands.configPath} (bureauhaus mcp, or node.exe <abs-cli-entry> mcp on Windows) without hardcoding --db.`}
               command={commands.mcpConfigCommand}
               badge={commands.configPath}
               copiedId={copiedId}
@@ -403,17 +425,17 @@ export function SetupGuideModal({
             <CommandBlock
               id="service-install"
               title="2. Persistent OS Login Service"
-              subtitle="Optional: keep the Ops Board running across reboots via launchd (macOS) or systemd --user (Linux)."
+              subtitle="Optional: keep the Ops Board running across reboots via launchd (macOS), systemd --user (Linux), or Task Scheduler (Windows)."
               command={commands.serviceCombinedCommand}
-              badge="launchd / systemd"
+              badge="launchd / systemd / schtasks"
               copiedId={copiedId}
               onCopy={handleCopy}
             />
 
             <CommandBlock
               id="projects-add"
-              title="3. Register Another Project"
-              subtitle="Add another repository to the global registry and switch the active board in the CLI or navbar switcher."
+              title="3. Register Your Primary or Additional Project"
+              subtitle="Initialize and activate your chosen repository in ~/.bureauhaus/projects.json (or call MCP register_project / select_project)."
               command={commands.addProjectCommand}
               badge="multi-repo"
               copiedId={copiedId}
@@ -421,8 +443,28 @@ export function SetupGuideModal({
             />
 
             <CommandBlock
+              id="windows-ps"
+              title="4. Windows PowerShell 5.1 & 7 Bootstrap"
+              subtitle="Prompts for primary -RepoPath if omitted, emits BOM-free UTF-8 configs pointing to node.exe, and works in PowerShell 5.1 (powershell.exe) or PowerShell 7 (pwsh)."
+              command={commands.windowsInstallCommand}
+              badge="PowerShell 5.1 / 7"
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+
+            <CommandBlock
+              id="auth-token"
+              title="5. Local Bearer Token (~/.bureauhaus/auth-token)"
+              subtitle="Single user-level token shared across restarts and project switches (localhost UI auto-resyncs on 401)."
+              command={commands.tokenCommand}
+              badge="0o600 token"
+              copiedId={copiedId}
+              onCopy={handleCopy}
+            />
+
+            <CommandBlock
               id="self-update"
-              title="4. Update Bureauhaus"
+              title="6. Update Bureauhaus"
               subtitle="Check and install the latest CLI and Ops Board UI release."
               command={commands.updateCommand}
               badge="CLI + UI"
@@ -491,7 +533,7 @@ export function SetupGuideModal({
             className="text-[10px] text-[var(--bh-text-muted)]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
-            Docs: docs/06-zero-touch-setup.md · Press Esc to close
+            Docs: docs/setup-agents.md · docs/06-zero-touch-setup.md · Press Esc to close
           </span>
           <button
             type="button"
