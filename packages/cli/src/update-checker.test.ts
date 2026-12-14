@@ -302,6 +302,98 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(npmCalls).toEqual(['npm install -g @bureauhaus/cli@latest']);
   });
 
+  it('restores package-lock.json when it is the only dirty file and lists offending files on real dirt', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-git-lock-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.9.1-dev' }),
+      'utf8',
+    );
+
+    // 1. Lockfile-only dirt restores package-lock.json before git pull --ff-only
+    const lockCalls: string[] = [];
+    const lockStdout: string[] = [];
+    const lockStderr: string[] = [];
+    const lockRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.1-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        const line = `${cmd} ${args.join(' ')}`;
+        lockCalls.push(line);
+        if (line === 'git status --porcelain') {
+          return { exitCode: 0, stdout: ' M package-lock.json\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: (line) => lockStdout.push(line),
+      stderr: (line) => lockStderr.push(line),
+    });
+    expect(lockRes.exitCode).toBe(0);
+    expect(lockRes.updated).toBe(true);
+    expect(lockStderr).toEqual([]);
+    expect(lockCalls).toEqual([
+      'git status --porcelain',
+      'git checkout -- package-lock.json',
+      'git pull --ff-only',
+      'npm install',
+      'npm run build',
+      'npm run build:web',
+      'npm link --workspace=@bureauhaus/cli',
+    ]);
+    expect(lockStdout.join('\n')).toContain('package-lock.json');
+
+    // 2. Real dirt alongside lockfile refuses and lists only the non-lockfile paths
+    const mixedCalls: string[] = [];
+    const mixedStderr: string[] = [];
+    const mixedRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.1-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async (cmd, args) => {
+        mixedCalls.push(`${cmd} ${args.join(' ')}`);
+        return {
+          exitCode: 0,
+          stdout: ' M package-lock.json\n M packages/cli/src/index.ts\n?? notes.txt\n',
+          stderr: '',
+        };
+      },
+      stdout: () => undefined,
+      stderr: (line) => mixedStderr.push(line),
+    });
+    expect(mixedRes.exitCode).toBe(1);
+    expect(mixedRes.updated).toBe(false);
+    expect(mixedCalls).toEqual(['git status --porcelain']);
+    const mixedErr = mixedStderr.join('\n');
+    expect(mixedErr).toContain('dirty working tree');
+    expect(mixedErr).toContain('packages/cli/src/index.ts');
+    expect(mixedErr).toContain('notes.txt');
+    expect(mixedErr).not.toContain('package-lock.json');
+
+    // 3. More than 10 dirty files caps the displayed list at 10 and appends "...and N more"
+    const manyLines = Array.from({ length: 12 }, (_, idx) => ` M src/file-${String(idx + 1)}.ts`).join(
+      '\n',
+    );
+    const manyStderr: string[] = [];
+    const manyRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.1-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      runCmd: async () => ({ exitCode: 0, stdout: `${manyLines}\n`, stderr: '' }),
+      stdout: () => undefined,
+      stderr: (line) => manyStderr.push(line),
+    });
+    expect(manyRes.exitCode).toBe(1);
+    expect(manyRes.updated).toBe(false);
+    const manyErr = manyStderr.join('\n');
+    expect(manyErr).toContain('src/file-1.ts');
+    expect(manyErr).toContain('src/file-10.ts');
+    expect(manyErr).not.toContain('src/file-11.ts');
+    expect(manyErr).not.toContain('src/file-12.ts');
+    expect(manyErr).toContain('...and 2 more');
+  });
+
   it('supports prerelease-aware GitHub releases fallback, ignoring drafts, and error fallback on 404', async () => {
     const dir = await makeTempDir();
     const cachePath = path.join(dir, 'update-check.json');

@@ -17,6 +17,8 @@ export const DEFAULT_REPO_SLUG = 'davicorpindy/bureauhaus';
 export const DEFAULT_UPDATE_TIMEOUT_MS = 3_000;
 export const UPDATE_CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 export const NPM_PACKAGE_NAME = '@bureauhaus/cli';
+const LOCKFILE_PATH = 'package-lock.json';
+const MAX_DIRTY_FILES_SHOWN = 10;
 
 export type UpdateCheckSource = 'cache' | 'network' | 'disabled' | 'error';
 export type InstallMode = 'git-clone' | 'npm';
@@ -649,6 +651,20 @@ async function restartInstalledService(
   return true;
 }
 
+function parsePorcelainStatusPaths(stdout: string): string[] {
+  const paths: string[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (rawLine.trim().length === 0) {
+      continue;
+    }
+    const filePath = /^.{2} /.test(rawLine) ? rawLine.slice(3).trim() : rawLine.trim();
+    if (filePath.length > 0) {
+      paths.push(filePath);
+    }
+  }
+  return paths;
+}
+
 /**
  * Runs `bureauhaus update [--check] [--no-link] [--no-restart]` across git-clone and npm installs.
  */
@@ -762,11 +778,31 @@ export async function runSelfUpdate(
       );
       return { exitCode: statusRes.exitCode || 1, mode, check, updated: false };
     }
-    if (statusRes.stdout.trim().length > 0) {
+    const changedPaths = parsePorcelainStatusPaths(statusRes.stdout);
+    const dirtyPaths = changedPaths.filter((filePath) => filePath !== LOCKFILE_PATH);
+    if (dirtyPaths.length > 0) {
+      const shown = dirtyPaths.slice(0, MAX_DIRTY_FILES_SHOWN);
+      const remaining = dirtyPaths.length - shown.length;
+      const moreSuffix = remaining > 0 ? `, ...and ${String(remaining)} more` : '';
       stderr(
-        'Cannot update git-clone installation with dirty working tree. Commit or stash changes first.',
+        `Cannot update git-clone installation with dirty working tree. Commit or stash changes first. Dirty files: ${shown.join(', ')}${moreSuffix}`,
       );
       return { exitCode: 1, mode, check, updated: false };
+    }
+
+    if (changedPaths.length > 0) {
+      stdout(`Note: restoring modified ${LOCKFILE_PATH} before updating.`);
+      const restoreRes = await runCmd(
+        'git',
+        ['checkout', '--', LOCKFILE_PATH],
+        repoCwd,
+      );
+      if (restoreRes.exitCode !== 0) {
+        const detail =
+          restoreRes.stderr.trim() || restoreRes.stdout.trim() || 'git checkout failed';
+        stderr(`Failed to restore ${LOCKFILE_PATH}: ${detail}`);
+        return { exitCode: restoreRes.exitCode || 1, mode, check, updated: false };
+      }
     }
 
     const steps: ReadonlyArray<[string, string[]]> = [
