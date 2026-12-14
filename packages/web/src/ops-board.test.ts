@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'vitest';
+import type { EventRecord, Receipt } from '@bureauhaus/core';
+import {
+  applySseEventToSnapshot,
+  buildOccMovePayload,
+  computeLeaseCountdown,
+  computeNextRankForColumn,
+  createDemoBoardData,
+  filterCards,
+  formatReceiptBadge,
+  groupCardsByColumn,
+  isCardReadyAndUnclaimed,
+  summarizeEventTransition,
+} from './api/client.js';
+
+describe('Ops Board pure state & projection helpers', () => {
+  it('filters cards by search query, department, and priority', () => {
+    const state = createDemoBoardData(1_700_000_000_000);
+
+    const artOnly = filterCards(state.cards, {
+      query: '',
+      department: 'art',
+    });
+    expect(artOnly.length).toBeGreaterThan(0);
+    expect(artOnly.every((c) => c.department === 'art')).toBe(true);
+
+    const byBranchOrTag = filterCards(state.cards, {
+      query: 'feat/t006',
+      department: null,
+    });
+    expect(byBranchOrTag.map((c) => c.id)).toEqual(['t_006']);
+
+    const byAgentAndPriority = filterCards(state.cards, {
+      query: 'codex-mini',
+      department: 'core',
+      priority: 'P1',
+    });
+    expect(byAgentAndPriority.map((c) => c.id)).toEqual(['t_009']);
+
+    const readyUnclaimed = state.cards.filter((c) => isCardReadyAndUnclaimed(c));
+    expect(readyUnclaimed.map((c) => c.id)).toEqual(['t_011', 't_012']);
+  });
+
+  it('computes lease countdowns with urgent threshold and expired state', () => {
+    const baseMs = 1_700_000_000_000;
+
+    const healthy = computeLeaseCountdown(
+      new Date(baseMs + 605_000).toISOString(),
+      baseMs,
+    );
+    expect(healthy).toEqual({
+      remainingMs: 605_000,
+      expired: false,
+      urgent: false,
+      label: '10:05',
+    });
+
+    const urgent = computeLeaseCountdown(
+      new Date(baseMs + 90_000).toISOString(),
+      baseMs,
+    );
+    expect(urgent.expired).toBe(false);
+    expect(urgent.urgent).toBe(true);
+    expect(urgent.label).toBe('01:30');
+
+    const multiHour = computeLeaseCountdown(
+      new Date(baseMs + 3_665_000).toISOString(),
+      baseMs,
+    );
+    expect(multiHour.label).toBe('1:01:05');
+
+    const expired = computeLeaseCountdown(
+      new Date(baseMs - 1_000).toISOString(),
+      baseMs,
+    );
+    expect(expired).toEqual({
+      remainingMs: 0,
+      expired: true,
+      urgent: true,
+      label: 'EXPIRED',
+    });
+
+    const invalid = computeLeaseCountdown('not-a-timestamp', baseMs);
+    expect(invalid.expired).toBe(true);
+    expect(invalid.label).toBe('EXPIRED');
+  });
+
+  it('formats VERIFIED vs AGENT_ASSERTED receipt badges with diffstat and exit code', () => {
+    const verifiedReceipt: Receipt = {
+      id: 'rcpt_1',
+      card_id: 't_006',
+      agent_id: 'gemini-flash-2',
+      lease_token: 4,
+      branch: 'feat/t006',
+      commit_shas: ['aaaa1111', 'bbbb2222'],
+      diffstat: '7 files changed, 642 insertions(+), 19 deletions(-)',
+      test_command: 'npm run test:run',
+      test_exit_code: 0,
+      test_output_tail: 'All passed',
+      artifact_ids: [],
+      verification_mode: 'verified',
+      verification_details: { working_tree_clean: true },
+      verified_at: '2026-01-01T00:00:00.000Z',
+      created_at: '2026-01-01T00:00:00.000Z',
+    };
+
+    expect(formatReceiptBadge(verifiedReceipt)).toEqual({
+      mode: 'verified',
+      label: 'VERIFIED',
+      commitCount: 2,
+      diffstatSummary: '+642/-19',
+      additions: 642,
+      deletions: 19,
+      exitCode: 0,
+      passing: true,
+    });
+
+    const assertedReceipt: Receipt = {
+      ...verifiedReceipt,
+      id: 'rcpt_2',
+      commit_shas: ['cccc3333'],
+      diffstat: '+48 -12',
+      test_exit_code: 1,
+      verification_mode: 'agent_asserted',
+      verification_details: null,
+      verified_at: null,
+    };
+
+    expect(formatReceiptBadge(assertedReceipt)).toEqual({
+      mode: 'agent_asserted',
+      label: 'AGENT_ASSERTED',
+      commitCount: 1,
+      diffstatSummary: '+48/-12',
+      additions: 48,
+      deletions: 12,
+      exitCode: 1,
+      passing: false,
+    });
+  });
+
+  it('applies live SSE events to board snapshot idempotently', () => {
+    const initial = createDemoBoardData(1_700_000_000_000);
+    const baseSeq = initial.snapshot.latest_event_seq;
+
+    // Duplicate or stale seq must be ignored idempotently
+    const staleEvent: EventRecord = {
+      seq: baseSeq,
+      id: 'evt_stale',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: 't_011',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: JSON.stringify({ column: 'done', version: 99 }),
+      payload_json: '{}',
+      created_at: '2026-01-01T00:00:00.000Z',
+    };
+    expect(applySseEventToSnapshot(initial, staleEvent)).toBe(initial);
+
+    // Claiming t_011 moves it to in_progress and attaches an active lease
+    const t011 = initial.cards.find((c) => c.id === 't_011');
+    expect(t011).toBeDefined();
+    const claimEvent: EventRecord = {
+      seq: baseSeq + 1,
+      id: 'evt_claim_11',
+      event_type: 'card.claimed',
+      entity_type: 'card',
+      entity_id: 't_011',
+      actor_type: 'agent',
+      actor_id: 'gemini-flash-3',
+      agent_model: 'gemini-3-flash',
+      session_id: 'sess_mcp_01',
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'ready', version: 2 }),
+      after_json: JSON.stringify({
+        ...t011,
+        column: 'in_progress',
+        version: 3,
+      }),
+      payload_json: JSON.stringify({
+        lease_id: 'lease_11',
+        lease_token: 1,
+        lease_expires_at: '2026-01-01T00:15:00.000Z',
+      }),
+      created_at: '2026-01-01T00:00:00.000Z',
+    };
+
+    const afterClaim = applySseEventToSnapshot(initial, claimEvent);
+    expect(afterClaim.snapshot.latest_event_seq).toBe(baseSeq + 1);
+    expect(afterClaim.snapshot.counts.ready).toBe(initial.snapshot.counts.ready - 1);
+    expect(afterClaim.snapshot.counts.in_progress).toBe(
+      initial.snapshot.counts.in_progress + 1,
+    );
+    const claimedCard = afterClaim.cards.find((c) => c.id === 't_011');
+    expect(claimedCard?.active_lease_agent_id).toBe('gemini-flash-3');
+    expect(claimedCard?.lease?.lease_token).toBe(1);
+    expect(afterClaim.events[0]?.id).toBe('evt_claim_11');
+
+    // Lease expiration clears active lease and updates counts
+    const expireEvent: EventRecord = {
+      seq: baseSeq + 2,
+      id: 'evt_expire_11',
+      event_type: 'card.lease_expired',
+      entity_type: 'card',
+      entity_id: 't_011',
+      actor_type: 'system',
+      actor_id: 'lease-sweeper',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'in_progress', version: 3 }),
+      after_json: JSON.stringify({ column: 'ready', version: 4, reclaim_count: 1 }),
+      payload_json: '{}',
+      created_at: '2026-01-01T00:16:00.000Z',
+    };
+    const afterExpire = applySseEventToSnapshot(afterClaim, expireEvent);
+    const expiredCard = afterExpire.cards.find((c) => c.id === 't_011');
+    expect(expiredCard?.column).toBe('ready');
+    expect(expiredCard?.active_lease_agent_id).toBeNull();
+    expect(expiredCard?.lease).toBeNull();
+    expect(expiredCard?.reclaim_count).toBe(1);
+
+    // Deleting a card removes it cleanly
+    const deleteEvent: EventRecord = {
+      seq: baseSeq + 3,
+      id: 'evt_del_11',
+      event_type: 'card.deleted',
+      entity_type: 'card',
+      entity_id: 't_011',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: '{}',
+      created_at: '2026-01-01T00:17:00.000Z',
+    };
+    const afterDelete = applySseEventToSnapshot(afterExpire, deleteEvent);
+    expect(afterDelete.cards.some((c) => c.id === 't_011')).toBe(false);
+    expect(afterDelete.snapshot.counts.ready).toBe(
+      afterExpire.snapshot.counts.ready - 1,
+    );
+  });
+
+  it('constructs OCC move payloads and computes deterministic column ranks', () => {
+    const payload = buildOccMovePayload({
+      expectedVersion: 4,
+      targetColumn: 'review',
+      targetRank: '000015',
+      actor: { actor_type: 'user', actor_id: 'local-operator' },
+      idempotencyKey: 'move_t007_v4',
+    });
+
+    expect(payload).toEqual({
+      expected_version: 4,
+      column: 'review',
+      rank: '000015',
+      actor: { actor_type: 'user', actor_id: 'local-operator' },
+      idempotency_key: 'move_t007_v4',
+    });
+
+    const state = createDemoBoardData(1_700_000_000_000);
+    const grouped = groupCardsByColumn(state.cards);
+    const readyCards = grouped.ready;
+
+    expect(computeNextRankForColumn(readyCards, 0)).toBe('000005');
+    expect(computeNextRankForColumn(readyCards, 1)).toBe('000015');
+    expect(computeNextRankForColumn(readyCards, readyCards.length)).toBe('000030');
+    expect(computeNextRankForColumn([], 0)).toBe('000010');
+  });
+
+  it('summarizes event transitions safely even with malformed JSON', () => {
+    const movedEvent: EventRecord = {
+      seq: 10,
+      id: 'evt_10',
+      event_type: 'card.moved',
+      entity_type: 'card',
+      entity_id: 't_007',
+      actor_type: 'user',
+      actor_id: 'local-operator',
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: JSON.stringify({ column: 'ready', version: 1 }),
+      after_json: JSON.stringify({ column: 'in_progress', version: 2 }),
+      payload_json: '{}',
+      created_at: '2026-01-01T00:00:00.000Z',
+    };
+    expect(summarizeEventTransition(movedEvent)).toEqual({
+      summary: 'card.moved · t_007',
+      transition: 'ready → in_progress',
+    });
+
+    const malformedEvent: EventRecord = {
+      ...movedEvent,
+      seq: 11,
+      id: 'evt_11',
+      before_json: '{bad json',
+      after_json: 'not json',
+      payload_json: '{broken',
+    };
+    expect(summarizeEventTransition(malformedEvent)).toEqual({
+      summary: 'card.moved · t_007',
+      transition: null,
+    });
+  });
+});
