@@ -1,0 +1,340 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { registerProject } from '@bureauhaus/core';
+import { ensureUiServerRunning, resolveWorkspaceDbPath } from './ensure-ui.js';
+import { resolveMcpDbPath } from './index.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+async function makeTempDir(prefix = 'bureauhaus-ensure-ui-'): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe('resolveWorkspaceDbPath', () => {
+  it('prefers explicit --db path over local files and registry', async () => {
+    const root = await makeTempDir();
+    const localDb = path.join(root, '.bureauhaus', 'bureauhaus.db');
+    await fs.mkdir(path.dirname(localDb), { recursive: true });
+    await fs.writeFile(localDb, 'local', 'utf8');
+
+    const resolved = await resolveWorkspaceDbPath(root, 'custom/explicit.db', {});
+    expect(resolved).toBe(path.resolve(root, 'custom/explicit.db'));
+  });
+
+  it('walks upward from cwd to find the nearest .bureauhaus/bureauhaus.db', async () => {
+    const root = await makeTempDir();
+    const parentDb = path.join(root, '.bureauhaus', 'bureauhaus.db');
+    const nested = path.join(root, 'packages', 'cli', 'src');
+    await fs.mkdir(path.dirname(parentDb), { recursive: true });
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(parentDb, 'sqlite-stub', 'utf8');
+
+    const resolved = await resolveWorkspaceDbPath(nested, undefined, {
+      BUREAUHAUS_NO_PROJECT_REGISTRY: '1',
+    });
+    expect(resolved).toBe(parentDb);
+  });
+
+  it('falls back to the active project db_path in projects.json when no local DB exists', async () => {
+    const workDir = await makeTempDir();
+    const registryDir = await makeTempDir();
+    const projectRepo = await makeTempDir();
+    const registryFile = path.join(registryDir, 'projects.json');
+    const expectedDbPath = path.join(projectRepo, '.bureauhaus', 'bureauhaus.db');
+
+    await registerProject(
+      {
+        repoPath: projectRepo,
+        name: 'Active Project',
+        dbPath: expectedDbPath,
+        activate: true,
+      },
+      registryFile,
+    );
+
+    const resolved = await resolveWorkspaceDbPath(workDir, undefined, {
+      BUREAUHAUS_PROJECTS_FILE: registryFile,
+    });
+    expect(resolved).toBe(expectedDbPath);
+
+    const skippedRegistry = await resolveWorkspaceDbPath(workDir, undefined, {
+      BUREAUHAUS_PROJECTS_FILE: registryFile,
+      BUREAUHAUS_NO_PROJECT_REGISTRY: '1',
+    });
+    expect(skippedRegistry).toBe(path.join(workDir, '.bureauhaus', 'bureauhaus.db'));
+  });
+
+  it('falls back to cwd/.bureauhaus/bureauhaus.db when no local DB or active project exists', async () => {
+    const workDir = await makeTempDir();
+    const emptyRegistry = path.join(workDir, 'missing-projects.json');
+
+    const resolved = await resolveWorkspaceDbPath(workDir, undefined, {
+      BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+    });
+    expect(resolved).toBe(path.join(workDir, '.bureauhaus', 'bureauhaus.db'));
+  });
+
+  it('resolveMcpDbPath resolves explicit --db relative to cwd and walks up from --repo otherwise', async () => {
+    const root = await makeTempDir();
+    const repoDir = path.join(root, 'repo');
+    const repoNested = path.join(repoDir, 'sub');
+    const repoDb = path.join(repoDir, '.bureauhaus', 'bureauhaus.db');
+    await fs.mkdir(path.dirname(repoDb), { recursive: true });
+    await fs.mkdir(repoNested, { recursive: true });
+    await fs.writeFile(repoDb, 'repo-db', 'utf8');
+
+    expect(await resolveMcpDbPath(root, 'override.db', repoNested)).toBe(
+      path.join(root, 'override.db'),
+    );
+    expect(await resolveMcpDbPath(root, undefined, repoNested)).toBe(repoDb);
+  });
+});
+
+describe('ensureUiServerRunning', () => {
+  it('skips probe and spawn when disabled or opt-out env vars are set', async () => {
+    const stateDir = await makeTempDir();
+    const fetchFn = vi.fn<typeof fetch>();
+    const spawnFn = vi.fn();
+
+    const byFlag = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      disabled: true,
+      env: {},
+      fetchFn,
+      spawnFn,
+    });
+    expect(byFlag).toEqual({
+      status: 'skipped',
+      url: 'http://127.0.0.1:8767',
+      detail: 'disabled',
+    });
+
+    const byEnv = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      env: { BUREAUHAUS_NO_AUTO_UI: '1' },
+      fetchFn,
+      spawnFn,
+    });
+    expect(byEnv).toEqual({
+      status: 'skipped',
+      url: 'http://127.0.0.1:8767',
+      detail: 'disabled',
+    });
+
+    const byVitest = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      env: { VITEST: 'true' },
+      fetchFn,
+      spawnFn,
+    });
+    expect(byVitest.status).toBe('skipped');
+
+    const byNodeEnv = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      env: { NODE_ENV: 'test' },
+      fetchFn,
+      spawnFn,
+    });
+    expect(byNodeEnv.status).toBe('skipped');
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(spawnFn).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits with already_running when /api/health returns 200', async () => {
+    const stateDir = await makeTempDir();
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+    });
+    const spawnFn = vi.fn();
+
+    const result = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      port: 8768,
+      stateDir,
+      env: {},
+      fetchFn,
+      spawnFn,
+    });
+
+    expect(result).toEqual({
+      status: 'already_running',
+      url: 'http://127.0.0.1:8768',
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe('http://127.0.0.1:8768/api/health');
+    expect(spawnFn).not.toHaveBeenCalled();
+  });
+
+  it('acquires lock, spawns detached unref child, writes PID, and cleans up lock', async () => {
+    const stateDir = await makeTempDir();
+    const dbPath = path.join(stateDir, 'board.db');
+    const staticDir = path.join(stateDir, 'dist-web');
+    const cliEntryPath = path.join(stateDir, 'cli.js');
+    const stdoutSpy = vi.spyOn(process.stdout, 'write');
+
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const unrefFn = vi.fn();
+    const spawnFn = vi.fn(() => ({
+      pid: 42424,
+      unref: unrefFn,
+      on: vi.fn(),
+    }));
+
+    try {
+      const result = await ensureUiServerRunning({
+        dbPath,
+        port: 8769,
+        staticDir,
+        stateDir,
+        cliEntryPath,
+        env: {},
+        fetchFn,
+        spawnFn,
+      });
+
+      expect(result).toEqual({
+        status: 'started',
+        pid: 42424,
+        url: 'http://127.0.0.1:8769',
+        logPath: path.join(stateDir, 'server.log'),
+      });
+      expect(spawnFn).toHaveBeenCalledTimes(1);
+      expect(spawnFn).toHaveBeenCalledWith(
+        process.execPath,
+        [
+          cliEntryPath,
+          'serve',
+          '--port',
+          '8769',
+          '--host',
+          '127.0.0.1',
+          '--db',
+          dbPath,
+          '--static-dir',
+          staticDir,
+        ],
+        expect.objectContaining({
+          detached: true,
+          stdio: ['ignore', expect.any(Number), expect.any(Number)],
+        }),
+      );
+      expect(unrefFn).toHaveBeenCalledTimes(1);
+
+      const savedPid = await fs.readFile(path.join(stateDir, 'server.pid'), 'utf8');
+      expect(savedPid.trim()).toBe('42424');
+
+      await expect(fs.stat(path.join(stateDir, 'server.log'))).resolves.toBeDefined();
+      await expect(fs.stat(path.join(stateDir, 'server.lock'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(stdoutSpy).not.toHaveBeenCalled();
+    } finally {
+      stdoutSpy.mockRestore();
+    }
+  });
+
+  it('clears stale server.lock when PID is dead and spawns once', async () => {
+    const stateDir = await makeTempDir();
+    const lockPath = path.join(stateDir, 'server.lock');
+    await fs.writeFile(lockPath, '999999\n', 'utf8');
+
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response('', { status: 503 }));
+    const unrefFn = vi.fn();
+    const spawnFn = vi.fn(() => ({
+      pid: 51515,
+      unref: unrefFn,
+      on: vi.fn(),
+    }));
+
+    const result = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      cliEntryPath: path.join(stateDir, 'cli.js'),
+      env: {},
+      fetchFn,
+      spawnFn,
+      isPidAliveFn: () => false,
+    });
+
+    expect(result).toEqual({
+      status: 'started',
+      pid: 51515,
+      url: 'http://127.0.0.1:8767',
+      logPath: path.join(stateDir, 'server.log'),
+    });
+    expect(spawnFn).toHaveBeenCalledTimes(1);
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not spawn a duplicate when server.lock is held by a live PID', async () => {
+    const stateDir = await makeTempDir();
+    const lockPath = path.join(stateDir, 'server.lock');
+    await fs.writeFile(lockPath, `${String(process.pid)}\n`, 'utf8');
+
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const spawnFn = vi.fn();
+
+    const result = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      env: {},
+      fetchFn,
+      spawnFn,
+      isPidAliveFn: () => true,
+    });
+
+    expect(result).toEqual({
+      status: 'locked_or_error',
+      url: 'http://127.0.0.1:8767',
+      detail: 'lock_held',
+    });
+    expect(spawnFn).not.toHaveBeenCalled();
+    await expect(fs.readFile(lockPath, 'utf8')).resolves.toBe(`${String(process.pid)}\n`);
+  });
+
+  it('catches spawn errors without throwing and removes server.lock', async () => {
+    const stateDir = await makeTempDir();
+    const lockPath = path.join(stateDir, 'server.lock');
+
+    const result = await ensureUiServerRunning({
+      dbPath: path.join(stateDir, 'board.db'),
+      stateDir,
+      env: {},
+      fetchFn: async () => {
+        throw new Error('offline');
+      },
+      spawnFn: () => {
+        throw new Error('spawn ENOENT');
+      },
+    });
+
+    expect(result).toEqual({
+      status: 'locked_or_error',
+      url: 'http://127.0.0.1:8767',
+      detail: 'spawn ENOENT',
+    });
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
