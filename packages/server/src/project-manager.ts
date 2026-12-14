@@ -10,14 +10,20 @@ import {
   inferProjectName,
   loadProjectsRegistry,
   registerProject,
+  renameProject as renameProjectInRegistry,
   setActiveProject,
   unregisterProject,
   type ActorContext,
+  type ColumnCounts,
   type ProjectEntry,
   type ProjectsRegistry,
   type Store,
 } from '@bureauhaus/core';
-import { DefaultPolicyEvaluator, DecisionLifecycleService } from '@bureauhaus/policy';
+import {
+  DefaultPolicyEvaluator,
+  DecisionLifecycleService,
+  syncHarnessInstructionFiles,
+} from '@bureauhaus/policy';
 import { ArtifactStorage } from './artifacts.js';
 import { SseHub } from './sse.js';
 
@@ -74,6 +80,113 @@ export interface AddProjectResult {
 export interface SwitchProjectResult {
   active_project_id: string;
   project: ProjectEntry;
+}
+
+export interface RenameProjectResult {
+  registry: ProjectsRegistry;
+  project: ProjectEntry;
+}
+
+export interface ProjectDetailsResult {
+  project: ProjectEntry;
+  is_active: boolean;
+  is_open: boolean;
+  repo_exists: boolean;
+  db_exists: boolean;
+  db_size_bytes: number | null;
+  card_counts: ColumnCounts | null;
+  active_agent_count: number;
+  pending_decision_count: number;
+  detected_dot_folders: string[];
+  detected_agent_files: string[];
+}
+
+export interface SyncProjectInstructionsResult {
+  project_id: string;
+  repo_path: string;
+  updated_files: string[];
+  bytes_by_file: Record<string, number>;
+}
+
+const REPO_ROOT_MARKERS = ['.git', '.bureauhaus', 'package.json'] as const;
+const MAX_REPO_ROOT_SEARCH_LEVELS = 8;
+const DETECTED_DOT_FOLDERS = [
+  '.claude',
+  '.gemini',
+  '.codex',
+  '.cursor',
+  '.agents',
+] as const;
+const DETECTED_AGENT_FILES = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'GEMINI.md',
+  'CODEX.md',
+] as const;
+
+function resolveRepoRootFromFile(filePath: string): string {
+  const startDir = path.dirname(filePath);
+  let currentDir = startDir;
+  for (let depth = 0; depth < MAX_REPO_ROOT_SEARCH_LEVELS; depth += 1) {
+    for (const marker of REPO_ROOT_MARKERS) {
+      if (fsSync.existsSync(path.join(currentDir, marker))) {
+        return currentDir;
+      }
+    }
+    const parent = path.dirname(currentDir);
+    if (parent === currentDir) {
+      break;
+    }
+    currentDir = parent;
+  }
+  return startDir;
+}
+
+async function isDirectorySafe(targetPath: string): Promise<boolean> {
+  if (targetPath.length === 0) {
+    return false;
+  }
+  try {
+    const stat = await fs.stat(targetPath);
+    return stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function detectRepoAgentPresence(repoPath: string): Promise<{
+  detected_dot_folders: string[];
+  detected_agent_files: string[];
+}> {
+  const detectedDotFolders: string[] = [];
+  const detectedAgentFiles: string[] = [];
+
+  for (const folder of DETECTED_DOT_FOLDERS) {
+    try {
+      const stat = await fs.stat(path.join(repoPath, folder));
+      if (stat.isDirectory()) {
+        detectedDotFolders.push(folder);
+      }
+    } catch {
+      // Ignore missing or inaccessible dot-folders
+    }
+  }
+
+  for (const fileName of DETECTED_AGENT_FILES) {
+    try {
+      const stat = await fs.stat(path.join(repoPath, fileName));
+      if (stat.isFile()) {
+        detectedAgentFiles.push(fileName);
+      }
+    } catch {
+      // Ignore missing or inaccessible instruction files
+    }
+  }
+
+  return {
+    detected_dot_folders: detectedDotFolders,
+    detected_agent_files: detectedAgentFiles,
+  };
 }
 
 export interface ProjectStoreManagerOptions {
@@ -162,6 +275,10 @@ export class ProjectStoreManager {
   private readonly defaultContext: ProjectContext;
   private readonly defaultCreatedAt: string;
   private readonly openedContexts = new Map<string, ProjectContext>();
+  private readonly contextNameUpdaters = new WeakMap<
+    ProjectContext,
+    (nextName: string) => void
+  >();
   private readonly tailers = new Map<ProjectContext, WalTailerState>();
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
   private defaultSeeded = false;
@@ -375,6 +492,7 @@ export class ProjectStoreManager {
     });
     const decisionLifecycle = new DecisionLifecycleService(params.store);
 
+    let currentName = params.name;
     let cachedMcpHandler: McpHttpHandler | undefined = params.initialMcpHandler;
     const getMcpHandler = (): McpHttpHandler | undefined => {
       if (cachedMcpHandler === undefined && this.mcpHandlerFactory !== undefined) {
@@ -385,7 +503,9 @@ export class ProjectStoreManager {
 
     const ctx: ProjectContext = {
       id: params.id,
-      name: params.name,
+      get name() {
+        return currentName;
+      },
       repoPath: params.repoPath,
       dbPath: params.dbPath,
       artifactsDir: params.artifactsDir,
@@ -397,6 +517,9 @@ export class ProjectStoreManager {
       getMcpHandler,
     };
 
+    this.contextNameUpdaters.set(ctx, (nextName: string) => {
+      currentName = nextName;
+    });
     this.startWalTailer(ctx, tailerState);
     return ctx;
   }
@@ -669,7 +792,7 @@ export class ProjectStoreManager {
 
     await this.loadSyncedRegistry();
 
-    const resolvedRepoPath = path.resolve(input.repo_path.trim());
+    let resolvedRepoPath = path.resolve(input.repo_path.trim());
     let repoStat: fsSync.Stats;
     try {
       repoStat = await fs.stat(resolvedRepoPath);
@@ -683,7 +806,9 @@ export class ProjectStoreManager {
       throw error;
     }
 
-    if (!repoStat.isDirectory()) {
+    if (repoStat.isFile()) {
+      resolvedRepoPath = resolveRepoRootFromFile(resolvedRepoPath);
+    } else if (!repoStat.isDirectory()) {
       throw errors.validation(
         `Repository path is not a directory: "${resolvedRepoPath}"`,
         { repo_path: resolvedRepoPath },
@@ -832,6 +957,216 @@ export class ProjectStoreManager {
     return {
       active_project_id: registry.active_project_id ?? project.id,
       project,
+    };
+  }
+
+  async renameProject(
+    projectId: string,
+    name: string,
+  ): Promise<RenameProjectResult> {
+    if (!this.useRegistry) {
+      throw errors.validation(
+        'Multi-project registry is disabled on this server instance',
+      );
+    }
+
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    const normalizedName = normalizeOptional(name);
+    if (normalizedName === undefined) {
+      throw errors.validation('Project name must be a non-empty string');
+    }
+
+    await this.loadSyncedRegistry();
+    const { registry, project } = await renameProjectInRegistry(
+      normalizedId,
+      normalizedName,
+      this.projectsRegistryPath,
+    );
+
+    const existingCtx =
+      this.openedContexts.get(project.id) ??
+      (this.matchesDefaultEntry(project) ? this.defaultContext : undefined);
+
+    if (existingCtx !== undefined) {
+      this.contextNameUpdaters.get(existingCtx)?.(project.name);
+      const meta = await existingCtx.store.getBoardMeta();
+      if (meta !== null) {
+        await existingCtx.store.upsertBoardMeta(
+          { id: 'default', name: project.name },
+          this.defaultActor,
+        );
+      }
+    } else if (project.db_path.length > 0 && fsSync.existsSync(project.db_path)) {
+      const ctx = await this.getOrOpenContext(project);
+      this.contextNameUpdaters.get(ctx)?.(project.name);
+      const meta = await ctx.store.getBoardMeta();
+      if (meta !== null) {
+        await ctx.store.upsertBoardMeta(
+          { id: 'default', name: project.name },
+          this.defaultActor,
+        );
+      }
+    }
+
+    this.recordRegistryState(registry);
+    this.broadcastRegistryEvent('projects.changed', {
+      active_project_id: registry.active_project_id,
+      project,
+      projects: registry.projects,
+      source: 'api',
+    });
+
+    return { registry, project };
+  }
+
+  async getProjectDetails(projectId: string): Promise<ProjectDetailsResult> {
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    let entry: ProjectEntry;
+    let isActive: boolean;
+    let isOpen: boolean;
+
+    if (!this.useRegistry) {
+      if (normalizedId !== this.defaultContext.id) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = this.defaultProjectEntry();
+      isActive = true;
+      isOpen = true;
+    } else {
+      const registry = await this.loadSyncedRegistry();
+      const found = registry.projects.find((item) => item.id === normalizedId);
+      if (!found) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = found;
+      isActive = registry.active_project_id === entry.id;
+      isOpen =
+        this.openedContexts.has(entry.id) || this.matchesDefaultEntry(entry);
+    }
+
+    const repoExists = await isDirectorySafe(entry.repo_path);
+
+    let dbExists = false;
+    let dbSizeBytes: number | null = null;
+    if (entry.db_path.length > 0) {
+      try {
+        const dbStat = await fs.stat(entry.db_path);
+        if (dbStat.isFile()) {
+          dbExists = true;
+          dbSizeBytes = dbStat.size;
+        }
+      } catch {
+        // DB file does not exist yet
+      }
+    }
+
+    let cardCounts: ColumnCounts | null = null;
+    let activeAgentCount = 0;
+    let pendingDecisionCount = 0;
+
+    const existingCtx =
+      this.openedContexts.get(entry.id) ??
+      (this.matchesDefaultEntry(entry) ? this.defaultContext : undefined);
+
+    if (existingCtx !== undefined) {
+      const snapshot = await existingCtx.store.getBoardSnapshot();
+      cardCounts = snapshot.counts;
+      activeAgentCount = snapshot.active_agents.length;
+      pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
+    } else if (dbExists) {
+      const transientStore = openSqliteProjectStore(entry.db_path);
+      try {
+        const snapshot = await transientStore.getBoardSnapshot();
+        cardCounts = snapshot.counts;
+        activeAgentCount = snapshot.active_agents.length;
+        pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
+      } finally {
+        await transientStore.close();
+      }
+    }
+
+    const presence = repoExists
+      ? await detectRepoAgentPresence(entry.repo_path)
+      : { detected_dot_folders: [], detected_agent_files: [] };
+
+    return {
+      project: entry,
+      is_active: isActive,
+      is_open: isOpen,
+      repo_exists: repoExists,
+      db_exists: dbExists,
+      db_size_bytes: dbSizeBytes,
+      card_counts: cardCounts,
+      active_agent_count: activeAgentCount,
+      pending_decision_count: pendingDecisionCount,
+      detected_dot_folders: presence.detected_dot_folders,
+      detected_agent_files: presence.detected_agent_files,
+    };
+  }
+
+  async syncProjectInstructions(
+    projectId: string,
+  ): Promise<SyncProjectInstructionsResult> {
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    let entry: ProjectEntry;
+    let ctx: ProjectContext;
+
+    if (!this.useRegistry) {
+      if (normalizedId !== this.defaultContext.id) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = this.defaultProjectEntry();
+      if (!(await isDirectorySafe(entry.repo_path))) {
+        throw errors.validation(
+          `Repository directory does not exist: "${entry.repo_path}"`,
+          { repo_path: entry.repo_path },
+        );
+      }
+      ctx = this.defaultContext;
+    } else {
+      const registry = await this.loadSyncedRegistry();
+      const found = registry.projects.find((item) => item.id === normalizedId);
+      if (!found) {
+        throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+          project_id: normalizedId,
+        });
+      }
+      entry = found;
+      if (!(await isDirectorySafe(entry.repo_path))) {
+        throw errors.validation(
+          `Repository directory does not exist: "${entry.repo_path}"`,
+          { repo_path: entry.repo_path },
+        );
+      }
+      ctx = await this.getOrOpenContext(entry);
+    }
+
+    const activeDecisions = await ctx.store.listDecisions({ status: 'active' });
+    const result = syncHarnessInstructionFiles(entry.repo_path, activeDecisions);
+
+    return {
+      project_id: entry.id,
+      repo_path: entry.repo_path,
+      updated_files: result.updatedFiles,
+      bytes_by_file: result.bytesByFile,
     };
   }
 

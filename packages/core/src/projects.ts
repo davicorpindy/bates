@@ -368,6 +368,52 @@ export async function setActiveProject(
 }
 
 /**
+ * Updates the display `name` of an existing registered project atomically.
+ */
+export async function renameProject(
+  projectId: string,
+  name: string,
+  registryPath?: string,
+): Promise<SetActiveProjectResult> {
+  const normalizedId = normalizeOptionalString(projectId);
+  if (normalizedId === undefined) {
+    throw errors.validation('projectId must be a non-empty string');
+  }
+
+  const normalizedName = normalizeOptionalString(name);
+  if (normalizedName === undefined) {
+    throw errors.validation('Project name must be a non-empty string');
+  }
+
+  const registry = await loadProjectsRegistry(registryPath);
+  const existingIndex = registry.projects.findIndex(
+    (entry) => entry.id === normalizedId,
+  );
+  if (existingIndex === -1) {
+    throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+      project_id: normalizedId,
+    });
+  }
+
+  const existing = registry.projects[existingIndex]!;
+  const updated: ProjectEntry = {
+    ...existing,
+    name: normalizedName,
+  };
+
+  const nextRegistry: ProjectsRegistry = {
+    version: 1,
+    active_project_id: registry.active_project_id,
+    projects: registry.projects.map((entry, idx) =>
+      idx === existingIndex ? updated : entry,
+    ),
+  };
+
+  await saveProjectsRegistry(nextRegistry, registryPath);
+  return { registry: nextRegistry, project: updated };
+}
+
+/**
  * Removes a registered project and reassigns `active_project_id` if needed.
  */
 export async function unregisterProject(
