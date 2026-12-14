@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.5-dev]
+
+- Fixed: `b8s service install` on Windows no longer fails with `schtasks: The task XML is malformed (1,40) unable to switch the encoding` — the Task Scheduler definition is now written as UTF-16LE with a BOM and CRLF line endings and declares UTF-16, as schtasks requires (t_071).
+
 ## [0.9.4-dev]
 
 - Fixed: `b8s update` is now bootstrap-safe — after `git pull` it hands the remaining steps (install, build, web build, link) to the freshly pulled `scripts/update-steps.mjs` (plain ESM, no build step), so fixes to the update process apply on the very run that pulls them and a stale/broken build can always self-heal (t_070).
