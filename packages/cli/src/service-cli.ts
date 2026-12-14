@@ -76,7 +76,10 @@ export interface RenderWindowsTaskXmlOptions {
   launcherPath: string;
   workingDirectory?: string | undefined;
   description?: string | undefined;
+  userId?: string | undefined;
 }
+
+export type WindowsUserInfoFn = () => { username: string };
 
 export interface ServiceExecResult {
   exitCode: number;
@@ -97,6 +100,9 @@ export interface ServiceCliOptions {
   platform?: NodeJS.Platform | string | undefined;
   homeDir?: string | undefined;
   uid?: number | undefined;
+  userId?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  userInfoFn?: WindowsUserInfoFn | undefined;
   cliEntryPath?: string | undefined;
   nodeExecPath?: string | undefined;
   staticDir?: string | undefined;
@@ -429,6 +435,48 @@ export function renderWindowsHiddenLauncher(options: RenderWindowsLauncherOption
 }
 
 /**
+ * Resolves the current Windows `DOMAIN\user` identity for Task Scheduler `<UserId>`.
+ */
+export function resolveWindowsTaskUserId(
+  env: NodeJS.ProcessEnv = process.env,
+  userInfoFn: WindowsUserInfoFn = os.userInfo,
+): string {
+  if (env.USERDOMAIN !== undefined) {
+    assertSingleLine(env.USERDOMAIN, 'Windows USERDOMAIN');
+  }
+  if (env.COMPUTERNAME !== undefined) {
+    assertSingleLine(env.COMPUTERNAME, 'Windows COMPUTERNAME');
+  }
+  const domain = (env.USERDOMAIN?.trim() ? env.USERDOMAIN : (env.COMPUTERNAME ?? '')).trim();
+  if (domain.length === 0) {
+    throw new Error(
+      'Unable to resolve Windows domain for Task Scheduler (USERDOMAIN and COMPUTERNAME are empty)',
+    );
+  }
+
+  let osUsername: string | undefined;
+  try {
+    osUsername = userInfoFn().username;
+  } catch {
+    osUsername = undefined;
+  }
+  if (osUsername !== undefined) {
+    assertSingleLine(osUsername, 'Windows username');
+  }
+  if (env.USERNAME !== undefined) {
+    assertSingleLine(env.USERNAME, 'Windows USERNAME');
+  }
+  const user = (osUsername?.trim() ? osUsername : (env.USERNAME ?? '')).trim();
+  if (user.length === 0) {
+    throw new Error(
+      'Unable to resolve Windows username for Task Scheduler (os.userInfo().username and USERNAME are empty)',
+    );
+  }
+
+  return `${domain}\\${user}`;
+}
+
+/**
  * Renders a Windows Task Scheduler XML definition that launches the hidden VBScript runner at logon.
  */
 export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): string {
@@ -445,6 +493,10 @@ export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): stri
     options.description ?? 'Bureauhaus Local Control Plane Server',
     'Description',
   );
+  const userId = assertSingleLine(options.userId ?? resolveWindowsTaskUserId(), 'userId').trim();
+  if (userId.length === 0) {
+    throw new Error('Invalid Windows Task Scheduler userId: value cannot be empty');
+  }
   const taskArgs = `//B //Nologo "${launcherPath}"`;
 
   return [
@@ -456,10 +508,12 @@ export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): stri
     '  <Triggers>',
     '    <LogonTrigger>',
     '      <Enabled>true</Enabled>',
+    `      <UserId>${escapeXml(userId)}</UserId>`,
     '    </LogonTrigger>',
     '  </Triggers>',
     '  <Principals>',
     '    <Principal id="Author">',
+    `      <UserId>${escapeXml(userId)}</UserId>`,
     '      <LogonType>InteractiveToken</LogonType>',
     '      <RunLevel>LeastPrivilege</RunLevel>',
     '    </Principal>',
@@ -603,6 +657,17 @@ function formatExecError(command: string, args: string[], result: ServiceExecRes
   return `${command} ${args.join(' ')} failed (exit ${String(result.exitCode)}): ${detail}`;
 }
 
+function throwSchtasksError(
+  args: string[],
+  result: ServiceExecResult,
+  stderr: (line: string) => void,
+): never {
+  if (/access is denied/i.test(`${result.stderr}\n${result.stdout}`)) {
+    stderr('Try running PowerShell as Administrator, or report this error.');
+  }
+  throw new Error(formatExecError('schtasks.exe', args, result));
+}
+
 async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -636,12 +701,16 @@ async function runServiceInstall(
     platform: SupportedServicePlatform;
     paths: ServicePaths;
     uid?: number | undefined;
+    userId?: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    userInfoFn?: WindowsUserInfoFn | undefined;
     cliEntryPath: string;
     nodeExecPath: string;
     staticDir?: string | undefined;
     pathEnv: string;
     execRunner: ServiceExecRunner;
     stdout: (line: string) => void;
+    stderr: (line: string) => void;
   },
 ): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -706,6 +775,7 @@ async function runServiceInstall(
       throw new Error('Windows service paths missing hidden launcher path');
     }
     const workingDirectory = pathApi.dirname(dbPath);
+    const userId = context.userId ?? resolveWindowsTaskUserId(context.env, context.userInfoFn);
     launcherContent = renderWindowsHiddenLauncher({
       cliEntryPath: context.cliEntryPath,
       nodeExecPath: context.nodeExecPath,
@@ -721,6 +791,7 @@ async function runServiceInstall(
     rendered = renderWindowsTaskXml({
       launcherPath: context.paths.launcherPath,
       workingDirectory,
+      userId,
     });
   } else {
     rendered = renderSystemdUnit({
@@ -785,12 +856,12 @@ async function runServiceInstall(
     const createArgs = ['/Create', '/TN', WINDOWS_TASK_NAME, '/XML', context.paths.unitPath, '/F'];
     const createResult = await context.execRunner('schtasks.exe', createArgs, { cwd: context.cwd });
     if (createResult.exitCode !== 0) {
-      throw new Error(formatExecError('schtasks.exe', createArgs, createResult));
+      throwSchtasksError(createArgs, createResult, context.stderr);
     }
     const runArgs = ['/Run', '/TN', WINDOWS_TASK_NAME];
     const runResult = await context.execRunner('schtasks.exe', runArgs, { cwd: context.cwd });
     if (runResult.exitCode !== 0) {
-      throw new Error(formatExecError('schtasks.exe', runArgs, runResult));
+      throwSchtasksError(runArgs, runResult, context.stderr);
     }
   } else {
     const reloadArgs = ['--user', 'daemon-reload'];
@@ -987,6 +1058,7 @@ export async function runServiceCommand(
   options: ServiceCliOptions = {},
 ): Promise<number> {
   const stdout = options.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const stderr = options.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const [subcommand, ...rest] = args;
 
   if (subcommand === '--help' || subcommand === '-h') {
@@ -1021,12 +1093,16 @@ export async function runServiceCommand(
         platform,
         paths,
         uid: options.uid,
+        userId: options.userId,
+        env: options.env,
+        userInfoFn: options.userInfoFn,
         cliEntryPath,
         nodeExecPath,
         staticDir: options.staticDir,
         pathEnv,
         execRunner,
         stdout,
+        stderr,
       });
     }
     case 'uninstall':
