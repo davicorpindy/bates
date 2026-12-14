@@ -10,6 +10,7 @@ import {
   clamp01,
   drawPixelRect,
   hexWithAlpha,
+  sampleBayer4x4,
 } from './palette.js';
 
 export const ISO_TILE_W = 32;
@@ -52,6 +53,25 @@ export interface IsoCanvasContext extends PixelCanvasContext {
   strokeStyle?: string | CanvasGradient | CanvasPattern;
   lineWidth?: number;
   globalAlpha?: number;
+  globalCompositeOperation?: string;
+  createRadialGradient?(
+    x0: number,
+    y0: number,
+    r0: number,
+    x1: number,
+    y1: number,
+    r1: number,
+  ): CanvasGradient;
+  translate?(x: number, y: number): void;
+  scale?(x: number, y: number): void;
+  arc?(
+    x: number,
+    y: number,
+    radius: number,
+    startAngle: number,
+    endAngle: number,
+    anticlockwise?: boolean,
+  ): void;
   beginPath?(): void;
   moveTo?(x: number, y: number): void;
   lineTo?(x: number, y: number): void;
@@ -626,8 +646,36 @@ export function drawIsoWallSegmentNE(
 }
 
 /**
- * Draws a true 2:1 skewed isometric elliptical light pool onto the floor plane (`gzPx = 0`).
- * Uses native `ctx.ellipse` or isometric polygon paths — NEVER `fillRect`.
+ * Executes `fn` with `'lighter'` additive blending when supported, safely
+ * saving and restoring prior `globalCompositeOperation` state.
+ */
+export function withIsoLighterComposite(ctx: IsoCanvasContext, fn: () => void): void {
+  const saveFn = typeof ctx.save === 'function' ? ctx.save.bind(ctx) : null;
+  const restoreFn = typeof ctx.restore === 'function' ? ctx.restore.bind(ctx) : null;
+  const prevComposite = ctx.globalCompositeOperation;
+  if (saveFn && restoreFn) {
+    saveFn();
+  }
+  ctx.globalCompositeOperation = 'lighter';
+
+  try {
+    fn();
+  } finally {
+    if (prevComposite !== undefined) {
+      ctx.globalCompositeOperation = prevComposite;
+    } else if (saveFn && restoreFn) {
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    if (saveFn && restoreFn) {
+      restoreFn();
+    }
+  }
+}
+
+/**
+ * Draws a true 2:1 skewed isometric elliptical light pool onto the floor plane (`gzPx = 0`)
+ * using additive `'lighter'` blending (when supported), refined subtle alphas, and
+ * Bayer 4x4 pixel-dithered corona glints — NEVER `fillRect`.
  */
 export function drawIsoFloorLightPool(
   ctx: IsoCanvasContext,
@@ -654,6 +702,15 @@ export function drawIsoFloorLightPool(
 
   const center = roundPoint(gridToIso(gx, gy, 0, originX, originY));
   if (!Number.isFinite(center.sx) || !Number.isFinite(center.sy)) {
+    return;
+  }
+  if (
+    bounds &&
+    (center.sx < bounds.minX + 2 ||
+      center.sx > bounds.maxX - 2 ||
+      center.sy < bounds.minY + 1 ||
+      center.sy > bounds.maxY - 1)
+  ) {
     return;
   }
 
@@ -718,9 +775,94 @@ export function drawIsoFloorLightPool(
     drawIsoPolygon(ctx, vertices, fill, undefined, bounds);
   };
 
-  drawLayer(1.0, safeAlpha * 0.42);
-  drawLayer(0.62, safeAlpha * 0.65);
-  drawLayer(0.32, safeAlpha * 0.85);
+  withIsoLighterComposite(ctx, () => {
+    const canGradient =
+      Math.abs(rxTiles - ryTiles) < 1e-4 &&
+      typeof ctx.createRadialGradient === 'function' &&
+      typeof ctx.translate === 'function' &&
+      typeof ctx.scale === 'function' &&
+      typeof ctx.arc === 'function' &&
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.save === 'function' &&
+      typeof ctx.restore === 'function';
+
+    if (canGradient) {
+      const rawRx = Math.max(2, Math.round(rxTiles * ISO_HALF_W * 1.414));
+      const maxAllowRx = bounds
+        ? Math.max(
+            2,
+            Math.min(
+              rawRx,
+              center.sx - bounds.minX,
+              bounds.maxX - center.sx,
+              (center.sy - bounds.minY) * 2,
+              (bounds.maxY - center.sy) * 2,
+            ),
+          )
+        : rawRx;
+      const peakAlpha = Math.min(0.24, safeAlpha * 0.56);
+      ctx.save?.();
+      ctx.translate?.(center.sx, center.sy);
+      ctx.scale?.(1, 0.5);
+      const grad = ctx.createRadialGradient?.(0, 0, 0, 0, 0, maxAllowRx);
+      if (grad) {
+        grad.addColorStop(0, hexWithAlpha(color, peakAlpha));
+        grad.addColorStop(0.38, hexWithAlpha(color, peakAlpha * 0.62));
+        grad.addColorStop(0.72, hexWithAlpha(color, peakAlpha * 0.22));
+        grad.addColorStop(1, hexWithAlpha(color, 0));
+        ctx.beginPath?.();
+        ctx.arc?.(0, 0, maxAllowRx, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill?.();
+      }
+      ctx.restore?.();
+    } else {
+      // Multi-band soft additive feathering (zero harsh bullseye edges)
+      drawLayer(1.0, Math.min(0.035, safeAlpha * 0.08));
+      drawLayer(0.84, Math.min(0.032, safeAlpha * 0.075));
+      drawLayer(0.68, Math.min(0.032, safeAlpha * 0.075));
+      drawLayer(0.52, Math.min(0.03, safeAlpha * 0.07));
+      drawLayer(0.36, Math.min(0.03, safeAlpha * 0.07));
+      drawLayer(0.2, Math.min(0.03, safeAlpha * 0.07));
+    }
+
+    // Hi-bit Bayer 4x4 pixel-dithered feathering & subtle edge glints around the light corona
+    if (hasPathFillApi(ctx)) {
+      const glintAlpha = Math.min(0.075, safeAlpha * 0.16);
+      if (glintAlpha > 0.008) {
+        const ditherFill = hexWithAlpha(color, glintAlpha);
+        const dotSize = Math.max(0.08, Math.min(0.13, rxTiles * 0.07));
+        const dotHalfW = dotSize * ISO_HALF_W;
+        const dotFullH = dotSize * ISO_TILE_H;
+        const ringRadii = [0.64, 0.88] as const;
+
+        for (let rIdx = 0; rIdx < ringRadii.length; rIdx += 1) {
+          const rScale = ringRadii[rIdx] ?? 0.75;
+          const steps = rIdx === 0 ? 6 : 8;
+          for (let s = 0; s < steps; s += 1) {
+            const threshold = sampleBayer4x4(s, rIdx + Math.round(gx + gy));
+            const density = rIdx === 0 ? 0.65 : 0.45;
+            if (density < threshold) continue;
+            const theta = ((s + rIdx * 0.5) / steps) * Math.PI * 2;
+            const px = gx + rxTiles * rScale * Math.cos(theta);
+            const py = gy + ryTiles * rScale * Math.sin(theta);
+            const dotPt = roundPoint(gridToIso(px, py, 0, originX, originY));
+            if (
+              bounds &&
+              (dotPt.sx - dotHalfW < bounds.minX ||
+                dotPt.sx + dotHalfW > bounds.maxX ||
+                dotPt.sy < bounds.minY ||
+                dotPt.sy + dotFullH > bounds.maxY)
+            ) {
+              continue;
+            }
+            drawIsoDiamond(ctx, dotPt.sx, dotPt.sy, dotSize, dotSize, ditherFill, undefined, bounds);
+          }
+        }
+      }
+    }
+  });
 }
 
 /**

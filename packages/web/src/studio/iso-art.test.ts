@@ -15,14 +15,19 @@ import {
   ISO_AVATAR_HEIGHT,
   ISO_AVATAR_WIDTH,
   ISO_DIRECTIONS,
+  type RenderIsoAvatarOptions,
   cardinalToIsoDirection,
   renderIsoAvatarFrame,
   renderIsoAvatarShadow,
 } from './iso-avatars.js';
-import type { IsoCanvasContext } from './iso-math.js';
+import { type IsoCanvasContext, gridToIso } from './iso-math.js';
 import {
   ISO_PROP_CATALOG,
+  getIsoPropDepthKeys,
+  getIsoSeatAnchor,
   renderIsoProp,
+  renderIsoPropBack,
+  renderIsoPropFront,
   renderIsoPropShadow,
 } from './iso-props.js';
 import { TIME_OF_DAY_PRESETS, getTimeOfDayLighting } from './palette.js';
@@ -340,6 +345,75 @@ describe('3-plane 2:1 isometric office props (iso-props)', () => {
       expect(frameB.snapshot()).not.toBe(frameA.snapshot());
     }
   });
+
+  it('splits workstation_dual and lounge_couch into back/front passes with ordered IsoSeatAnchor', () => {
+    const deskAnchor = getIsoSeatAnchor('workstation_dual', 4, 2);
+    expect(deskAnchor).not.toBeNull();
+    expect(deskAnchor?.seated).toBe(true);
+    expect(deskAnchor?.direction).toBe('up');
+    expect(deskAnchor?.tileX).toBeCloseTo(4.4, 6);
+    expect(deskAnchor?.tileY).toBeCloseTo(2.85, 6);
+    expect(deskAnchor?.zOffsetPx).toBeGreaterThanOrEqual(0);
+
+    const deskDepths = getIsoPropDepthKeys('workstation_dual', 4, 2);
+    expect(deskDepths.frontDepth).toBeGreaterThan(deskAnchor!.depthKey);
+    expect(deskAnchor!.depthKey).toBeGreaterThan(deskDepths.backDepth);
+
+    const couchAnchor = getIsoSeatAnchor('lounge_couch', 10, 10);
+    expect(couchAnchor).not.toBeNull();
+    expect(couchAnchor?.seated).toBe(true);
+    expect(couchAnchor?.direction).toBe('down');
+    const couchDepths = getIsoPropDepthKeys('lounge_couch', 10, 10);
+    expect(couchDepths.frontDepth).toBeGreaterThan(couchAnchor!.depthKey);
+    expect(couchAnchor!.depthKey).toBeGreaterThan(couchDepths.backDepth);
+
+    for (const nonSeatProp of [
+      'refrigerator',
+      'espresso_machine',
+      'server_rack',
+      'plant_monstera',
+      'pendant_lamp',
+    ] as const) {
+      expect(getIsoSeatAnchor(nonSeatProp, 2, 2)).toBeNull();
+    }
+
+    // Verify back + front split produces identical output to renderIsoProp
+    const backMock = createAuditedIsoCanvas(260, 220);
+    const frontMock = createAuditedIsoCanvas(260, 220);
+    const splitCombined = createAuditedIsoCanvas(260, 220);
+    const monoMock = createAuditedIsoCanvas(260, 220);
+
+    renderIsoPropBack(backMock.ctx, 'workstation_dual', 1, 1, 130, 90, 4, { drawShadow: true });
+    renderIsoPropFront(frontMock.ctx, 'workstation_dual', 1, 1, 130, 90, 4);
+    backMock.assertAllInBounds();
+    frontMock.assertAllInBounds();
+
+    // Slim chair backrest front slice has far fewer polys than back desk+monitors+cushion
+    expect(frontMock.polygonFills.length).toBeGreaterThan(0);
+    expect(backMock.polygonFills.length).toBeGreaterThan(frontMock.polygonFills.length * 2);
+
+    renderIsoPropBack(splitCombined.ctx, 'workstation_dual', 1, 1, 130, 90, 4, { drawShadow: true });
+    renderIsoPropFront(splitCombined.ctx, 'workstation_dual', 1, 1, 130, 90, 4);
+    renderIsoProp(monoMock.ctx, 'workstation_dual', 1, 1, 130, 90, 4, { drawShadow: true });
+    expect(splitCombined.snapshot()).toBe(monoMock.snapshot());
+
+    // Slim chair backrest front slice stays strictly below seated avatar head/shoulders
+    const seatAnchor = getIsoSeatAnchor('workstation_dual', 1, 1)!;
+    const seatScreen = gridToIso(
+      (seatAnchor.tileX + 0.5) * 2,
+      (seatAnchor.tileY + 0.5) * 2,
+      seatAnchor.zOffsetPx * 2,
+      260,
+      180,
+    );
+    const frontScaled = createAuditedIsoCanvas(520, 440);
+    renderIsoPropFront(frontScaled.ctx, 'workstation_dual', 1, 1, 260, 180, 4, { scale: 2 });
+    const frontMinY = Math.min(
+      ...frontScaled.polygonFills.flatMap((p) => p.vertices.map((v) => v.y)),
+    );
+    const seatedHeadTopY = seatScreen.sy - 21 * 2;
+    expect(frontMinY).toBeGreaterThan(seatedHeadTopY + 18);
+  });
 });
 
 describe('3/4 isometric modular animated avatars (iso-avatars)', () => {
@@ -441,6 +515,64 @@ describe('3/4 isometric modular animated avatars (iso-avatars)', () => {
     expect(typeNe.fillRectCalls.some((r) => r.fillStyle.startsWith('rgba(75, 225, 214,'))).toBe(
       true,
     );
+  });
+
+  it('renders true seated isometric poses cleanly across states, directions, and scales', () => {
+    const config = composeAvatarConfig('iso-seated-pose', {
+      hair: 'bob',
+      accessory: 'studio_headphones',
+      badge: 'core',
+      quirk: 'none',
+    });
+    const seatedOpts: RenderIsoAvatarOptions = {
+      seated: true,
+      drawShadow: false,
+      monitorGlowColor: '#4be1d6',
+    };
+
+    for (const scale of [1, 2] as const) {
+      for (const state of ['type', 'read', 'idle'] as const) {
+        for (const isoDir of ISO_DIRECTIONS) {
+          const seatedMock = createAuditedIsoCanvas(120 * scale, 120 * scale);
+          renderIsoAvatarFrame(
+            seatedMock.ctx,
+            60 * scale,
+            90 * scale,
+            config,
+            state,
+            isoDir,
+            8,
+            scale,
+            seatedOpts,
+          );
+          seatedMock.assertAllInBounds();
+          expect(seatedMock.fillRectCalls.length).toBeGreaterThan(8);
+
+          if (state === 'read' || state === 'idle') {
+            const standingMock = createAuditedIsoCanvas(120 * scale, 120 * scale);
+            renderIsoAvatarFrame(
+              standingMock.ctx,
+              60 * scale,
+              90 * scale,
+              config,
+              state,
+              isoDir,
+              8,
+              scale,
+              { drawShadow: false },
+            );
+            expect(seatedMock.snapshot()).not.toBe(standingMock.snapshot());
+          }
+        }
+      }
+    }
+
+    // Seated reading still receives monitor bounce glow in workstation-facing direction
+    const seatedReadNe = createAuditedIsoCanvas(120, 120);
+    renderIsoAvatarFrame(seatedReadNe.ctx, 60, 90, config, 'read', 'NE', 2, 2, seatedOpts);
+    expect(
+      seatedReadNe.fillRectCalls.some((r) => r.fillStyle.startsWith('rgba(75, 225, 214,')),
+    ).toBe(true);
   });
 
   it('renders 20 randomized modular avatars covering skin, hair, outfit, colorway, and accessory traits cleanly', () => {

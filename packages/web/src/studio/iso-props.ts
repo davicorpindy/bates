@@ -12,6 +12,7 @@ import {
   type IsoBoxShade,
   type IsoCanvasContext,
   type IsoScreenPoint,
+  computeIsoDepthKey,
   drawIsoDiamond,
   drawIsoExtrudedBox,
   drawIsoLine,
@@ -29,6 +30,8 @@ import {
   mixHexColors,
 } from './palette.js';
 import type { PropType } from './props-catalog.js';
+
+export type StudioPropType = PropType;
 
 export interface IsoPropSpec {
   readonly type: PropType;
@@ -271,6 +274,94 @@ export interface IsoPropShadowTarget {
 export interface IsoPropShadowOptions {
   readonly scale?: number | undefined;
   readonly bounds?: PixelBounds | undefined;
+}
+
+export interface IsoSeatAnchor {
+  readonly tileX: number;
+  readonly tileY: number;
+  readonly zOffsetPx: number;
+  readonly depthKey: number;
+  readonly direction: 'up' | 'down' | 'left' | 'right';
+  readonly seated: boolean;
+}
+
+export interface IsoPropDepthKeys {
+  readonly backDepth: number;
+  readonly frontDepth: number;
+}
+
+/**
+ * Returns Painter's Algorithm back/front depth keys for props that sandwich
+ * seated avatars (`workstation_dual`, `lounge_couch`), or identical depth keys
+ * for monolithic props.
+ */
+export function getIsoPropDepthKeys(
+  propType: StudioPropType,
+  gx: number,
+  gy: number,
+): IsoPropDepthKeys {
+  const safeGx = Number.isFinite(gx) ? gx : 0;
+  const safeGy = Number.isFinite(gy) ? gy : 0;
+  const spec = ISO_PROP_CATALOG[propType];
+
+  if (propType === 'workstation_dual' || propType === 'lounge_couch') {
+    return {
+      backDepth: computeIsoDepthKey(safeGx, safeGy, spec.footprintW, spec.footprintD, spec.zOffsetPx, -10),
+      frontDepth: computeIsoDepthKey(safeGx, safeGy, spec.footprintW, spec.footprintD, spec.zOffsetPx, 0),
+    };
+  }
+
+  const depth = computeIsoDepthKey(
+    safeGx,
+    safeGy,
+    spec.footprintW,
+    spec.footprintD,
+    spec.zOffsetPx,
+  );
+  return { backDepth: depth, frontDepth: depth };
+}
+
+/**
+ * Returns the exact seated avatar anchor centered on a seating prop's cushion
+ * (`workstation_dual` swivel chair or `lounge_couch` seat), ordered strictly
+ * between `renderIsoPropBack` and `renderIsoPropFront`.
+ */
+export function getIsoSeatAnchor(
+  propType: StudioPropType,
+  gx: number,
+  gy: number,
+): IsoSeatAnchor | null {
+  if (!Number.isFinite(gx) || !Number.isFinite(gy)) {
+    return null;
+  }
+
+  if (propType === 'workstation_dual') {
+    const spec = ISO_PROP_CATALOG.workstation_dual;
+    return {
+      // Foot-center (tileX + 0.5, tileY + 0.5) aligns with chair cushion center (gx + 0.9, gy + 1.35)
+      tileX: gx + 0.4,
+      tileY: gy + 0.85,
+      zOffsetPx: 2,
+      depthKey: computeIsoDepthKey(gx, gy, spec.footprintW, spec.footprintD, spec.zOffsetPx, -5),
+      direction: 'up',
+      seated: true,
+    };
+  }
+
+  if (propType === 'lounge_couch') {
+    const spec = ISO_PROP_CATALOG.lounge_couch;
+    return {
+      // Foot-center aligns on right plush couch cushion (gx + 1.32, gy + 0.68) clear of throw blanket
+      tileX: gx + 0.82,
+      tileY: gy + 0.18,
+      zOffsetPx: 4,
+      depthKey: computeIsoDepthKey(gx, gy, spec.footprintW, spec.footprintD, spec.zOffsetPx, -5),
+      direction: 'down',
+      seated: true,
+    };
+  }
+
+  return null;
 }
 
 const OUTLINE = STUDIO_PALETTE.shell.outline;
@@ -767,7 +858,7 @@ export function renderIsoPropShadow(
 // 15 Isometric 3-Plane Office Props
 // ============================================================================
 
-function paintIsoWorkstationDual(h: IsoContextHelpers): void {
+function paintIsoWorkstationDualBack(h: IsoContextHelpers): void {
   const { tick, accent, variant, box, pt, quad, diamond, line, contactAo, cylinder } = h;
   const mugColors = ['#e6decb', '#2bb3a3', '#e07a63', '#e0a63e'] as const;
   const mugHex = mugColors[variant % mugColors.length] ?? '#e6decb';
@@ -891,7 +982,7 @@ function paintIsoWorkstationDual(h: IsoContextHelpers): void {
     }
 
     // Subtle monitor screen bounce glow on desk surface
-    diamond(gx0 + 0.06, gy0 + 0.12, 0.48, 0.28, 13.85, hexWithAlpha(accent, 0.24));
+    diamond(gx0 + 0.08, gy0 + 0.14, 0.36, 0.18, 13.85, hexWithAlpha(accent, 0.14));
   };
 
   drawAngledMonitor(0.24, 0.34, 0.92, 0.18, 0);
@@ -902,7 +993,7 @@ function paintIsoWorkstationDual(h: IsoContextHelpers): void {
   line(pt(0.26, 0.62, 15), pt(0.24, 0.56, 20), STUDIO_PALETTE.brass.mid, 1);
   line(pt(0.24, 0.56, 20), pt(0.36, 0.58, 21.5), STUDIO_PALETTE.brass.glint, 1);
   cylinder(0.36, 0.58, 0.1, 0.1, 19.5, 2.2, STUDIO_PALETTE.brass.light, { outline: OUTLINE });
-  diamond(0.24, 0.52, 0.36, 0.32, 13.8, hexWithAlpha('#ffd382', 0.26));
+  diamond(0.26, 0.52, 0.24, 0.18, 13.8, hexWithAlpha('#ffd382', 0.15));
 
   // 6. Ceramic mug with steam on return wing
   cylinder(1.56, 0.88, 0.08, 0.08, 13.8, 2.6, mugHex, {
@@ -919,16 +1010,28 @@ function paintIsoWorkstationDual(h: IsoContextHelpers): void {
     );
   }
 
-  // 7. Ergonomic mesh swivel chair in front (higher depth than desk)
-  box(0.76, 1.24, 0, 0.28, 0.28, 1.2, steelLeg);
-  box(0.86, 1.34, 1.2, 0.1, 0.1, 3.8, steelLeg);
+  // 7. Ergonomic swivel chair base: 5-star chrome casters, pedestal & seat cushion (behind/under seated avatar)
+  line(pt(0.7, 1.22, 0.8), pt(1.12, 1.54, 0.8), STUDIO_PALETTE.steel.light, 1);
+  line(pt(1.12, 1.22, 0.8), pt(0.7, 1.54, 0.8), STUDIO_PALETTE.steel.shadow, 1);
+  box(0.84, 1.32, 0.8, 0.14, 0.14, 0.9, steelLeg);
+  cylinder(0.91, 1.38, 0.06, 0.06, 1.5, 3.6, STUDIO_PALETTE.steel.mid, { outline: OUTLINE });
   box(0.64, 1.12, 5, 0.54, 0.52, 2.2, chairFabric);
-  // Armrests
-  box(0.6, 1.18, 7.2, 0.08, 0.36, 2.6, steelLeg);
-  box(1.12, 1.18, 7.2, 0.08, 0.36, 2.6, steelLeg);
-  // Backrest cushion (along +gx at gy = 1.54, facing desk)
-  box(0.66, 1.5, 7.2, 0.5, 0.14, 9.2, chairFabric);
-  line(pt(0.68, 1.52, 16.4), pt(1.14, 1.52, 16.4), STUDIO_PALETTE.steel.highlight, 1);
+  line(pt(0.68, 1.6, 7.2), pt(1.14, 1.6, 7.2), STUDIO_PALETTE.slate.highlight, 1);
+  // Low side armrests tucked beside seat cushion
+  box(0.6, 1.18, 7.2, 0.08, 0.36, 1.5, steelLeg);
+  box(1.12, 1.18, 7.2, 0.08, 0.36, 1.5, steelLeg);
+}
+
+function paintIsoWorkstationDualFront(h: IsoContextHelpers): void {
+  const { box, pt, line } = h;
+  const steelLeg = makeShade(STUDIO_PALETTE.steel.mid, { outline: OUTLINE, rim: false });
+  const chairFabric = makeShade('#262d3d', { outline: OUTLINE });
+
+  // Slim ergonomic chair backrest & lower lumbar rim strictly in front of lower torso/legs
+  box(0.87, 1.54, 6.2, 0.08, 0.08, 2.2, steelLeg);
+  box(0.7, 1.52, 7.8, 0.42, 0.08, 4.2, chairFabric);
+  line(pt(0.72, 1.51, 9.2), pt(1.1, 1.51, 9.2), STUDIO_PALETTE.steel.mid, 1);
+  line(pt(0.72, 1.53, 12.0), pt(1.1, 1.53, 12.0), STUDIO_PALETTE.steel.highlight, 1);
 }
 
 function paintIsoRefrigerator(h: IsoContextHelpers): void {
@@ -1363,14 +1466,18 @@ function paintIsoWaterCooler(h: IsoContextHelpers): void {
   diamond(0.56, 0.54, 0.06, 0.06, bz2, STUDIO_PALETTE.cream.bright);
 }
 
-function paintIsoLoungeCouch(h: IsoContextHelpers): void {
-  const { variant, box, pt, quad, contactAo } = h;
+function getLoungeCouchScheme(variant: number) {
   const schemes = [
     { fabric: '#345751', pillowA: '#e0a63e', pillowB: '#e07a63' },
     { fabric: '#59363f', pillowA: '#6fa8dc', pillowB: '#f2c66d' },
     { fabric: '#384059', pillowA: '#2bb3a3', pillowB: '#e0a63e' },
   ] as const;
-  const scheme = schemes[variant % schemes.length] ?? schemes[0];
+  return schemes[variant % schemes.length] ?? schemes[0];
+}
+
+function paintIsoLoungeCouchBack(h: IsoContextHelpers): void {
+  const { variant, box, pt, quad, contactAo } = h;
+  const scheme = getLoungeCouchScheme(variant);
   const fabricShade = makeShade(scheme.fabric, { outline: OUTLINE });
   const cushionShade = makeShade(mixHexColors(scheme.fabric, '#ffffff', 0.14), { outline: OUTLINE });
   const walnutShade = makeShade(STUDIO_PALETTE.walnut.warm, { outline: OUTLINE });
@@ -1389,9 +1496,8 @@ function paintIsoLoungeCouch(h: IsoContextHelpers): void {
   // Dual plush seat cushions
   box(0.28, 0.38, 5, 0.72, 0.52, 4.5, cushionShade);
   box(1.0, 0.38, 5, 0.72, 0.52, 4.5, cushionShade);
-  // Left & right armrests
+  // Left armrest (behind seated right-cushion pose)
   box(0.08, 0.36, 5, 0.22, 0.56, 7.5, fabricShade);
-  box(1.7, 0.36, 5, 0.22, 0.56, 7.5, fabricShade);
 
   // Throw pillows tucked into corners
   const pillowAShade = makeShade(scheme.pillowA, { outline: OUTLINE });
@@ -1416,6 +1522,15 @@ function paintIsoLoungeCouch(h: IsoContextHelpers): void {
     STUDIO_PALETTE.cream.mid,
     OUTLINE,
   );
+}
+
+function paintIsoLoungeCouchFront(h: IsoContextHelpers): void {
+  const { variant, box } = h;
+  const scheme = getLoungeCouchScheme(variant);
+  const fabricShade = makeShade(scheme.fabric, { outline: OUTLINE });
+
+  // Front-right armrest sits cleanly beside/in front of seated sofa guest
+  box(1.7, 0.36, 5, 0.22, 0.56, 7.5, fabricShade);
 }
 
 function paintIsoBookshelf(h: IsoContextHelpers): void {
@@ -1522,9 +1637,8 @@ function paintIsoPendantLamp(h: IsoContextHelpers): void {
   });
   cylinder(0.5, 0.5, 0.1, 0.1, 30.5, 2.8, STUDIO_PALETTE.brass.light, { outline: OUTLINE });
 
-  // Glowing warm filament bulb peeking from bottom rim + soft downward floor halo
-  diamond(0.42, 0.42, 0.16, 0.16, 25.4, pulse ? '#fff5cf' : '#ffdfa0');
-  diamond(0.3, 0.3, 0.4, 0.4, 23, hexWithAlpha(glowColor, 0.24));
+  // Glowing warm filament bulb peeking crisply from the brass-rimmed shade mouth
+  diamond(0.44, 0.44, 0.12, 0.12, 25.4, pulse ? '#fff8db' : glowColor);
 }
 
 function paintIsoQaOscilloscope(h: IsoContextHelpers): void {
@@ -1701,13 +1815,13 @@ function paintIsoSoundTurntable(h: IsoContextHelpers): void {
 }
 
 /**
- * Renders any of the 15 Bureauhaus Studio props in true 3-plane 2:1 isometric
- * geometry with warm top highlight, lit left plane, cool-indigo shaded right
- * plane, 1px specular rim, and animated multi-frame details.
+ * Renders the back depth slice of an isometric prop (desk surface, monitors,
+ * chair base & seat cushion for `workstation_dual`; backrest & cushions for
+ * `lounge_couch`; complete geometry for all monolithic props).
  */
-export function renderIsoProp(
+export function renderIsoPropBack(
   ctx: IsoCanvasContext,
-  propType: PropType,
+  propType: StudioPropType,
   gx: number,
   gy: number,
   originX: number,
@@ -1730,7 +1844,7 @@ export function renderIsoProp(
 
   switch (propType) {
     case 'workstation_dual':
-      paintIsoWorkstationDual(h);
+      paintIsoWorkstationDualBack(h);
       return;
     case 'refrigerator':
       paintIsoRefrigerator(h);
@@ -1754,7 +1868,7 @@ export function renderIsoProp(
       paintIsoWaterCooler(h);
       return;
     case 'lounge_couch':
-      paintIsoLoungeCouch(h);
+      paintIsoLoungeCouchBack(h);
       return;
     case 'bookshelf':
       paintIsoBookshelf(h);
@@ -1775,4 +1889,52 @@ export function renderIsoProp(
       paintIsoSoundTurntable(h);
       return;
   }
+}
+
+/**
+ * Renders only the front occluding slice of split seating props (the slim
+ * ergonomic chair backrest & lower lumbar rim for `workstation_dual`, or the
+ * front-right armrest for `lounge_couch`) strictly after seated avatars.
+ */
+export function renderIsoPropFront(
+  ctx: IsoCanvasContext,
+  propType: StudioPropType,
+  gx: number,
+  gy: number,
+  originX: number,
+  originY: number,
+  frameTick = 0,
+  options: IsoPropRenderOptions = {},
+): void {
+  if (propType !== 'workstation_dual' && propType !== 'lounge_couch') {
+    return;
+  }
+  const h = createHelpers(ctx, gx, gy, originX, originY, frameTick, options);
+  if (propType === 'workstation_dual') {
+    paintIsoWorkstationDualFront(h);
+    return;
+  }
+  paintIsoLoungeCouchFront(h);
+}
+
+/**
+ * Renders any of the 15 Bureauhaus Studio props in true 3-plane 2:1 isometric
+ * geometry with warm top highlight, lit left plane, cool-indigo shaded right
+ * plane, 1px specular rim, and animated multi-frame details.
+ */
+export function renderIsoProp(
+  ctx: IsoCanvasContext,
+  propType: StudioPropType,
+  gx: number,
+  gy: number,
+  originX: number,
+  originY: number,
+  frameTick = 0,
+  options: IsoPropRenderOptions = {},
+): void {
+  renderIsoPropBack(ctx, propType, gx, gy, originX, originY, frameTick, options);
+  renderIsoPropFront(ctx, propType, gx, gy, originX, originY, frameTick, {
+    ...options,
+    drawShadow: false,
+  });
 }

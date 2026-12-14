@@ -24,11 +24,13 @@ import {
   drawIsoFloorLightPool,
   drawIsoLine,
   drawIsoParallelogram,
+  drawIsoPolygon,
   drawIsoWallSegmentNE,
   drawIsoWallSegmentNW,
   gridToIso,
   renderIsoWallPixelText,
   wallRectToIsoQuad,
+  withIsoLighterComposite,
 } from './iso-math.js';
 import {
   type PixelBounds,
@@ -47,8 +49,8 @@ import type { StudioFloorStyle } from './room-art.js';
 export const ISO_STUDIO_WIDTH_TILES = 18;
 export const ISO_STUDIO_HEIGHT_TILES = 14;
 
-export const DEFAULT_ISO_CANVAS_WIDTH = 960;
-export const DEFAULT_ISO_CANVAS_HEIGHT = 592;
+export const DEFAULT_ISO_CANVAS_WIDTH = 528;
+export const DEFAULT_ISO_CANVAS_HEIGHT = 366;
 
 export type IsoWallSide = 'NW' | 'NE';
 
@@ -224,10 +226,10 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-core',
       kind: 'pendant',
       roomId: 'core',
-      gx: 4.0,
-      gy: 4.0,
-      rxTiles: 1.9,
-      ryTiles: 1.9,
+      gx: 4.5,
+      gy: 4.5,
+      rxTiles: 1.85,
+      ryTiles: 1.85,
       color: '#ffd382',
       baseAlpha: 0.34,
     },
@@ -235,23 +237,23 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-core-1',
       kind: 'monitor',
       roomId: 'core',
-      gx: 2.6,
-      gy: 2.4,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
+      gx: 2.0,
+      gy: 2.35,
+      rxTiles: 1.05,
+      ryTiles: 1.05,
       color: coreRamp.base,
-      baseAlpha: 0.28,
+      baseAlpha: 0.3,
     },
     {
       id: 'iso-mon-core-2',
       kind: 'monitor',
       roomId: 'core',
-      gx: 5.2,
-      gy: 2.4,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
+      gx: 5.0,
+      gy: 2.35,
+      rxTiles: 1.05,
+      ryTiles: 1.05,
       color: STUDIO_PALETTE.screen.cyan,
-      baseAlpha: 0.26,
+      baseAlpha: 0.28,
     },
   ];
 
@@ -261,9 +263,9 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       kind: 'pendant',
       roomId: 'qa',
       gx: 9.5,
-      gy: 4.0,
-      rxTiles: 1.7,
-      ryTiles: 1.7,
+      gy: 4.5,
+      rxTiles: 1.65,
+      ryTiles: 1.65,
       color: '#ffd382',
       baseAlpha: 0.32,
     },
@@ -271,12 +273,12 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-qa',
       kind: 'monitor',
       roomId: 'qa',
-      gx: 9.2,
-      gy: 2.4,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
+      gx: 9.0,
+      gy: 2.35,
+      rxTiles: 1.05,
+      ryTiles: 1.05,
       color: qaRamp.base,
-      baseAlpha: 0.28,
+      baseAlpha: 0.3,
     },
   ];
 
@@ -286,9 +288,9 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       kind: 'pendant',
       roomId: 'art',
       gx: 14.5,
-      gy: 4.0,
-      rxTiles: 1.7,
-      ryTiles: 1.7,
+      gy: 4.5,
+      rxTiles: 1.65,
+      ryTiles: 1.65,
       color: '#ffd382',
       baseAlpha: 0.32,
     },
@@ -296,12 +298,12 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-art',
       kind: 'monitor',
       roomId: 'art',
-      gx: 14.5,
-      gy: 2.5,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
+      gx: 14.0,
+      gy: 2.35,
+      rxTiles: 1.05,
+      ryTiles: 1.05,
       color: artRamp.base,
-      baseAlpha: 0.28,
+      baseAlpha: 0.3,
     },
   ];
 
@@ -321,12 +323,12 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-sound',
       kind: 'monitor',
       roomId: 'sound',
-      gx: 2.4,
-      gy: 10.4,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
+      gx: 2.0,
+      gy: 10.35,
+      rxTiles: 1.05,
+      ryTiles: 1.05,
       color: soundRamp.base,
-      baseAlpha: 0.3,
+      baseAlpha: 0.32,
     },
   ];
 
@@ -335,34 +337,34 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-lamp-cafe-1',
       kind: 'pendant',
       roomId: 'cafe',
-      gx: 7.6,
-      gy: 10.3,
-      rxTiles: 1.6,
-      ryTiles: 1.6,
+      gx: 7.5,
+      gy: 10.5,
+      rxTiles: 1.55,
+      ryTiles: 1.55,
       color: '#ffc973',
-      baseAlpha: 0.36,
+      baseAlpha: 0.34,
     },
     {
       id: 'iso-lamp-cafe-2',
       kind: 'pendant',
       roomId: 'cafe',
-      gx: 10.4,
-      gy: 10.6,
-      rxTiles: 1.7,
-      ryTiles: 1.7,
+      gx: 10.5,
+      gy: 10.5,
+      rxTiles: 1.6,
+      ryTiles: 1.6,
       color: '#ffd68c',
-      baseAlpha: 0.36,
+      baseAlpha: 0.34,
     },
     {
       id: 'cafe-fridge',
       kind: 'fridge',
       roomId: 'cafe',
-      gx: 6.9,
+      gx: 6.5,
       gy: 9.2,
       rxTiles: 1.15,
       ryTiles: 1.15,
       color: STUDIO_PALETTE.fridgeGlow.light,
-      baseAlpha: 0.36,
+      baseAlpha: 0.38,
     },
   ];
 
@@ -373,8 +375,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       roomId: 'ops',
       gx: 14.5,
       gy: 10.5,
-      rxTiles: 1.7,
-      ryTiles: 1.7,
+      rxTiles: 1.65,
+      ryTiles: 1.65,
       color: '#ffd382',
       baseAlpha: 0.32,
     },
@@ -382,12 +384,12 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
       id: 'iso-mon-ops',
       kind: 'monitor',
       roomId: 'ops',
-      gx: 14.4,
-      gy: 9.6,
-      rxTiles: 1.15,
-      ryTiles: 1.15,
+      gx: 14.0,
+      gy: 9.35,
+      rxTiles: 1.1,
+      ryTiles: 1.1,
       color: releaseRamp.base,
-      baseAlpha: 0.28,
+      baseAlpha: 0.3,
     },
   ];
 
@@ -782,13 +784,13 @@ export function getDefaultIsoRoomMetrics(
 
   const canvasWidth =
     options.canvasWidth !== undefined && Number.isFinite(options.canvasWidth)
-      ? Math.max(spanWidth + 16, Math.round(options.canvasWidth))
-      : Math.max(DEFAULT_ISO_CANVAS_WIDTH * scale, spanWidth + 32 * scale);
+      ? Math.max(spanWidth + 16 * scale, Math.round(options.canvasWidth))
+      : Math.max(DEFAULT_ISO_CANVAS_WIDTH * scale, spanWidth + 16 * scale);
 
   const canvasHeight =
     options.canvasHeight !== undefined && Number.isFinite(options.canvasHeight)
-      ? Math.max(spanHeight + 16, Math.round(options.canvasHeight))
-      : Math.max(DEFAULT_ISO_CANVAS_HEIGHT * scale, spanHeight + 24 * scale);
+      ? Math.max(spanHeight + 16 * scale, Math.round(options.canvasHeight))
+      : Math.max(DEFAULT_ISO_CANVAS_HEIGHT * scale, spanHeight + 16 * scale);
 
   const defaultOriginX = Math.round(
     canvasWidth / 2 - ((layout.widthTiles - layout.heightTiles) * ISO_HALF_W * scale) / 2,
@@ -1438,6 +1440,21 @@ function renderIsoSkylineWindow(
   );
 }
 
+interface IsoWallSconceSpec {
+  readonly wall: IsoWallSide;
+  readonly tileCoord: number;
+  readonly zBottomPx: number;
+  readonly color: string;
+}
+
+const ISO_WALL_SCONCES: readonly IsoWallSconceSpec[] = [
+  { wall: 'NW', tileCoord: 7.02, zBottomPx: 26, color: '#ffd382' },
+  { wall: 'NW', tileCoord: 11.55, zBottomPx: 26, color: '#ffd382' },
+  { wall: 'NW', tileCoord: 16.58, zBottomPx: 26, color: '#ffd382' },
+  { wall: 'NE', tileCoord: 5.55, zBottomPx: 26, color: '#ffd382' },
+  { wall: 'NE', tileCoord: 7.35, zBottomPx: 26, color: '#ffd382' },
+];
+
 function renderBackPerimeterWalls(
   ctx: IsoCanvasContext,
   layout: IsoStudioLayout,
@@ -1571,6 +1588,52 @@ function renderBackPerimeterWalls(
   for (const win of layout.windows) {
     const wallCoord = win.wall === 'NW' ? minGy : minGx;
     renderIsoSkylineWindow(ctx, win, wallCoord, timeState, frameTick, originX, originY, scale, bounds);
+  }
+
+  // Architectural brass & slate wall sconce fixtures along open NW/NE wall piers
+  for (const sconce of ISO_WALL_SCONCES) {
+    const wallCoord = sconce.wall === 'NW' ? minGy : minGx;
+    const u = sconce.tileCoord * scale;
+    const z0 = sconce.zBottomPx * scale;
+    const plateQ = wallRectToIsoQuad(
+      sconce.wall,
+      wallCoord,
+      u,
+      0.16 * scale,
+      z0,
+      7 * scale,
+      originX,
+      originY,
+    );
+    drawIsoParallelogram(ctx, plateQ[0], plateQ[1], plateQ[2], plateQ[3], STUDIO_PALETTE.brass.mid, STUDIO_PALETTE.shell.outline, bounds);
+
+    const shadeQ = wallRectToIsoQuad(
+      sconce.wall,
+      wallCoord,
+      u - 0.03 * scale,
+      0.22 * scale,
+      z0 + 2 * scale,
+      3.5 * scale,
+      originX,
+      originY,
+    );
+    drawIsoParallelogram(ctx, shadeQ[0], shadeQ[1], shadeQ[2], shadeQ[3], STUDIO_PALETTE.slate.deep, STUDIO_PALETTE.shell.outline, bounds);
+
+    const bulbColor =
+      timeState.lampGlowStrength > 0.3 ? '#fff3cf' : STUDIO_PALETTE.brass.glint;
+    for (const zTip of [z0 + 1 * scale, z0 + 5.5 * scale]) {
+      const tipQ = wallRectToIsoQuad(
+        sconce.wall,
+        wallCoord,
+        u + 0.03 * scale,
+        0.1 * scale,
+        zTip,
+        1.1 * scale,
+        originX,
+        originY,
+      );
+      drawIsoParallelogram(ctx, tipQ[0], tipQ[1], tipQ[2], tipQ[3], bulbColor, undefined, bounds);
+    }
   }
 
   // Glowing isometric neon department plaques on NW & NE walls
@@ -1954,7 +2017,7 @@ function renderIsoWindowLightShaft(
   }
 
   const sunSkew = ((timeState.hourOfDay - 13) / 10) * 0.45;
-  const reachTiles = 2.6 + intensity * 1.4;
+  const reachTiles = 2.8 + intensity * 1.65;
   const minGx = layout.interiorMinGx * scale;
   const maxGx = layout.interiorMaxGx * scale;
   const minGy = layout.interiorMinGy * scale;
@@ -1981,54 +2044,75 @@ function renderIsoWindowLightShaft(
     toBeamPoint(u1, 0, win.sillPx * scale),
     toBeamPoint(u1 + skew, reach, 0),
     toBeamPoint(u0 + skew, reach, 0),
-    hexWithAlpha(timeState.windowShaftColor, 0.08 * intensity),
+    hexWithAlpha(timeState.windowShaftColor, 0.065 * intensity),
     undefined,
     bounds,
   );
 
-  // Tapered 2:1 floor light shaft layers
-  const layers = [
-    { inset: 0, reachScale: 1.0, alpha: 0.14 * intensity },
-    { inset: 0.18 * scale, reachScale: 0.72, alpha: 0.22 * intensity },
-    { inset: 0.32 * scale, reachScale: 0.36, alpha: 0.26 * intensity },
-  ];
-  for (const layer of layers) {
-    const a0 = u0 + layer.inset;
-    const a1 = u1 - layer.inset;
-    if (a1 <= a0) continue;
-    const targetReach = reach * layer.reachScale;
-    const shift = skew * layer.reachScale;
+  // Mullion-split crisp sunlit/moonlit panes matching window frames
+  const paneCount = Math.max(2, Math.floor(win.lengthTiles));
+  const totalSpan = u1 - u0;
+  const gap = 0.07 * scale;
+  const paneWidth = Math.max(0.16 * scale, (totalSpan - gap * (paneCount - 1)) / paneCount);
+
+  for (let p = 0; p < paneCount; p += 1) {
+    const p0 = u0 + p * (paneWidth + gap);
+    const p1 = Math.min(u1, p0 + paneWidth);
+    if (p1 <= p0) continue;
+
+    // Outer beam pane + bright windowsill header pane
     drawIsoParallelogram(
       ctx,
-      toBeamPoint(a0, 0, 0),
-      toBeamPoint(a1, 0, 0),
-      toBeamPoint(a1 + shift, targetReach, 0),
-      toBeamPoint(a0 + shift, targetReach, 0),
-      hexWithAlpha(timeState.windowShaftColor, layer.alpha),
+      toBeamPoint(p0, 0, 0),
+      toBeamPoint(p1, 0, 0),
+      toBeamPoint(p1 + skew, reach, 0),
+      toBeamPoint(p0 + skew, reach, 0),
+      hexWithAlpha(timeState.windowShaftColor, 0.13 * intensity),
+      undefined,
+      bounds,
+    );
+    drawIsoParallelogram(
+      ctx,
+      toBeamPoint(p0 + 0.05 * scale, 0, 0),
+      toBeamPoint(p1 - 0.05 * scale, 0, 0),
+      toBeamPoint(p1 - 0.05 * scale + skew * 0.45, reach * 0.5, 0),
+      toBeamPoint(p0 + 0.05 * scale + skew * 0.45, reach * 0.5, 0),
+      hexWithAlpha(timeState.windowShaftColor, 0.16 * intensity),
       undefined,
       bounds,
     );
   }
 
-  // Bayer-dithered 2:1 micro-diamond feathering along the trailing edge
+  // Bayer-dithered 2:1 micro-diamond feathering along the trailing beam edge
   const cols = 8;
   const rows = 4;
+  const dotSize = 0.13 * scale;
+  const dotHalfW = dotSize * ISO_HALF_W;
+  const dotFullH = dotSize * ISO_TILE_H;
   for (let r = 0; r < rows; r += 1) {
-    const t = 0.68 + (r / rows) * 0.32;
+    const t = 0.66 + (r / rows) * 0.34;
     const targetReach = reach * t;
     for (let c = 0; c < cols; c += 1) {
       const edgeFade = 1 - Math.abs((c + 0.5) / cols - 0.5) * 1.4;
       const density = (1 - r / rows) * intensity * edgeFade;
-      if (density * 1.5 < sampleBayer4x4(c, r)) continue;
+      if (density * 1.45 < sampleBayer4x4(c, r)) continue;
       const u = u0 + ((c + 0.3) / cols) * (u1 - u0) + skew * t;
       const pt = toBeamPoint(u, targetReach, 0);
+      if (
+        pt.sx - dotHalfW < bounds.minX ||
+        pt.sx + dotHalfW > bounds.maxX ||
+        pt.sy < bounds.minY ||
+        pt.sy + dotFullH > bounds.maxY
+      ) {
+        continue;
+      }
       drawIsoDiamond(
         ctx,
         pt.sx,
         pt.sy,
-        0.16 * scale,
-        0.16 * scale,
-        hexWithAlpha(timeState.windowShaftColor, 0.2 * intensity),
+        dotSize,
+        dotSize,
+        hexWithAlpha(timeState.windowShaftColor, 0.12 * intensity),
         undefined,
         bounds,
       );
@@ -2038,8 +2122,8 @@ function renderIsoWindowLightShaft(
 
 /**
  * Renders sculpted time-of-day atmospheric shading, angled 2:1 isometric window
- * light shafts, and 2:1 isometric elliptical floor light pools.
- * Strictly path/ellipse-based: makes ZERO `fillRect` calls.
+ * light shafts, suspended pendant & wall sconce fixture glows, and additive
+ * Bayer-dithered floor light pools. Strictly path/ellipse-based: ZERO `fillRect` calls.
  */
 export function renderIsoLightingLayer(
   ctx: IsoCanvasContext,
@@ -2078,63 +2162,228 @@ export function renderIsoLightingLayer(
     );
   }
 
-  // 2. Angled 2:1 isometric light shafts from exterior NW & NE skyline windows
-  for (const win of layout.windows) {
-    renderIsoWindowLightShaft(ctx, win, layout, timeState, originX, originY, scale, bounds);
-  }
+  const minGx = layout.interiorMinGx * scale;
+  const minGy = layout.interiorMinGy * scale;
 
-  // 3. True 2:1 isometric elliptical floor light pools (pendants, monitors, open fridges)
-  for (const light of layout.lightSources) {
-    let strength = 0;
-    if (light.kind === 'pendant') {
-      strength = timeState.lampGlowStrength;
-    } else if (light.kind === 'monitor') {
-      strength = timeState.monitorGlowStrength * 0.85;
-    } else if (light.kind === 'fridge') {
-      const isOpen = options.openFridgeIds?.has(light.id) ?? false;
-      const pulse = 0.92 + 0.08 * Math.sin(tick * 0.15);
-      strength =
-        (isOpen ? timeState.fridgeGlowStrength : timeState.fridgeGlowStrength * 0.24) * pulse;
-    } else if (light.kind === 'neon') {
-      strength = timeState.neonGlowStrength * 0.7;
+  withIsoLighterComposite(ctx, () => {
+    // 2. Angled 2:1 isometric mullion-split light shafts from exterior NW & NE windows
+    for (const win of layout.windows) {
+      renderIsoWindowLightShaft(ctx, win, layout, timeState, originX, originY, scale, bounds);
     }
 
-    const alpha = clamp01(light.baseAlpha * strength);
-    if (alpha <= 0.005) continue;
+    // 3. Wall sconce up/down wall-wash light cones & bulb glints on perimeter walls
+    if (timeState.lampGlowStrength > 0.22) {
+      const sconceStrength = timeState.lampGlowStrength;
+      for (const sconce of ISO_WALL_SCONCES) {
+        const wallCoord = sconce.wall === 'NW' ? minGy : minGx;
+        const u = sconce.tileCoord * scale;
+        const z0 = sconce.zBottomPx * scale;
 
-    drawIsoFloorLightPool(
-      ctx,
-      light.gx * scale,
-      light.gy * scale,
-      light.rxTiles * scale,
-      light.ryTiles * scale,
-      originX,
-      originY,
-      light.color,
-      alpha,
-      bounds,
-    );
-  }
+        // Soft upper & lower wall wash cones
+        const upWash = wallRectToIsoQuad(
+          sconce.wall,
+          wallCoord,
+          u - 0.18 * scale,
+          0.52 * scale,
+          z0 + 5 * scale,
+          10 * scale,
+          originX,
+          originY,
+        );
+        drawIsoParallelogram(
+          ctx,
+          upWash[0],
+          upWash[1],
+          upWash[2],
+          upWash[3],
+          hexWithAlpha(sconce.color, 0.09 * sconceStrength),
+          undefined,
+          bounds,
+        );
 
-  // 4. Subtle floor bounce pools beneath glowing wall neon signs
-  for (const sign of layout.wallSigns) {
-    const bounceGx =
-      sign.wall === 'NW' ? sign.startTile + 0.85 : layout.interiorMinGx + 0.55;
-    const bounceGy =
-      sign.wall === 'NW' ? layout.interiorMinGy + 0.55 : sign.startTile + 0.85;
-    drawIsoFloorLightPool(
-      ctx,
-      bounceGx * scale,
-      bounceGy * scale,
-      0.85 * scale,
-      0.85 * scale,
-      originX,
-      originY,
-      sign.color,
-      0.16 * timeState.neonGlowStrength,
-      bounds,
-    );
-  }
+        const downWash = wallRectToIsoQuad(
+          sconce.wall,
+          wallCoord,
+          u - 0.22 * scale,
+          0.6 * scale,
+          z0 - 11 * scale,
+          12 * scale,
+          originX,
+          originY,
+        );
+        drawIsoParallelogram(
+          ctx,
+          downWash[0],
+          downWash[1],
+          downWash[2],
+          downWash[3],
+          hexWithAlpha(sconce.color, 0.07 * sconceStrength),
+          undefined,
+          bounds,
+        );
+
+        // Warm sconce bulb core glint
+        const coreQ = wallRectToIsoQuad(
+          sconce.wall,
+          wallCoord,
+          u + 0.02 * scale,
+          0.12 * scale,
+          z0 + 0.8 * scale,
+          1.4 * scale,
+          originX,
+          originY,
+        );
+        drawIsoParallelogram(
+          ctx,
+          coreQ[0],
+          coreQ[1],
+          coreQ[2],
+          coreQ[3],
+          hexWithAlpha('#fff5cf', 0.35 * sconceStrength),
+          undefined,
+          bounds,
+        );
+      }
+    }
+
+    // 4. True 2:1 isometric additive floor light pools + suspended pendant cones + glints
+    for (const light of layout.lightSources) {
+      let strength = 0;
+      if (light.kind === 'pendant') {
+        // Keep Daylight crisp & sunlit without heavy pendant circles
+        const daylightScale = timeState.lampGlowStrength < 0.25 ? 0.35 : 1.0;
+        strength = timeState.lampGlowStrength * daylightScale;
+      } else if (light.kind === 'monitor') {
+        strength = timeState.monitorGlowStrength * 0.85;
+      } else if (light.kind === 'fridge') {
+        const isOpen = options.openFridgeIds?.has(light.id) ?? false;
+        const pulse = 0.92 + 0.08 * Math.sin(tick * 0.15);
+        strength =
+          (isOpen ? timeState.fridgeGlowStrength : timeState.fridgeGlowStrength * 0.22) * pulse;
+      } else if (light.kind === 'neon') {
+        strength = timeState.neonGlowStrength * 0.7;
+      }
+
+      const alpha = clamp01(light.baseAlpha * strength);
+      if (alpha <= 0.005) continue;
+
+      drawIsoFloorLightPool(
+        ctx,
+        light.gx * scale,
+        light.gy * scale,
+        light.rxTiles * scale,
+        light.ryTiles * scale,
+        originX,
+        originY,
+        light.color,
+        alpha,
+        bounds,
+      );
+
+      // Soft downward volumetric light cone from pendant shade
+      if (light.kind === 'pendant' && timeState.lampGlowStrength > 0.22) {
+        const gx = light.gx * scale;
+        const gy = light.gy * scale;
+        const coneTop = gridToIso(gx, gy, 25.5 * scale, originX, originY);
+        const coneLeft = gridToIso(gx - 0.38 * scale, gy + 0.38 * scale, 3 * scale, originX, originY);
+        const coneRight = gridToIso(gx + 0.38 * scale, gy - 0.38 * scale, 3 * scale, originX, originY);
+        const coneCenter = gridToIso(gx + 0.14 * scale, gy + 0.14 * scale, 1.5 * scale, originX, originY);
+        const conePts = [coneTop, coneRight, coneCenter, coneLeft] as const;
+        if (
+          conePts.every(
+            (pt) =>
+              pt.sx >= bounds.minX &&
+              pt.sx <= bounds.maxX &&
+              pt.sy >= bounds.minY &&
+              pt.sy <= bounds.maxY,
+          )
+        ) {
+          drawIsoPolygon(
+            ctx,
+            conePts,
+            hexWithAlpha(light.color, 0.032 * timeState.lampGlowStrength),
+            undefined,
+            bounds,
+          );
+        }
+      }
+
+      // Crisp desk-level screen glint for active workstation monitors
+      if (light.kind === 'monitor' && timeState.monitorGlowStrength > 0.3) {
+        const glintSize = 0.28 * scale;
+        const glintPt = gridToIso(
+          (light.gx - 0.14) * scale,
+          (light.gy - 0.1) * scale,
+          14 * scale,
+          originX,
+          originY,
+        );
+        if (
+          glintPt.sx - glintSize * ISO_HALF_W >= bounds.minX &&
+          glintPt.sx + glintSize * ISO_HALF_W <= bounds.maxX &&
+          glintPt.sy >= bounds.minY &&
+          glintPt.sy + glintSize * ISO_TILE_H <= bounds.maxY
+        ) {
+          drawIsoDiamond(
+            ctx,
+            glintPt.sx,
+            glintPt.sy,
+            glintSize,
+            glintSize * 0.75,
+            hexWithAlpha(light.color, 0.12 * timeState.monitorGlowStrength),
+            undefined,
+            bounds,
+          );
+        }
+      }
+
+      // Extra Bayer-dithered cyan spill glints when refrigerator door is open
+      if (light.kind === 'fridge' && options.openFridgeIds?.has(light.id)) {
+        const spillColor = hexWithAlpha(STUDIO_PALETTE.fridgeGlow.core, 0.16 * timeState.fridgeGlowStrength);
+        const dotSize = 0.14 * scale;
+        for (let r = 0; r < 2; r += 1) {
+          for (let c = 0; c < 4; c += 1) {
+            if (sampleBayer4x4(c, r) > 0.55) continue;
+            const sPt = gridToIso(
+              (light.gx - 0.35 + c * 0.24) * scale,
+              (light.gy + 0.35 + r * 0.28) * scale,
+              0,
+              originX,
+              originY,
+            );
+            if (
+              sPt.sx - dotSize * ISO_HALF_W >= bounds.minX &&
+              sPt.sx + dotSize * ISO_HALF_W <= bounds.maxX &&
+              sPt.sy >= bounds.minY &&
+              sPt.sy + dotSize * ISO_TILE_H <= bounds.maxY
+            ) {
+              drawIsoDiamond(ctx, sPt.sx, sPt.sy, dotSize, dotSize, spillColor, undefined, bounds);
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Subtle floor bounce pools beneath glowing wall neon signs
+    for (const sign of layout.wallSigns) {
+      const bounceGx =
+        sign.wall === 'NW' ? sign.startTile + 0.85 : layout.interiorMinGx + 0.55;
+      const bounceGy =
+        sign.wall === 'NW' ? layout.interiorMinGy + 0.55 : sign.startTile + 0.85;
+      drawIsoFloorLightPool(
+        ctx,
+        bounceGx * scale,
+        bounceGy * scale,
+        0.85 * scale,
+        0.85 * scale,
+        originX,
+        originY,
+        sign.color,
+        0.16 * timeState.neonGlowStrength,
+        bounds,
+      );
+    }
+  });
 }
 
 export function renderIsoScene(

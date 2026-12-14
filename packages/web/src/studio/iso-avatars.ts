@@ -133,7 +133,10 @@ const ISO_OUTFIT_COLORWAYS: Readonly<Record<OutfitColorwayId, OutfitRamp>> = {
 export interface IsoAvatarRenderOptions extends AvatarRenderOptions {
   readonly drawShadow?: boolean | undefined;
   readonly airborne?: boolean | undefined;
+  readonly seated?: boolean | undefined;
 }
+
+export type RenderIsoAvatarOptions = IsoAvatarRenderOptions;
 
 function clampRadiusWithinBounds(
   cx: number,
@@ -262,6 +265,9 @@ export function renderIsoAvatarFrame(
   const celebrateStep = Math.floor(tick / 4) % 4;
   const idleBreath = Math.floor(tick / 16) % 2;
 
+  const isSeated = options.seated === true && state !== 'walk' && state !== 'celebrate';
+  const usesSeatedPose = isSeated || state === 'type';
+
   let bodyOffsetY = 0;
   let leanX = 0;
   if (state === 'walk') {
@@ -269,6 +275,11 @@ export function renderIsoAvatarFrame(
   } else if (state === 'celebrate') {
     const hops = [0, -2, -3, -1] as const;
     bodyOffsetY = hops[celebrateStep] ?? -1;
+  } else if (isSeated) {
+    bodyOffsetY = 2; // Shift hips/torso down onto the chair/couch cushion
+    if (state === 'blocked') {
+      leanX = -facingSign;
+    }
   } else if (state === 'type') {
     bodyOffsetY = 3; // Tucked seated elevation
   } else if (state === 'blocked') {
@@ -291,19 +302,33 @@ export function renderIsoAvatarFrame(
 
   // 1. 3/4 Isometric Legs & Sneakers
   const drawLegs = () => {
-    if (state === 'type') {
-      // Seated tucked thighs & shins extending toward desk facing axis
-      const thighX = facingSign * 2;
+    if (usesSeatedPose) {
+      // Bent forward thighs/knees (2px shorter stance tucked cleanly beneath desk/couch edge)
+      const thighX = facingSign;
       const rearX = -3 + (facingSign > 0 ? 0 : 1);
-      const frontX = 1 + (facingSign > 0 ? 0 : -1);
-      px(rearX, -7, 3, 3, pantShade);
-      px(frontX + thighX, -6, 3, 3, pantLit);
-      px(rearX, -4, 3, 3, pantShade);
-      px(frontX + thighX, -4, 3, 2, pantLit);
-      px(rearX, -2, 3, 2, shoeColor);
-      px(rearX, -1, 3, 1, shoeSole);
-      px(frontX + thighX, -2, 3, 2, shoeColor);
-      px(frontX + thighX, -1, 3, 1, shoeSole);
+      const frontX = facingSign > 0 ? 0 : -1;
+      if (!isFront) {
+        px(rearX, -7, 3, 2, pantShade);
+        px(rearX + thighX, -5, 2, 2, pantShade);
+        px(rearX + thighX, -3, 2, 1, shoeColor);
+        px(rearX + thighX, -2, 2, 1, shoeSole);
+
+        px(frontX, -6, 3, 2, pantLit);
+        px(frontX + thighX, -6, 2, 2, pantLit);
+        px(frontX + thighX, -4, 2, 2, pantLit);
+        px(frontX + thighX, -2, 2, 1, shoeColor);
+        px(frontX + thighX, -1, 2, 1, shoeSole);
+      } else {
+        px(rearX, -7, 3, 2, pantShade);
+        px(rearX, -5, 2, 3, pantShade);
+        px(rearX, -2, 2, 1, shoeColor);
+        px(rearX, -1, 2, 1, shoeSole);
+
+        px(frontX + thighX, -6, 3, 2, pantLit);
+        px(frontX + thighX, -4, 2, 2, pantLit);
+        px(frontX + thighX, -2, 2, 1, shoeColor);
+        px(frontX + thighX, -1, 2, 1, shoeSole);
+      }
       return;
     }
 
@@ -355,10 +380,21 @@ export function renderIsoAvatarFrame(
       px(rearArmX, torsoY - 6, 2, 1, skin.base);
       return;
     }
-    if (state === 'type') {
-      const tap = tick % 8 < 4 ? 0 : 1;
-      px(rearArmX + facingSign, torsoY + 1 + tap, 2, 4, rearColor);
-      px(rearArmX + facingSign * 2, torsoY + 4 + tap, 2, 1, skin.base);
+    if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
+      const tap =
+        state === 'type'
+          ? tick % 8 < 4
+            ? 0
+            : 1
+          : state === 'idle' && idleBreath === 1
+            ? 1
+            : 0;
+      const shoulderX = facingSign > 0 ? -5 + leanX : 4 + leanX;
+      const forearmX = facingSign > 0 ? -4 + leanX : 3 + leanX;
+      const handX = facingSign > 0 ? -2 + leanX : 1 + leanX;
+      px(shoulderX, torsoY + 1, 2, 2, rearColor);
+      px(forearmX, torsoY + 2 + tap, 2, 2, rearColor);
+      px(handX, torsoY + 3 + tap, 2, 1, facingSign > 0 ? skin.base : skin.shadow);
       return;
     }
     if (state === 'blocked') {
@@ -465,10 +501,34 @@ export function renderIsoAvatarFrame(
       px(frontArmX, torsoY - 6, 2, 1, skin.base);
       return;
     }
-    if (state === 'type') {
-      const tap = tick % 8 < 4 ? 1 : 0;
-      px(frontArmX + facingSign, torsoY + 1 + tap, 2, 4, frontColor);
-      px(frontArmX + facingSign * 2, torsoY + 4 + tap, 2, 1, handColor);
+    if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
+      const tap =
+        state === 'type'
+          ? tick % 8 < 4
+            ? 1
+            : 0
+          : state === 'idle' && idleBreath === 1
+            ? 1
+            : 0;
+      const sipLift =
+        isSeated &&
+        config.accessory === 'coffee_mug' &&
+        (state === 'idle' || state === 'read') &&
+        tick % 40 >= 28
+          ? -2
+          : 0;
+      const shoulderX = facingSign > 0 ? 4 + leanX : -6 + leanX;
+      const forearmX = facingSign > 0 ? 5 + leanX : -7 + leanX;
+      const handX = facingSign > 0 ? 6 + leanX : -8 + leanX;
+      px(shoulderX, torsoY + 1, 2, 2, frontColor);
+      px(forearmX, torsoY + 2 + tap + sipLift, 2, 2, frontColor);
+      px(handX, torsoY + 3 + tap + sipLift, 2, 1, handColor);
+      if (isSeated && config.accessory === 'coffee_mug') {
+        const mugX = Math.max(-8, Math.min(6, handX + (facingSign < 0 ? 0 : 1)));
+        const mugY = torsoY + 2 + tap + sipLift;
+        px(mugX, mugY, 2, 2, STUDIO_PALETTE.cream.bright);
+        px(mugX, mugY, 1, 1, STUDIO_PALETTE.coffee.roast);
+      }
       return;
     }
     if (state === 'blocked') {
@@ -549,8 +609,8 @@ export function renderIsoAvatarFrame(
     px(sideX, headY + 3, 1, 2, facingSign > 0 ? skin.shadow : skin.base);
   }
 
-  // Subtle cyan/amber monitor face-light when typing at a workstation
-  if (state === 'type') {
+  // Subtle cyan/amber monitor face-light when typing or reading at a workstation
+  if (state === 'type' || (isSeated && state === 'read')) {
     const glowColor = options.monitorGlowColor ?? STUDIO_PALETTE.screen.cyan;
     const flicker = tick % 10 < 5 ? 0.3 : 0.16;
     const glowX = isFront ? hx + 1 : facingSign > 0 ? hx + 6 : hx;
