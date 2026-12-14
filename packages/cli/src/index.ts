@@ -2,6 +2,7 @@
 
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -43,6 +44,10 @@ import {
   SupportedClientSchema,
   generateClientMcpConfig,
 } from './antigravity-config.js';
+import {
+  ensureUiServerRunning,
+  resolveWorkspaceDbPath,
+} from './ensure-ui.js';
 import { runProjectsCommand } from './projects-cli.js';
 import {
   checkForUpdates,
@@ -359,6 +364,26 @@ async function runServe(
   }
 }
 
+/**
+ * Resolves the database path for `bureauhaus mcp`, honoring an explicit `--db`,
+ * otherwise walking upward from `--repo` (or `cwd`) and falling back to the
+ * active registered project before defaulting to `.bureauhaus/bureauhaus.db`.
+ */
+export async function resolveMcpDbPath(
+  cwd: string,
+  explicitDb?: string,
+  repoArg?: string,
+): Promise<string> {
+  if (explicitDb !== undefined) {
+    if (explicitDb.trim().length === 0) {
+      throw new Error('Option --db requires a non-empty path');
+    }
+    return path.resolve(cwd, explicitDb);
+  }
+  const searchBase = repoArg ? path.resolve(cwd, repoArg) : cwd;
+  return resolveWorkspaceDbPath(searchBase);
+}
+
 async function runMcp(
   args: string[],
   cwd: string,
@@ -371,6 +396,8 @@ async function runMcp(
     options: {
       db: { type: 'string' },
       repo: { type: 'string' },
+      'no-ui': { type: 'boolean', default: false },
+      port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
     },
   });
 
@@ -378,10 +405,21 @@ async function runMcp(
     throw new Error(`Unexpected positional arguments for mcp: ${positionals.join(' ')}`);
   }
 
-  const repoBase = values.repo ? path.resolve(cwd, values.repo) : cwd;
-  const dbPath = values.db
-    ? path.resolve(cwd, values.db)
-    : path.resolve(repoBase, DEFAULT_DB_REL);
+  const port = parsePort(values.port);
+  const hasExplicitDb = args.some(
+    (arg) => arg === '--db' || arg.startsWith('--db='),
+  );
+  const explicitDb = hasExplicitDb ? values.db : undefined;
+  const dbPath = await resolveMcpDbPath(cwd, explicitDb, values.repo);
+
+  if (!values['no-ui']) {
+    void ensureUiServerRunning({
+      dbPath,
+      port,
+      staticDir: resolveAutoStaticDir(cwd),
+      stateDir: path.join(os.homedir(), '.bureauhaus'),
+    });
+  }
 
   const store = openStore(dbPath);
   const handle = await startStdioMcpServer(store);
