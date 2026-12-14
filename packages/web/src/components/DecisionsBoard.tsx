@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActorContext,
   Decision,
@@ -67,6 +67,7 @@ export interface DecisionsBoardProps {
   initialBytesUsed?: number | undefined;
   budgetBytes?: number | undefined;
   onDecisionUpdated?: ((decision: Decision) => void) | undefined;
+  refreshTrigger?: number | undefined;
 }
 
 interface DecisionsListApiResponse {
@@ -549,6 +550,7 @@ export function DecisionsBoard({
   initialBytesUsed,
   budgetBytes = DEFAULT_CODEX_BUDGET_BYTES,
   onDecisionUpdated,
+  refreshTrigger,
 }: DecisionsBoardProps) {
   const [decisions, setDecisions] = useState<Decision[]>(() =>
     initialDecisions ? [...initialDecisions] : createDemoDecisions(),
@@ -574,53 +576,77 @@ export function DecisionsBoard({
     }
   }, [initialBytesUsed]);
 
-  const fetchDecisions = useCallback(async () => {
-    setLoading(true);
-    try {
-      const headers = new Headers({ Accept: 'application/json' });
-      if (bearerToken && bearerToken.trim().length > 0) {
-        headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
+  const fetchDecisions = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const isSilent = options?.silent === true;
+      if (!isSilent) {
+        setLoading(true);
       }
-      if (projectId && projectId.trim().length > 0) {
-        headers.set('X-Bureauhaus-Project', projectId.trim());
-      }
-      const response = await fetch(
-        buildProjectScopedUrl(buildApiUrl(apiBaseUrl, '/api/decisions'), projectId),
-        {
-          method: 'GET',
-          headers,
-        },
-      );
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!response.ok || !contentType.includes('application/json')) {
-        setConnectionState('preview');
-        return;
-      }
-      const rawJson: unknown = await response.json();
-      const payload = parseDecisionsListResponse(rawJson);
-      if (payload !== null) {
-        setDecisions(payload.decisions);
-        if (payload.compiled_preview_bytes !== undefined) {
-          setServerBytesUsed(payload.compiled_preview_bytes);
-        } else {
-          setServerBytesUsed(null);
+      try {
+        const headers = new Headers({ Accept: 'application/json' });
+        if (bearerToken && bearerToken.trim().length > 0) {
+          headers.set('Authorization', `Bearer ${bearerToken.trim()}`);
         }
-        if (payload.budget_bytes !== undefined) {
-          setEffectiveBudgetBytes(payload.budget_bytes);
+        if (projectId && projectId.trim().length > 0) {
+          headers.set('X-Bureauhaus-Project', projectId.trim());
         }
-        setConnectionState('live');
-        setActionError(null);
+        const response = await fetch(
+          buildProjectScopedUrl(buildApiUrl(apiBaseUrl, '/api/decisions'), projectId),
+          {
+            method: 'GET',
+            headers,
+          },
+        );
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok || !contentType.includes('application/json')) {
+          if (!isSilent) {
+            setConnectionState('preview');
+          }
+          return;
+        }
+        const rawJson: unknown = await response.json();
+        const payload = parseDecisionsListResponse(rawJson);
+        if (payload !== null) {
+          setDecisions(payload.decisions);
+          if (payload.compiled_preview_bytes !== undefined) {
+            setServerBytesUsed(payload.compiled_preview_bytes);
+          } else {
+            setServerBytesUsed(null);
+          }
+          if (payload.budget_bytes !== undefined) {
+            setEffectiveBudgetBytes(payload.budget_bytes);
+          }
+          setConnectionState('live');
+          setActionError(null);
+        }
+      } catch {
+        if (!isSilent) {
+          setConnectionState('preview');
+        }
+      } finally {
+        if (!isSilent) {
+          setLoading(false);
+        }
       }
-    } catch {
-      setConnectionState('preview');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBaseUrl, bearerToken, projectId]);
+    },
+    [apiBaseUrl, bearerToken, projectId],
+  );
 
   useEffect(() => {
     void fetchDecisions();
   }, [fetchDecisions]);
+
+  const lastRefreshTriggerRef = useRef<number>(refreshTrigger ?? 0);
+  useEffect(() => {
+    if (
+      refreshTrigger !== undefined &&
+      refreshTrigger > 0 &&
+      refreshTrigger !== lastRefreshTriggerRef.current
+    ) {
+      lastRefreshTriggerRef.current = refreshTrigger;
+      void fetchDecisions({ silent: true });
+    }
+  }, [fetchDecisions, refreshTrigger]);
 
   const compiledPreview = useMemo(
     () => compileAgentsMarkdownPreview(decisions),

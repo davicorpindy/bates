@@ -79,6 +79,7 @@ export interface BureauhausServerOptions {
   bearerToken?: string | undefined;
   allowedOrigins?: ReadonlyArray<string> | undefined;
   keepaliveIntervalMs?: number | undefined;
+  walPollIntervalMs?: number | undefined;
   maxBodyBytes?: number | undefined;
   maxArtifactBytes?: number | undefined;
   version?: string | undefined;
@@ -597,6 +598,7 @@ export function createBureauhausServer(
     artifactsDir: options.artifactsDir,
     maxArtifactBytes,
     keepaliveIntervalMs: options.keepaliveIntervalMs,
+    walPollIntervalMs: options.walPollIntervalMs,
     serverVersion: options.version,
     defaultActor,
     enableProjectRegistry: options.enableProjectRegistry,

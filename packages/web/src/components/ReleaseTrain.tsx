@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActorContext,
   Card,
@@ -77,6 +77,7 @@ export interface ReleaseTrainProps {
   cards?: ReadonlyArray<Card> | undefined;
   receiptsByCardId?: ReadonlyMap<string, ReadonlyArray<Receipt>> | undefined;
   onReleaseShipped?: ((release: Release) => void) | undefined;
+  refreshTrigger?: number | undefined;
 }
 
 export interface MilestoneProgress {
@@ -1172,6 +1173,7 @@ export function ReleaseTrain({
   cards: cardsProp,
   receiptsByCardId: receiptsProp,
   onReleaseShipped,
+  refreshTrigger,
 }: ReleaseTrainProps) {
   const usesDemoDataset = initialReleases === undefined && cardsProp === undefined;
 
@@ -1229,87 +1231,113 @@ export function ReleaseTrain({
     return operatorTokenOverride.trim();
   }, [bearerToken, operatorTokenOverride]);
 
-  const fetchReleases = useCallback(async () => {
-    setLoading(true);
-    try {
-      const headers = new Headers({ Accept: 'application/json' });
-      applyProjectHeader(headers, projectId);
-      if (effectiveToken.length > 0) {
-        headers.set('Authorization', `Bearer ${effectiveToken}`);
+  const fetchReleases = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const isSilent = options?.silent === true;
+      if (!isSilent) {
+        setLoading(true);
       }
+      try {
+        const headers = new Headers({ Accept: 'application/json' });
+        applyProjectHeader(headers, projectId);
+        if (effectiveToken.length > 0) {
+          headers.set('Authorization', `Bearer ${effectiveToken}`);
+        }
 
-      const response = await fetch(buildApiUrl(apiBaseUrl, '/api/releases'), {
-        method: 'GET',
-        headers,
-      });
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!response.ok || !contentType.includes('application/json')) {
-        setConnectionState('preview');
-        return;
-      }
-
-      const rawJson: unknown = await response.json();
-      const parsedReleases = parseReleasesListResponse(rawJson);
-      if (parsedReleases === null) {
-        setConnectionState('preview');
-        return;
-      }
-
-      setReleases(parsedReleases);
-      setConnectionState('live');
-      setActionError(null);
-
-      if (cardsProp === undefined) {
-        const cardsRes = await fetch(buildApiUrl(apiBaseUrl, '/api/cards'), {
+        const response = await fetch(buildApiUrl(apiBaseUrl, '/api/releases'), {
           method: 'GET',
           headers,
-        }).catch(() => null);
-        const cardsCt = cardsRes?.headers.get('content-type') ?? '';
-        if (cardsRes && cardsRes.ok && cardsCt.includes('application/json')) {
-          const rawCards: unknown = await cardsRes.json().catch(() => null);
-          if (Array.isArray(rawCards)) {
-            const validCards = rawCards.filter(isCardRecord);
-            setFetchedCards(validCards);
+        });
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok || !contentType.includes('application/json')) {
+          if (!isSilent) {
+            setConnectionState('preview');
+          }
+          return;
+        }
 
-            if (receiptsProp === undefined) {
-              const tagged = validCards.filter(
-                (card) => card.target_release !== null,
-              );
-              const receiptEntries = await Promise.all(
-                tagged.map(async (card): Promise<[string, Receipt[]]> => {
-                  const res = await fetch(
-                    buildApiUrl(
-                      apiBaseUrl,
-                      `/api/cards/${encodeURIComponent(card.id)}/receipts`,
-                    ),
-                    { method: 'GET', headers },
-                  ).catch(() => null);
-                  const ct = res?.headers.get('content-type') ?? '';
-                  if (!res || !res.ok || !ct.includes('application/json')) {
-                    return [card.id, []];
-                  }
-                  const rawRcpts: unknown = await res.json().catch(() => null);
-                  if (!Array.isArray(rawRcpts)) {
-                    return [card.id, []];
-                  }
-                  return [card.id, rawRcpts.filter(isReceiptRecord)];
-                }),
-              );
-              setFetchedReceiptsByCardId(new Map(receiptEntries));
+        const rawJson: unknown = await response.json();
+        const parsedReleases = parseReleasesListResponse(rawJson);
+        if (parsedReleases === null) {
+          if (!isSilent) {
+            setConnectionState('preview');
+          }
+          return;
+        }
+
+        setReleases(parsedReleases);
+        setConnectionState('live');
+        setActionError(null);
+
+        if (cardsProp === undefined) {
+          const cardsRes = await fetch(buildApiUrl(apiBaseUrl, '/api/cards'), {
+            method: 'GET',
+            headers,
+          }).catch(() => null);
+          const cardsCt = cardsRes?.headers.get('content-type') ?? '';
+          if (cardsRes && cardsRes.ok && cardsCt.includes('application/json')) {
+            const rawCards: unknown = await cardsRes.json().catch(() => null);
+            if (Array.isArray(rawCards)) {
+              const validCards = rawCards.filter(isCardRecord);
+              setFetchedCards(validCards);
+
+              if (receiptsProp === undefined) {
+                const tagged = validCards.filter(
+                  (card) => card.target_release !== null,
+                );
+                const receiptEntries = await Promise.all(
+                  tagged.map(async (card): Promise<[string, Receipt[]]> => {
+                    const res = await fetch(
+                      buildApiUrl(
+                        apiBaseUrl,
+                        `/api/cards/${encodeURIComponent(card.id)}/receipts`,
+                      ),
+                      { method: 'GET', headers },
+                    ).catch(() => null);
+                    const ct = res?.headers.get('content-type') ?? '';
+                    if (!res || !res.ok || !ct.includes('application/json')) {
+                      return [card.id, []];
+                    }
+                    const rawRcpts: unknown = await res.json().catch(() => null);
+                    if (!Array.isArray(rawRcpts)) {
+                      return [card.id, []];
+                    }
+                    return [card.id, rawRcpts.filter(isReceiptRecord)];
+                  }),
+                );
+                setFetchedReceiptsByCardId(new Map(receiptEntries));
+              }
             }
           }
         }
+      } catch {
+        if (!isSilent) {
+          setConnectionState('preview');
+        }
+      } finally {
+        if (!isSilent) {
+          setLoading(false);
+        }
       }
-    } catch {
-      setConnectionState('preview');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBaseUrl, cardsProp, effectiveToken, projectId, receiptsProp]);
+    },
+    [apiBaseUrl, cardsProp, effectiveToken, projectId, receiptsProp],
+  );
 
   useEffect(() => {
     void fetchReleases();
   }, [fetchReleases]);
+
+  const lastRefreshTriggerRef = useRef<number>(refreshTrigger ?? 0);
+  useEffect(() => {
+    if (
+      refreshTrigger !== undefined &&
+      refreshTrigger > 0 &&
+      refreshTrigger !== lastRefreshTriggerRef.current
+    ) {
+      lastRefreshTriggerRef.current = refreshTrigger;
+      void fetchReleases({ silent: true });
+    }
+  }, [fetchReleases, refreshTrigger]);
 
   const partition = useMemo(
     () => partitionReleaseCards(releases, effectiveCards),

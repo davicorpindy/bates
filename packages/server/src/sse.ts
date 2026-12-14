@@ -7,6 +7,7 @@ export interface SseHubOptions {
   store: Store;
   keepaliveIntervalMs?: number | undefined;
   serverVersion?: string | undefined;
+  onBroadcast?: ((event: EventRecord) => void) | undefined;
 }
 
 interface SseClient {
@@ -65,19 +66,30 @@ export class SseHub {
   private readonly store: Store;
   private readonly keepaliveIntervalMs: number;
   private readonly serverVersion: string | undefined;
+  private readonly onBroadcast: ((event: EventRecord) => void) | undefined;
   private readonly clients = new Set<SseClient>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private nextClientId = 1;
+  private lastBroadcastSeq = 0;
   private closed = false;
 
   constructor(options: SseHubOptions) {
     this.store = options.store;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_MS;
     this.serverVersion = options.serverVersion;
+    this.onBroadcast = options.onBroadcast;
   }
 
   get clientCount(): number {
     return this.clients.size;
+  }
+
+  getClientCount(): number {
+    return this.clients.size;
+  }
+
+  getLastBroadcastSeq(): number {
+    return this.lastBroadcastSeq;
   }
 
   private ensureKeepaliveTimer(): void {
@@ -131,6 +143,11 @@ export class SseHub {
     if (this.closed) {
       return;
     }
+    if (event.seq <= this.lastBroadcastSeq) {
+      return;
+    }
+    this.lastBroadcastSeq = event.seq;
+    this.onBroadcast?.(event);
     const frame = formatSseEvent(event);
     for (const client of this.clients) {
       if (client.closed) {
