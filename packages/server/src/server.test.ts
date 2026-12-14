@@ -625,29 +625,146 @@ class MemoryServerStore implements Store {
   }
 
   async proposeDecision(
-    _input: ProposeDecisionRecordInput,
-    _actor: ActorContext,
+    input: ProposeDecisionRecordInput,
+    actor: ActorContext,
   ): Promise<ProposeDecisionOutput> {
-    throw errors.validation('Not implemented in MemoryServerStore');
+    const now = this.nowIso();
+    const id = input.id ?? this.genId('dec');
+    const decision: Decision = {
+      id,
+      title: input.title,
+      rationale: input.rationale,
+      scope: input.scope,
+      scope_target: input.scope_target ?? null,
+      rule_kind: input.rule_kind,
+      rule_key: input.rule_key,
+      rule_value: input.rule_value,
+      status: 'proposed',
+      conflicts_with_id: null,
+      review_after: input.review_after ?? null,
+      source_hash: input.source_hash ?? null,
+      proposed_by_actor_type: actor.actor_type,
+      proposed_by_actor_id: actor.actor_id,
+      approved_by: null,
+      approved_at: null,
+      version: 1,
+      created_at: now,
+      updated_at: now,
+    };
+    this.decisions.set(id, decision);
+    const event = await this.appendEvent({
+      event_type: EVENT_TYPES.DECISION_PROPOSED,
+      entity_type: 'decision',
+      entity_id: id,
+      actor,
+      idempotency_key: input.idempotency_key ?? null,
+      before_json: null,
+      after_json: JSON.stringify(decision),
+      payload_json: JSON.stringify({ status: decision.status }),
+      created_at: now,
+    });
+    return {
+      decision,
+      conflicts_with: null,
+      conflict_card_id: null,
+      event_seq: event.seq,
+    };
   }
 
   async getDecision(id: string): Promise<Decision | null> {
     return this.decisions.get(id) ?? null;
   }
 
-  async listDecisions(_filter?: ListDecisionsFilter): Promise<Decision[]> {
-    return Array.from(this.decisions.values());
+  async listDecisions(filter?: ListDecisionsFilter): Promise<Decision[]> {
+    let result = Array.from(this.decisions.values());
+    if (filter?.status !== undefined) {
+      result = result.filter((d) => d.status === filter.status);
+    }
+    if (filter?.scope !== undefined) {
+      result = result.filter((d) => d.scope === filter.scope);
+    }
+    if (filter?.scope_target !== undefined) {
+      result = result.filter((d) => d.scope_target === filter.scope_target);
+    }
+    if (filter?.rule_key !== undefined) {
+      result = result.filter((d) => d.rule_key === filter.rule_key);
+    }
+    return result;
   }
 
   async updateDecision(
-    _input: UpdateDecisionInput,
-    _actor: ActorContext,
+    input: UpdateDecisionInput,
+    actor: ActorContext,
   ): Promise<{ decision: Decision; event: EventRecord }> {
-    throw errors.validation('Not implemented in MemoryServerStore');
+    const existing = this.decisions.get(input.id);
+    if (!existing) {
+      throw errors.notFound(`Decision not found: ${input.id}`, {
+        decision_id: input.id,
+      });
+    }
+    if (existing.version !== input.expected_version) {
+      throw errors.versionConflict(
+        `Decision '${input.id}' version mismatch: expected ${String(input.expected_version)}, actual ${String(existing.version)}`,
+        {
+          decision_id: input.id,
+          expected_version: input.expected_version,
+          actual_version: existing.version,
+        },
+      );
+    }
+    const now = this.nowIso();
+    const nextStatus = input.status ?? existing.status;
+    const updated: Decision = {
+      ...existing,
+      title: input.title ?? existing.title,
+      rationale: input.rationale ?? existing.rationale,
+      status: nextStatus,
+      conflicts_with_id:
+        input.conflicts_with_id !== undefined
+          ? input.conflicts_with_id
+          : existing.conflicts_with_id,
+      review_after:
+        input.review_after !== undefined ? input.review_after : existing.review_after,
+      source_hash:
+        input.source_hash !== undefined ? input.source_hash : existing.source_hash,
+      approved_by:
+        input.approved_by !== undefined ? input.approved_by : existing.approved_by,
+      approved_at:
+        input.approved_at !== undefined ? input.approved_at : existing.approved_at,
+      version: existing.version + 1,
+      updated_at: now,
+    };
+    this.decisions.set(input.id, updated);
+
+    let eventType: string = EVENT_TYPES.DECISION_PROPOSED;
+    if (nextStatus === 'active') {
+      eventType = EVENT_TYPES.DECISION_APPROVED;
+    } else if (nextStatus === 'retired') {
+      eventType = EVENT_TYPES.DECISION_RETIRED;
+    } else if (nextStatus === 'conflict') {
+      eventType = EVENT_TYPES.DECISION_CONFLICT;
+    }
+
+    const event = await this.appendEvent({
+      event_type: eventType,
+      entity_type: 'decision',
+      entity_id: updated.id,
+      actor,
+      idempotency_key: input.idempotency_key ?? null,
+      before_json: JSON.stringify(existing),
+      after_json: JSON.stringify(updated),
+      payload_json: JSON.stringify({ status: updated.status }),
+      created_at: now,
+    });
+    return { decision: updated, event };
   }
 
   async getPolicy(_query?: GetPolicyInput): Promise<GetPolicyOutput> {
     return { rules: [], source_hash: null, truncated: false };
+  }
+
+  seedRelease(release: Release): void {
+    this.releases.set(release.id, release);
   }
 
   async createRelease(
@@ -661,8 +778,9 @@ class MemoryServerStore implements Store {
     return this.releases.get(id) ?? null;
   }
 
-  async listReleases(_status?: ReleaseStatus): Promise<Release[]> {
-    return Array.from(this.releases.values());
+  async listReleases(status?: ReleaseStatus): Promise<Release[]> {
+    const all = Array.from(this.releases.values());
+    return status !== undefined ? all.filter((r) => r.status === status) : all;
   }
 
   async updateRelease(
@@ -1490,6 +1608,250 @@ describe('@bureauhaus/server', () => {
         };
         expect(travErr.error.code).toBe('FORBIDDEN_ORIGIN');
       }
+    });
+  });
+
+  describe('Governance REST routes (/api/decisions, /api/releases, /api/agents)', () => {
+    it('supports GET /api/decisions (including status filter & over-budget safety), Bearer-protected approve/retire with SSE, GET /api/releases, and GET /api/agents', async () => {
+      const { port, token, store } = await createTestServer({ keepaliveIntervalMs: 50 });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const userActor: ActorContext = { actor_type: 'user', actor_id: 'operator-1' };
+
+      const proposed = await store.proposeDecision(
+        {
+          id: 'dec_gov_1',
+          title: 'Require tests before completion',
+          rationale: 'Every task completion must include passing test evidence.',
+          scope: 'global',
+          rule_kind: 'require',
+          rule_key: 'tests_before_done',
+          rule_value: 'true',
+        },
+        userActor,
+      );
+
+      // GET /api/decisions (unfiltered, no active decisions yet)
+      const initialDecRes = await fetch(`${baseUrl}/api/decisions`);
+      expect(initialDecRes.status).toBe(200);
+      const initialDecBody = (await initialDecRes.json()) as {
+        decisions: Decision[];
+        compiled_preview_bytes: number;
+        budget_bytes: number;
+      };
+      expect(initialDecBody.decisions).toHaveLength(1);
+      expect(initialDecBody.decisions[0]?.id).toBe('dec_gov_1');
+      expect(initialDecBody.budget_bytes).toBe(32768);
+      expect(initialDecBody.compiled_preview_bytes).toBeGreaterThan(0);
+
+      // GET /api/decisions?status=proposed vs ?status=active
+      const proposedOnlyRes = await fetch(`${baseUrl}/api/decisions?status=proposed`);
+      expect(proposedOnlyRes.status).toBe(200);
+      const proposedOnlyBody = (await proposedOnlyRes.json()) as {
+        decisions: Decision[];
+      };
+      expect(proposedOnlyBody.decisions.map((d) => d.id)).toEqual(['dec_gov_1']);
+
+      const activeEmptyRes = await fetch(`${baseUrl}/api/decisions?status=active`);
+      expect(activeEmptyRes.status).toBe(200);
+      const activeEmptyBody = (await activeEmptyRes.json()) as {
+        decisions: Decision[];
+      };
+      expect(activeEmptyBody.decisions).toEqual([]);
+
+      // Invalid ?status= returns 400 VALIDATION_ERROR
+      const badStatusRes = await fetch(`${baseUrl}/api/decisions?status=invalid_state`);
+      expect(badStatusRes.status).toBe(400);
+
+      // POST /api/decisions/:id/approve without Bearer token -> 401 UNAUTHORIZED
+      const unauthApproveRes = await fetch(
+        `${baseUrl}/api/decisions/${encodeURIComponent(proposed.decision.id)}/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expected_version: 1 }),
+        },
+      );
+      expect(unauthApproveRes.status).toBe(401);
+      expect((await unauthApproveRes.json() as { error: { code: string } }).error.code).toBe(
+        'UNAUTHORIZED',
+      );
+
+      // POST /api/decisions/:id/retire without Bearer token -> 401 UNAUTHORIZED
+      const unauthRetireRes = await fetch(
+        `${baseUrl}/api/decisions/${encodeURIComponent(proposed.decision.id)}/retire`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expected_version: 1 }),
+        },
+      );
+      expect(unauthRetireRes.status).toBe(401);
+
+      // Subscribe to SSE /api/events to verify live broadcast on approve & retire
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/events`, { signal: sseAbort.signal });
+      expect(sseRes.status).toBe(200);
+      const sseReader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      // POST /api/decisions/:id/approve with Bearer token -> 200 + SSE decision.approved
+      const approveRes = await fetch(
+        `${baseUrl}/api/decisions/${encodeURIComponent(proposed.decision.id)}/approve`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            expected_version: 1,
+            actor: { actor_type: 'user', actor_id: 'alice-pm' },
+          }),
+        },
+      );
+      expect(approveRes.status).toBe(200);
+      const approvedBody = (await approveRes.json()) as {
+        decision: Decision;
+        event: EventRecord;
+      };
+      expect(approvedBody.decision.status).toBe('active');
+      expect(approvedBody.decision.approved_by).toBe('alice-pm');
+      expect(approvedBody.decision.version).toBe(2);
+      expect(approvedBody.event.event_type).toBe('decision.approved');
+
+      let sseBuffer = '';
+      let frames: SseFrame[] = [];
+      while (frames.length < 1) {
+        const { value, done } = await sseReader.read();
+        if (done) {
+          break;
+        }
+        sseBuffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(sseBuffer);
+      }
+      expect(frames[0]?.event).toBe('decision.approved');
+
+      // Active decision is now reflected in compiled_preview_bytes
+      const afterApproveListRes = await fetch(`${baseUrl}/api/decisions?status=active`);
+      expect(afterApproveListRes.status).toBe(200);
+      const afterApproveListBody = (await afterApproveListRes.json()) as {
+        decisions: Decision[];
+        compiled_preview_bytes: number;
+        budget_bytes: number;
+      };
+      expect(afterApproveListBody.decisions).toHaveLength(1);
+      expect(afterApproveListBody.compiled_preview_bytes).toBeGreaterThan(
+        initialDecBody.compiled_preview_bytes,
+      );
+
+      // POST /api/decisions/:id/retire with Bearer token -> 200 + SSE decision.retired
+      const retireRes = await fetch(
+        `${baseUrl}/api/decisions/${encodeURIComponent(proposed.decision.id)}/retire`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ expected_version: 2 }),
+        },
+      );
+      expect(retireRes.status).toBe(200);
+      const retiredBody = (await retireRes.json()) as {
+        decision: Decision;
+        event: EventRecord;
+      };
+      expect(retiredBody.decision.status).toBe('retired');
+      expect(retiredBody.decision.version).toBe(3);
+      expect(retiredBody.event.event_type).toBe('decision.retired');
+
+      while (frames.length < 2) {
+        const { value, done } = await sseReader.read();
+        if (done) {
+          break;
+        }
+        sseBuffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(sseBuffer);
+      }
+      expect(frames[1]?.event).toBe('decision.retired');
+
+      sseAbort.abort();
+      await sseReader.cancel().catch(() => undefined);
+
+      // GET /api/decisions stays 200 even when active decisions exceed 32 KiB budget
+      for (let i = 0; i < 260; i += 1) {
+        const p = await store.proposeDecision(
+          {
+            id: `dec_over_${String(i).padStart(3, '0')}`,
+            title: `Enforce invariant rule number ${String(i)} across all worktrees`,
+            rationale:
+              'Long detailed rationale explaining why this policy rule is mandatory for safe multi-agent coordination.',
+            scope: 'global',
+            rule_kind: 'invariant',
+            rule_key: `rule_${String(i).padStart(3, '0')}`,
+            rule_value: `value_${String(i).padStart(3, '0')}`,
+          },
+          userActor,
+        );
+        await store.updateDecision(
+          {
+            id: p.decision.id,
+            expected_version: p.decision.version,
+            status: 'active',
+            approved_by: userActor.actor_id,
+            approved_at: new Date().toISOString(),
+          },
+          userActor,
+        );
+      }
+
+      const overBudgetRes = await fetch(`${baseUrl}/api/decisions?status=active`);
+      expect(overBudgetRes.status).toBe(200);
+      const overBudgetBody = (await overBudgetRes.json()) as {
+        decisions: Decision[];
+        compiled_preview_bytes: number;
+        budget_bytes: number;
+      };
+      expect(overBudgetBody.decisions).toHaveLength(260);
+      expect(overBudgetBody.compiled_preview_bytes).toBeGreaterThan(
+        overBudgetBody.budget_bytes,
+      );
+
+      // Seed release and agent, then verify GET /api/releases and GET /api/agents
+      const now = new Date().toISOString();
+      store.seedRelease({
+        id: 'rel_010',
+        version: '0.1.0',
+        bump: 'minor',
+        theme: 'Wave 3 Governance',
+        status: 'planned',
+        changelog_md: 'Initial governance milestone',
+        confirmed_by: null,
+        confirmed_at: null,
+        tag_name: null,
+        created_at: now,
+        updated_at: now,
+      });
+      await store.upsertAgent({
+        id: 'agent_pixel_1',
+        display_name: 'Pixel Reviewer',
+        department_id: 'core',
+        seat_id: 'seat-a1',
+        avatar_seed: 'seed-123',
+        status: 'working',
+      });
+
+      const releasesRes = await fetch(`${baseUrl}/api/releases`);
+      expect(releasesRes.status).toBe(200);
+      const releasesBody = (await releasesRes.json()) as { releases: Release[] };
+      expect(releasesBody.releases).toHaveLength(1);
+      expect(releasesBody.releases[0]?.version).toBe('0.1.0');
+
+      const agentsRes = await fetch(`${baseUrl}/api/agents`);
+      expect(agentsRes.status).toBe(200);
+      const agentsBody = (await agentsRes.json()) as { agents: AgentIdentity[] };
+      expect(agentsBody.agents).toHaveLength(1);
+      expect(agentsBody.agents[0]?.id).toBe('agent_pixel_1');
     });
   });
 });

@@ -23,7 +23,11 @@ import {
   createStatelessHttpMcpHandler,
   startStdioMcpServer,
 } from '@bureauhaus/mcp';
-import { BUREAUHAUS_POLICY_VERSION } from '@bureauhaus/policy';
+import {
+  BUREAUHAUS_POLICY_VERSION,
+  DefaultPolicyEvaluator,
+  reconcilePolicyFiles,
+} from '@bureauhaus/policy';
 import { BUREAUHAUS_RELEASE_VERSION } from '@bureauhaus/release';
 import {
   BUREAUHAUS_SERVER_VERSION,
@@ -68,6 +72,7 @@ const HELP_TEXT = [
   '  mcp     Start the MCP server over stdio',
   '  export  Deterministically export board state to disk',
   '  import  Import exported board files or migrate /project-kanban board.json',
+  '  policy  Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status  Print terse board column counts and active leases',
   '',
   'Options:',
@@ -79,6 +84,7 @@ function openStore(dbPath: string): SqliteStore {
   return new SqliteStore(dbPath, {
     dag_engine: new DefaultDagEngine(),
     receipt_verifier: new GitReceiptVerifier(),
+    policy_evaluator: new DefaultPolicyEvaluator(),
   });
 }
 
@@ -401,6 +407,73 @@ async function runImport(
   }
 }
 
+async function runPolicy(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+  stderr: (line: string) => void,
+): Promise<number> {
+  const [subcommand, ...rest] = args;
+  if (subcommand !== 'check' && subcommand !== 'write') {
+    throw new Error('Usage: bureauhaus policy <check|write> [--repo <dir>] [--db <path>]');
+  }
+
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      repo: { type: 'string', default: '.' },
+      db: { type: 'string' },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for policy ${subcommand}: ${positionals.join(' ')}`,
+    );
+  }
+
+  const repoDir = path.resolve(cwd, values.repo);
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : path.resolve(repoDir, DEFAULT_DB_REL);
+  const store = openStore(dbPath);
+
+  try {
+    const result = await reconcilePolicyFiles(store, repoDir, LOCAL_OPERATOR_ACTOR, {
+      mode: subcommand,
+    });
+
+    if (result.clean) {
+      if (subcommand === 'check') {
+        stdout(
+          `Policy check passed (${String(result.bytesUsed)}/${String(result.budgetBytes)} bytes)`,
+        );
+      } else {
+        stdout(
+          `Reconciled policy files (${String(result.writtenFiles.length)} written, ${String(result.bytesUsed)}/${String(result.budgetBytes)} bytes)`,
+        );
+        for (const file of result.writtenFiles) {
+          stdout(`  wrote: ${file}`);
+        }
+      }
+      return 0;
+    }
+
+    stderr(
+      `Policy ${subcommand} failed with ${String(result.drifts.length)} drift(s) (${String(result.bytesUsed)}/${String(result.budgetBytes)} bytes)`,
+    );
+    for (const drift of result.drifts) {
+      const decisionSuffix = drift.decisionId ? ` (decision: ${drift.decisionId})` : '';
+      stderr(`  drift: ${drift.relPath} [${drift.reason}]${decisionSuffix}`);
+    }
+    return 1;
+  } finally {
+    await store.close();
+  }
+}
+
 async function runStatus(
   args: string[],
   cwd: string,
@@ -478,6 +551,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runExport(rest, cwd, stdout);
       case 'import':
         return await runImport(rest, cwd, stdout);
+      case 'policy':
+        return await runPolicy(rest, cwd, stdout, stderr);
       case 'status':
         return await runStatus(rest, cwd, stdout);
       default:

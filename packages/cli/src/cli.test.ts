@@ -285,4 +285,129 @@ describe('@bureauhaus/cli', () => {
     expect(unknownCmd.code).toBe(1);
     expect(unknownCmd.stderr.join('\n')).toContain('Unknown command: nope');
   });
+
+  it('supports policy write and policy check including drift and budget failure', async () => {
+    const workDir = await makeTempDir();
+    const repoDir = path.join(workDir, 'repo');
+    await fs.mkdir(repoDir, { recursive: true });
+    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+
+    const initRes = await execCli(['init', '--dir', workDir, '--db', dbPath], workDir);
+    expect(initRes.code).toBe(0);
+
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const actor = { actor_type: 'user', actor_id: 'operator-1' } as const;
+    try {
+      const proposed = await store.proposeDecision(
+        {
+          id: 'dec_cli_policy_1',
+          title: 'Require tests before done',
+          rationale: 'Keep verification proof-of-work mandatory.',
+          scope: 'global',
+          rule_kind: 'require',
+          rule_key: 'tests_before_done',
+          rule_value: 'true',
+        },
+        actor,
+      );
+      await store.updateDecision(
+        {
+          id: proposed.decision.id,
+          expected_version: proposed.decision.version,
+          status: 'active',
+          approved_by: actor.actor_id,
+          approved_at: new Date().toISOString(),
+        },
+        actor,
+      );
+    } finally {
+      await store.close();
+    }
+
+    // 1. policy check fails before files are written
+    const missingCheck = await execCli(
+      ['policy', 'check', '--repo', repoDir, '--db', dbPath],
+      workDir,
+    );
+    expect(missingCheck.code).toBe(1);
+    expect(missingCheck.stderr.join('\n')).toContain('missing_on_disk');
+
+    // 2. policy write emits AGENTS.md, CLAUDE.md, GEMINI.md and exits 0
+    const writeRes = await execCli(
+      ['policy', 'write', '--repo', repoDir, '--db', dbPath],
+      workDir,
+    );
+    expect(writeRes.code).toBe(0);
+    expect(writeRes.stderr).toEqual([]);
+    expect(writeRes.stdout.join('\n')).toContain('3 written');
+
+    const agentsContent = await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8');
+    expect(agentsContent).toContain('tests_before_done');
+
+    // 3. policy check passes cleanly after write
+    const cleanCheck = await execCli(
+      ['policy', 'check', '--repo', repoDir, '--db', dbPath],
+      workDir,
+    );
+    expect(cleanCheck.code).toBe(0);
+    expect(cleanCheck.stderr).toEqual([]);
+    expect(cleanCheck.stdout.join('\n')).toContain('Policy check passed');
+
+    // 4. Hand-editing AGENTS.md causes policy check to exit 1 without overwriting
+    const edited = `${agentsContent}\n<!-- hand edit -->\n`;
+    await fs.writeFile(path.join(repoDir, 'AGENTS.md'), edited, 'utf8');
+
+    const driftCheck = await execCli(
+      ['policy', 'check', '--repo', repoDir, '--db', dbPath],
+      workDir,
+    );
+    expect(driftCheck.code).toBe(1);
+    expect(driftCheck.stderr.join('\n')).toContain('modified_on_disk');
+    expect(await fs.readFile(path.join(repoDir, 'AGENTS.md'), 'utf8')).toBe(edited);
+
+    // 5. Exceeding the 32 KiB budget causes policy check to exit non-zero
+    const oversizedStore = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    try {
+      for (let i = 0; i < 260; i += 1) {
+        const p = await oversizedStore.proposeDecision(
+          {
+            id: `dec_cli_over_${String(i).padStart(3, '0')}`,
+            title: `Enforce invariant rule number ${String(i)} across all repository worktrees`,
+            rationale:
+              'Long detailed rationale explaining why this policy rule is mandatory for safe multi-agent coordination.',
+            scope: 'global',
+            rule_kind: 'invariant',
+            rule_key: `cli_rule_${String(i).padStart(3, '0')}`,
+            rule_value: `value_${String(i).padStart(3, '0')}`,
+          },
+          actor,
+        );
+        await oversizedStore.updateDecision(
+          {
+            id: p.decision.id,
+            expected_version: p.decision.version,
+            status: 'active',
+            approved_by: actor.actor_id,
+            approved_at: new Date().toISOString(),
+          },
+          actor,
+        );
+      }
+    } finally {
+      await oversizedStore.close();
+    }
+
+    const budgetCheck = await execCli(
+      ['policy', 'check', '--repo', repoDir, '--db', dbPath],
+      workDir,
+    );
+    expect(budgetCheck.code).toBe(1);
+    expect(budgetCheck.stderr.join('\n')).toContain('exceeds budget');
+  });
 });

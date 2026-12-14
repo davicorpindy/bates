@@ -11,6 +11,7 @@ import {
   ActorContextSchema,
   BoardSnapshotInputSchema,
   CardColumnSchema,
+  DecisionStatusSchema,
   PrioritySchema,
   SemverBumpSchema,
   errors,
@@ -18,11 +19,18 @@ import {
   type ActorContext,
   type BoardSnapshotInput,
   type CreateCardInput,
+  type Decision,
+  type DecisionStatus,
   type EventRecord,
   type ListCardsFilter,
   type Store,
   type UpdateCardInput,
 } from '@bureauhaus/core';
+import {
+  DEFAULT_CODEX_BUDGET_BYTES,
+  DecisionLifecycleService,
+  compilePolicyFiles,
+} from '@bureauhaus/policy';
 import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
 import {
   DEFAULT_BIND_HOST,
@@ -143,6 +151,38 @@ const ListCardsQuerySchema = z.object({
   priority: PrioritySchema.optional(),
   limit: z.number().int().min(1).max(500).optional(),
 });
+
+const DecisionActionBodySchema = z.object({
+  expected_version: z.number().int().min(1),
+  actor: ActorContextSchema.optional(),
+});
+
+function computeCompiledPreview(
+  activeDecisions: ReadonlyArray<Decision>,
+): { compiled_preview_bytes: number; budget_bytes: number } {
+  try {
+    const compiled = compilePolicyFiles(activeDecisions);
+    return {
+      compiled_preview_bytes: compiled.bytesUsed,
+      budget_bytes: compiled.budgetBytes,
+    };
+  } catch (error) {
+    if (
+      isBureauhausError(error) &&
+      error.code === 'POLICY_DENIED' &&
+      typeof error.details?.bytes_used === 'number'
+    ) {
+      return {
+        compiled_preview_bytes: error.details.bytes_used,
+        budget_bytes:
+          typeof error.details.budget_bytes === 'number'
+            ? error.details.budget_bytes
+            : DEFAULT_CODEX_BUDGET_BYTES,
+      };
+    }
+    throw error;
+  }
+}
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -463,6 +503,7 @@ export function createBureauhausServer(
     store: options.store,
     keepaliveIntervalMs: options.keepaliveIntervalMs,
   });
+  const decisionLifecycle = new DecisionLifecycleService(options.store);
 
   let boundPort: number | null = null;
   let started = false;
@@ -605,6 +646,88 @@ export function createBureauhausServer(
 
     if (method === 'GET' && pathname === '/api/events') {
       await sseHub.handleConnection(req, res, requestUrl.searchParams);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/decisions') {
+      const rawStatus = requestUrl.searchParams.get('status');
+      let statusFilter: DecisionStatus | undefined;
+      if (rawStatus !== null && rawStatus.trim().length > 0) {
+        const parsedStatus = DecisionStatusSchema.safeParse(rawStatus.trim());
+        if (!parsedStatus.success) {
+          throw errors.validation(
+            'Invalid decision status query',
+            formatZodIssues(parsedStatus.error),
+          );
+        }
+        statusFilter = parsedStatus.data;
+      }
+
+      const decisions = await options.store.listDecisions(
+        statusFilter !== undefined ? { status: statusFilter } : undefined,
+      );
+      const activeDecisions =
+        statusFilter === undefined
+          ? decisions.filter((d) => d.status === 'active')
+          : statusFilter === 'active'
+            ? decisions
+            : await options.store.listDecisions({ status: 'active' });
+
+      const preview = computeCompiledPreview(activeDecisions);
+      sendJson(res, 200, {
+        decisions,
+        compiled_preview_bytes: preview.compiled_preview_bytes,
+        budget_bytes: preview.budget_bytes,
+      });
+      return;
+    }
+
+    const decisionActionMatch = /^\/api\/decisions\/([^/]+)\/(approve|retire)$/.exec(
+      pathname,
+    );
+    if (
+      method === 'POST' &&
+      decisionActionMatch &&
+      decisionActionMatch[1] &&
+      decisionActionMatch[2]
+    ) {
+      const decisionId = decodePathParam(decisionActionMatch[1]);
+      const action = decisionActionMatch[2] as 'approve' | 'retire';
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = DecisionActionBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          `Invalid ${action} decision payload`,
+          formatZodIssues(parsed.error),
+        );
+      }
+      const actor = parsed.data.actor ?? defaultActor;
+      const result =
+        action === 'approve'
+          ? await decisionLifecycle.approveDecision(
+              decisionId,
+              parsed.data.expected_version,
+              actor,
+            )
+          : await decisionLifecycle.retireDecision(
+              decisionId,
+              parsed.data.expected_version,
+              actor,
+            );
+      sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/releases') {
+      const releases = await options.store.listReleases();
+      sendJson(res, 200, { releases });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/agents') {
+      const agents = await options.store.listAgents();
+      sendJson(res, 200, { agents });
       return;
     }
 
