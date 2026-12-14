@@ -82,9 +82,13 @@ export function resolveClientConfigPath(
   }
 }
 
+function stripUtf8Bom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
 async function readExistingConfigText(targetPath: string): Promise<string | undefined> {
   try {
-    return await fs.readFile(targetPath, 'utf8');
+    return stripUtf8Bom(await fs.readFile(targetPath, 'utf8'));
   } catch (error) {
     if (isEnoentError(error)) {
       return undefined;
