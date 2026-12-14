@@ -94,7 +94,7 @@ const LOCAL_OPERATOR_ACTOR: ActorContext = {
 };
 
 const HELP_TEXT = [
-  'Usage: bureauhaus <command> [options]',
+  'Usage: bureauhaus (or b8s) <command> [options]',
   '',
   'Commands:',
   '  init      Initialize a local .bureauhaus board database',
