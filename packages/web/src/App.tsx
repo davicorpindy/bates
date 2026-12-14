@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
 import {
+  BookOpen,
   FolderGit2,
   FolderPlus,
   KeyRound,
@@ -49,6 +50,7 @@ import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
+import { SetupGuideModal } from './components/SetupGuideModal.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
 
 type ActiveView = 'board' | 'studio' | 'decisions' | 'releases';
@@ -126,6 +128,7 @@ export function App() {
   const [createCardError, setCreateCardError] = useState<string | null>(null);
 
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+  const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<{
     kind: 'error' | 'info';
@@ -633,6 +636,18 @@ export function App() {
     [],
   );
 
+  const activeProject = useMemo(
+    () => projects.find((proj) => proj.id === activeProjectId) ?? null,
+    [projects, activeProjectId],
+  );
+
+  const resolvedServerUrl =
+    apiBaseUrl.trim().length > 0
+      ? apiBaseUrl.trim()
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : undefined;
+
   const departmentList = useMemo(() => {
     const ids = new Set<string>(['core', 'qa', 'art', 'sound']);
     for (const dept of boardState.departments) {
@@ -831,6 +846,17 @@ export function App() {
             >
               <KeyRound className="h-3.5 w-3.5" />
               {authToken.trim().length > 0 ? 'Token Set' : 'Auth'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSetupModal(true)}
+              aria-label="Open setup guide"
+              title="Setup guide, MCP config & background service"
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[#2bb3a3]" />
+              Setup
             </button>
 
             <button
@@ -1102,6 +1128,14 @@ export function App() {
           errorMessage={addProjectError}
           onClose={() => setShowAddProjectModal(false)}
           onSubmit={handleAddProject}
+        />
+      )}
+
+      {showSetupModal && (
+        <SetupGuideModal
+          onClose={() => setShowSetupModal(false)}
+          serverUrl={resolvedServerUrl}
+          activeProjectPath={activeProject?.repo_path ?? null}
         />
       )}
 

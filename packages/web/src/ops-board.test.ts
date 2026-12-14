@@ -352,6 +352,7 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(appMarkup).toContain('Studio');
     expect(appMarkup).toContain('Decisions');
     expect(appMarkup).toContain('Releases');
+    expect(appMarkup).toContain('Setup');
     expect(appMarkup).not.toContain('Pixel Studio · Coming Soon');
 
     const demo = createDemoBoardData(1_700_000_000_000);

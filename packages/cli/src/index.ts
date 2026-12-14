@@ -44,11 +44,13 @@ import {
   SupportedClientSchema,
   generateClientMcpConfig,
 } from './antigravity-config.js';
+import { writeClientMcpConfig } from './config-writer.js';
 import {
   ensureUiServerRunning,
   resolveWorkspaceDbPath,
 } from './ensure-ui.js';
 import { runProjectsCommand } from './projects-cli.js';
+import { runServiceCommand } from './service-cli.js';
 import {
   checkForUpdates,
   formatUpdateNotice,
@@ -95,8 +97,9 @@ const HELP_TEXT = [
   '  import    Import exported board files or migrate /project-kanban board.json',
   '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
-  '  config    Generate MCP client config (antigravity, claude, codex, gemini)',
+  '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bureauhaus projects',
+  '  service   Manage the Bureauhaus OS background service (install, uninstall, status)',
   '  update    Check for or install Bureauhaus CLI/UI updates',
   '',
   'Options:',
@@ -213,6 +216,19 @@ async function runInit(
   } finally {
     await store.close();
   }
+}
+
+function resolveCliEntryPath(): string {
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.basename(selfPath) === 'index.js' && fsSync.existsSync(selfPath)) {
+    return selfPath;
+  }
+  const selfDir = path.dirname(selfPath);
+  const sibling = path.join(selfDir, 'index.js');
+  if (fsSync.existsSync(sibling)) {
+    return sibling;
+  }
+  return path.resolve(selfDir, '..', 'dist', 'index.js');
 }
 
 function resolveAutoStaticDir(cwd: string): string | undefined {
@@ -661,6 +677,7 @@ async function runStatus(
 
 async function runConfig(
   args: string[],
+  cwd: string,
   stdout: (line: string) => void,
 ): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -672,12 +689,17 @@ async function runConfig(
       token: { type: 'string' },
       db: { type: 'string' },
       repo: { type: 'string' },
+      write: { type: 'boolean', default: false },
+      out: { type: 'string' },
+      name: { type: 'string' },
+      'use-node': { type: 'boolean', default: false },
+      'cli-entry': { type: 'string' },
     },
   });
 
   if (positionals.length !== 1) {
     throw new Error(
-      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--server-url <url>] [--token <token>] [--db <path>] [--repo <dir>]`,
+      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--write] [--out <path>] [--name <server>] [--use-node] [--cli-entry <path>] [--server-url <url>] [--token <token>] [--db <path>] [--repo <dir>]`,
     );
   }
 
@@ -688,11 +710,47 @@ async function runConfig(
     );
   }
 
+  if (values.out !== undefined && !values.write) {
+    throw new Error('Option --out requires --write');
+  }
+  if (values.out !== undefined && values.out.trim().length === 0) {
+    throw new Error('Option --out requires a non-empty path');
+  }
+  if (values['cli-entry'] !== undefined && values['cli-entry'].trim().length === 0) {
+    throw new Error('Option --cli-entry requires a non-empty path');
+  }
+
+  const cliEntryPath =
+    values['cli-entry'] !== undefined
+      ? path.resolve(cwd, values['cli-entry'].trim())
+      : values['use-node']
+        ? resolveCliEntryPath()
+        : undefined;
+
+  if (values.write) {
+    const result = await writeClientMcpConfig(parsedClient.data, {
+      serverUrl: values['server-url'],
+      bearerToken: values.token,
+      dbPath: values.db,
+      repoPath: values.repo,
+      cliEntryPath,
+      serverName: values.name,
+      targetPath:
+        values.out !== undefined ? path.resolve(cwd, values.out.trim()) : undefined,
+    });
+    stdout(
+      `${result.merged ? 'Updated' : 'Created'} ${parsedClient.data} MCP config at ${result.path} (server: ${result.serverName})`,
+    );
+    return 0;
+  }
+
   const output = generateClientMcpConfig(parsedClient.data, {
     serverUrl: values['server-url'],
     bearerToken: values.token,
     dbPath: values.db,
     repoPath: values.repo,
+    cliEntryPath,
+    serverName: values.name,
   });
   stdout(output.trimEnd());
   return 0;
@@ -763,9 +821,17 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
       case 'status':
         return await runStatus(rest, cwd, stdout);
       case 'config':
-        return await runConfig(rest, stdout);
+        return await runConfig(rest, cwd, stdout);
       case 'projects':
         return await runProjectsCommand(rest, cwd, stdout);
+      case 'service':
+        return await runServiceCommand(rest, {
+          cwd,
+          stdout,
+          stderr,
+          cliEntryPath: resolveCliEntryPath(),
+          staticDir: resolveAutoStaticDir(cwd),
+        });
       case 'update':
         return await runUpdateCommand(rest, cwd, stdout, stderr);
       default:

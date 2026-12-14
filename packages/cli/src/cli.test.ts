@@ -530,4 +530,65 @@ describe('@bureauhaus/cli', () => {
     expect(invalidClient.code).toBe(1);
     expect(invalidClient.stderr.join('\n')).toContain('Unsupported client');
   });
+
+  it('supports config --use-node, --cli-entry, --name, --write, --out and service --dry-run via runCli', async () => {
+    const workDir = await makeTempDir();
+
+    const useNodeRes = await execCli(['config', 'antigravity', '--use-node'], workDir);
+    expect(useNodeRes.code).toBe(0);
+    expect(useNodeRes.stderr).toEqual([]);
+    const useNodeParsed = JSON.parse(useNodeRes.stdout.join('\n')) as {
+      mcpServers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(useNodeParsed.mcpServers.bureauhaus.command).toBe('node');
+    expect(useNodeParsed.mcpServers.bureauhaus.args[0]).toMatch(/packages\/cli\/dist\/index\.js$/);
+    expect(useNodeParsed.mcpServers.bureauhaus.args[1]).toBe('mcp');
+
+    const customOutPath = path.join(workDir, 'custom-mcp.json');
+    await fs.writeFile(
+      customOutPath,
+      JSON.stringify({ mcpServers: { existing: { command: 'echo' } } }, null, 2),
+      'utf8',
+    );
+    const writeRes = await execCli(
+      [
+        'config',
+        'claude',
+        '--write',
+        '--out',
+        customOutPath,
+        '--name',
+        'bureauhaus-test',
+        '--cli-entry',
+        '/opt/bureauhaus/dist/index.js',
+        '--repo',
+        '/tmp/demo-repo',
+      ],
+      workDir,
+    );
+    expect(writeRes.code).toBe(0);
+    expect(writeRes.stdout.join('\n')).toContain(`Updated claude MCP config at ${customOutPath}`);
+    const writtenJson = JSON.parse(await fs.readFile(customOutPath, 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(writtenJson.mcpServers.existing).toEqual({ command: 'echo' });
+    expect(writtenJson.mcpServers['bureauhaus-test']).toEqual({
+      command: 'node',
+      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--repo', '/tmp/demo-repo'],
+    });
+
+    const badOutRes = await execCli(['config', 'claude', '--out', customOutPath], workDir);
+    expect(badOutRes.code).toBe(1);
+    expect(badOutRes.stderr.join('\n')).toContain('--out requires --write');
+
+    const serviceHelp = await execCli(['service', '--help'], workDir);
+    expect(serviceHelp.code).toBe(0);
+    expect(serviceHelp.stdout.join('\n')).toContain('Usage: bureauhaus service <subcommand>');
+
+    const serviceDryInstall = await execCli(['service', 'install', '--dry-run'], workDir);
+    expect(serviceDryInstall.code).toBe(0);
+    expect(serviceDryInstall.stderr).toEqual([]);
+    expect(serviceDryInstall.stdout.join('\n')).toContain('Dry run: would write');
+    expect(serviceDryInstall.stdout.join('\n')).toContain('serve');
+  });
 });

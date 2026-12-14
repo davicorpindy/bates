@@ -76,6 +76,7 @@ export interface ServiceCliOptions {
   uid?: number | undefined;
   cliEntryPath?: string | undefined;
   nodeExecPath?: string | undefined;
+  staticDir?: string | undefined;
   pathEnv?: string | undefined;
   execRunner?: ServiceExecRunner | undefined;
   fetchFn?: typeof fetch | undefined;
@@ -454,6 +455,7 @@ async function runServiceInstall(
     uid?: number | undefined;
     cliEntryPath: string;
     nodeExecPath: string;
+    staticDir?: string | undefined;
     pathEnv: string;
     execRunner: ServiceExecRunner;
     stdout: (line: string) => void;
@@ -491,9 +493,13 @@ async function runServiceInstall(
   const artifactsDir = values.artifacts
     ? path.resolve(context.cwd, values.artifacts)
     : path.join(context.paths.stateDir, 'artifacts');
-  const staticDir = values['static-dir']
-    ? path.resolve(context.cwd, values['static-dir'])
-    : undefined;
+  const rawStaticDir = values['static-dir'];
+  const staticDir =
+    rawStaticDir !== undefined
+      ? rawStaticDir.trim().length > 0
+        ? path.resolve(context.cwd, rawStaticDir)
+        : undefined
+      : context.staticDir;
 
   const rendered =
     context.platform === 'darwin'
@@ -755,6 +761,7 @@ export async function runServiceCommand(
         uid: options.uid,
         cliEntryPath,
         nodeExecPath,
+        staticDir: options.staticDir,
         pathEnv,
         execRunner,
         stdout,
