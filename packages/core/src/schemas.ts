@@ -395,6 +395,36 @@ export const BoardSnapshotCardSummarySchema = z.object({
   active_lease_agent_id: NonEmptyStringSchema.nullable(),
 });
 
+export const CardCommentSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  author_type: ActorTypeSchema,
+  author_id: NonEmptyStringSchema,
+  body: NonEmptyStringSchema,
+  kind: CommentKindSchema,
+  event_seq: z.number().int().min(1),
+  created_at: IsoTimestampSchema,
+});
+
+export const AgentInboxSchema = z.object({
+  card_version: z.number().int().min(1),
+  card_edited_since_claim: z.boolean(),
+  updated_title: NonEmptyStringSchema.optional(),
+  updated_description: z.string().optional(),
+  unread_human_comments: z.array(CardCommentSchema),
+  latest_feedback_seq: z.number().int().min(0),
+});
+
+export const PendingFeedbackCardSchema = z.object({
+  card_id: NonEmptyStringSchema,
+  title: NonEmptyStringSchema,
+  column: CardColumnSchema,
+  version: z.number().int().min(1),
+  unread_comment_count: z.number().int().min(0),
+  last_human_comment: z.string().nullable(),
+  needs_agent_sync: z.boolean(),
+});
+
 export const BoardSnapshotAgentSummarySchema = z.object({
   id: NonEmptyStringSchema,
   display_name: NonEmptyStringSchema,
@@ -410,6 +440,7 @@ export const BoardSnapshotOutputSchema = z.object({
   active_agents: z.array(BoardSnapshotAgentSummarySchema),
   latest_event_seq: z.number().int().min(0),
   truncated: z.boolean(),
+  pending_feedback_cards: z.array(PendingFeedbackCardSchema).optional(),
 });
 
 // 2. next_task
@@ -448,6 +479,7 @@ export const NextTaskOutputSchema = z.object({
     limit: z.number().int().min(0).nullable(),
     exceeded: z.boolean(),
   }),
+  pending_feedback_cards: z.array(PendingFeedbackCardSchema).optional(),
 });
 
 // 3. claim_task
@@ -485,6 +517,8 @@ export const HeartbeatInputSchema = z.object({
   extend_seconds: z.number().int().min(30).max(86400).optional(),
   latest_artifact_id: NonEmptyStringSchema.optional(),
   progress_note: NonEmptyStringSchema.optional(),
+  last_seen_seq: z.number().int().min(0).optional(),
+  ack_card_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 
@@ -496,6 +530,7 @@ export const HeartbeatOutputSchema = z.object({
   last_heartbeat_at: IsoTimestampSchema,
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   event_seq: z.number().int().min(1),
+  inbox: AgentInboxSchema.optional(),
 });
 
 // 5. post_progress
@@ -509,6 +544,8 @@ export const PostProgressInputSchema = z.object({
   percent_complete: z.number().min(0).max(100).optional(),
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
   metadata: z.record(z.unknown()).optional(),
+  last_seen_seq: z.number().int().min(0).optional(),
+  ack_card_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 
@@ -519,6 +556,7 @@ export const PostProgressOutputSchema = z.object({
   event_seq: z.number().int().min(1),
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   created_at: IsoTimestampSchema,
+  inbox: AgentInboxSchema.optional(),
 });
 
 // 6. comment
@@ -552,6 +590,8 @@ export const RequestReviewInputSchema = z.object({
   pr_url: NonEmptyStringSchema.optional(),
   receipt: ReceiptSubmissionSchema.optional(),
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
+  last_seen_seq: z.number().int().min(0).optional(),
+  ack_card_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 
@@ -575,6 +615,8 @@ export const CompleteTaskInputSchema = z.object({
   receipt: ReceiptSubmissionSchema,
   summary: NonEmptyStringSchema.optional(),
   pr_url: NonEmptyStringSchema.optional(),
+  last_seen_seq: z.number().int().min(0).optional(),
+  ack_card_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 

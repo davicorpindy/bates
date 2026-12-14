@@ -171,7 +171,7 @@ export function registerBureauhausTools(
     'board_snapshot',
     {
       description:
-        'Return a token-budgeted summary of board column counts, cards, active agents, and latest event sequence.',
+        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, and latest event sequence.',
       inputSchema: MCP_TOOL_SCHEMAS.board_snapshot.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.board_snapshot.output.shape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -186,7 +186,7 @@ export function registerBureauhausTools(
     'next_task',
     {
       description:
-        'Return unblocked, unclaimed ready cards in priority/rank order along with current agent/department WIP status.',
+        'Return unblocked, unclaimed ready cards in priority/rank order (boosting needs_agent_sync cards first) along with WIP status and pending_feedback_cards.',
       inputSchema: MCP_TOOL_SCHEMAS.next_task.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.next_task.output.shape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -215,7 +215,7 @@ export function registerBureauhausTools(
     'heartbeat',
     {
       description:
-        'Renew an active claim lease using its fencing token and optionally attach the latest artifact or progress note.',
+        'Renew an active claim lease, check inbox for operator edits or unread human comments (using last_seen_seq), and acknowledge card edits via ack_card_version.',
       inputSchema: MCP_TOOL_SCHEMAS.heartbeat.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.heartbeat.output.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -231,7 +231,7 @@ export function registerBureauhausTools(
     'post_progress',
     {
       description:
-        'Append a lease-fenced progress update and optional artifact references to the card event ledger.',
+        'Append a lease-fenced progress update, receive inbox feedback (unread human comments / card edits), and optionally acknowledge via ack_card_version.',
       inputSchema: MCP_TOOL_SCHEMAS.post_progress.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.post_progress.output.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -279,7 +279,7 @@ export function registerBureauhausTools(
     'request_review',
     {
       description:
-        'Move a claimed card into the review column with optional PR URL, summary, receipt, and artifact evidence.',
+        'Move a claimed card into review; fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
       inputSchema: MCP_TOOL_SCHEMAS.request_review.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.request_review.output.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -300,7 +300,7 @@ export function registerBureauhausTools(
     'complete_task',
     {
       description:
-        'Complete a claimed card with a verified proof-of-work receipt, closing the active lease and moving the card to done.',
+        'Complete a claimed card with a proof-of-work receipt; fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
       inputSchema: MCP_TOOL_SCHEMAS.complete_task.input.shape,
       outputSchema: MCP_TOOL_SCHEMAS.complete_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,

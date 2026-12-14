@@ -44,3 +44,17 @@ All subagents working in `/Users/walter/Projects/bureauhaus` MUST follow this co
 - **Cost-tiered models**: use cheap models (`flash` / `flash_lite`) by default for all subagents. Reserve `pro`/Neon strictly for visual/3D design (`t_008` Bayer `<DitherTransition>`, `t_016` hi-bit Pixel Studio art system) or frozen core architecture (`t_002`).
 - **Operator gates**: subagents and PMs MUST NEVER merge to `main`, create tags, publish releases, or override cutover gates without explicit operator approval (commit only on your assigned branch/worktree unless explicitly instructed otherwise).
 - **Kanban tracking**: track every task in `/Users/walter/Projects/bureauhaus-kanban` (verify with `sync_board.py --check`) until Wave 2b dogfood cutover (`t_012`), then via Bureauhaus MCP/CLI thereafter.
+
+## 7. Stable Role Personas & Two-Way Inbox
+
+- **Stable role `agent_id`s**: invoke Bureauhaus MCP tools using reusable role personas rather than ad-hoc one-off names:
+  - `core-engineer` — `@bureauhaus/core`, `export`, `policy`, `release`, `mcp`, `server`, `cli`
+  - `ui-engineer` — `@bureauhaus/web` Ops Board & UI views
+  - `qa-verifier` — end-to-end verification, contract tests, and receipt checks
+  - `iso-artist` — pixel art assets, isometric floor/desk sprites, and avatar palettes
+  - `release-engineer` — changelog synthesis, semver proposals, and release gating
+- **Ephemeral worker pairing**: pair each role `agent_id` with a fresh ephemeral `flash` worker (`session_id` unique per run; reserve `pro`/Neon strictly per Section 6).
+- **Two-way inbox loop**:
+  - Prioritize cards surfaced in `next_task.pending_feedback_cards` / `board_snapshot.pending_feedback_cards`.
+  - Inspect `inbox` returned by `heartbeat` and `post_progress` (`card_edited_since_claim`, `updated_title`, `updated_description`, `unread_human_comments`).
+  - Pass `last_seen_seq: inbox.latest_feedback_seq` and `ack_card_version: inbox.card_version` once operator changes are incorporated; `request_review` and `complete_task` reject unacknowledged operator edits with `CARD_UPDATED_ACK_REQUIRED` (`412`).

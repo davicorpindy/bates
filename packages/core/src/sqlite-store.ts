@@ -18,7 +18,7 @@ import {
   wipLimitExceededError,
 } from './errors.js';
 import { applyMigrations } from './migrations.js';
-import { EVENT_TYPES, ReceiptSubmissionSchema } from './schemas.js';
+import { CommentKindSchema, EVENT_TYPES, ReceiptSubmissionSchema } from './schemas.js';
 import type {
   AddDependencyInput,
   AdmissionAction,
@@ -37,6 +37,8 @@ import type {
   ProposeDecisionRecordInput,
   ReceiptVerificationResult,
   SaveIdempotencyRecordInput,
+  SendBackFeedbackInput,
+  SendBackFeedbackResult,
   Store,
   StoreDependencies,
   SweepExpiredLeasesResult,
@@ -51,6 +53,7 @@ import type {
 import type {
   ActorContext,
   AgentIdentity,
+  AgentInbox,
   Artifact,
   BoardMeta,
   BoardSnapshotAgentSummary,
@@ -59,6 +62,7 @@ import type {
   BoardSnapshotOutput,
   Card,
   CardColumn,
+  CardComment,
   CardDependency,
   ClaimTaskInput,
   ClaimTaskOutput,
@@ -79,6 +83,7 @@ import type {
   NextTaskCandidate,
   NextTaskInput,
   NextTaskOutput,
+  PendingFeedbackCard,
   PolicyRuleSummary,
   PostProgressInput,
   PostProgressOutput,
@@ -179,6 +184,10 @@ interface CardRow {
   max_reclaims: number;
   tags_json: string;
   metadata_json: string;
+  needs_agent_sync: number;
+  last_human_edit_version: number;
+  last_human_edit_seq: number;
+  last_agent_sync_seq: number;
   created_at: string;
   updated_at: string;
 }
@@ -193,6 +202,10 @@ interface LeaseRow {
   last_heartbeat_at: string;
   latest_artifact_id: string | null;
   status: Lease['status'];
+  claimed_card_version: number | null;
+  acked_card_version: number | null;
+  claim_seq: number | null;
+  acked_comment_seq: number;
   created_at: string;
 }
 
@@ -412,19 +425,28 @@ export class SqliteStore implements Store {
     return mapPlainObject(inserted);
   }
 
-  private getCardSync(id: string): Card | null {
+  private getCardRowSync(id: string): CardRow | null {
     const row = this.db
       .prepare('SELECT * FROM cards WHERE id = ?')
       .get(id) as CardRow | undefined;
+    return row ?? null;
+  }
+
+  private getCardRowOrThrowSync(id: string): CardRow {
+    const row = this.getCardRowSync(id);
+    if (!row) {
+      throw notFoundError(`Card not found: ${id}`, { card_id: id });
+    }
+    return row;
+  }
+
+  private getCardSync(id: string): Card | null {
+    const row = this.getCardRowSync(id);
     return row ? mapCardRow(row) : null;
   }
 
   private getCardOrThrowSync(id: string): Card {
-    const card = this.getCardSync(id);
-    if (!card) {
-      throw notFoundError(`Card not found: ${id}`, { card_id: id });
-    }
-    return card;
+    return mapCardRow(this.getCardRowOrThrowSync(id));
   }
 
   private listAllDependenciesSync(): CardDependency[] {
@@ -514,20 +536,266 @@ export class SqliteStore implements Store {
     return blocked;
   }
 
-  private getActiveLeaseSync(cardId: string): Lease | null {
+  private getActiveLeaseRowSync(cardId: string): LeaseRow | null {
     const row = this.db
       .prepare("SELECT * FROM leases WHERE card_id = ? AND status = 'active'")
       .get(cardId) as LeaseRow | undefined;
+    return row ?? null;
+  }
+
+  private getActiveLeaseSync(cardId: string): Lease | null {
+    const row = this.getActiveLeaseRowSync(cardId);
     return row ? mapLeaseRow(row) : null;
   }
 
-  private validateActiveLeaseTokenSync(
+  private parseCommentFromEvent(row: EventRecord): CardComment {
+    let payload: { body?: unknown; kind?: unknown } = {};
+    try {
+      payload = JSON.parse(row.payload_json) as { body?: unknown; kind?: unknown };
+    } catch {
+      payload = {};
+    }
+    const parsedKind = CommentKindSchema.safeParse(payload.kind);
+    return {
+      id: row.id,
+      card_id: row.entity_id,
+      author_type: row.actor_type,
+      author_id: row.actor_id,
+      body: typeof payload.body === 'string' && payload.body.length > 0 ? payload.body : '(empty)',
+      kind: parsedKind.success ? parsedKind.data : 'note',
+      event_seq: row.seq,
+      created_at: row.created_at,
+    };
+  }
+
+  private listCardCommentsSync(
+    cardId: string,
+    sinceSeq?: number,
+    authorType?: ActorContext['actor_type'],
+  ): CardComment[] {
+    const clauses = [
+      "entity_type = 'card'",
+      'entity_id = ?',
+      'event_type = ?',
+    ];
+    const params: SQLInputValue[] = [cardId, EVENT_TYPES.CARD_COMMENTED];
+    if (sinceSeq !== undefined && sinceSeq > 0) {
+      clauses.push('seq > ?');
+      params.push(sinceSeq);
+    }
+    if (authorType !== undefined) {
+      clauses.push('actor_type = ?');
+      params.push(authorType);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC`)
+      .all(...params) as unknown as EventRecord[];
+    return rows.map((row) => this.parseCommentFromEvent(mapPlainObject(row)));
+  }
+
+  private syncLeaseAckAndBuildInboxInTx(
+    cardRow: CardRow,
+    leaseRow: LeaseRow,
+    ackCardVersion?: number,
+    lastSeenSeq?: number,
+  ): AgentInbox {
+    let ackedCardVersion =
+      leaseRow.acked_card_version ?? leaseRow.claimed_card_version ?? cardRow.version;
+    if (ackCardVersion !== undefined && ackCardVersion <= cardRow.version) {
+      ackedCardVersion = ackCardVersion;
+      this.db
+        .prepare('UPDATE leases SET acked_card_version = ? WHERE id = ?')
+        .run(ackedCardVersion, leaseRow.id);
+    }
+
+    if (lastSeenSeq !== undefined) {
+      const nextAckedCommentSeq = Math.max(leaseRow.acked_comment_seq, lastSeenSeq);
+      this.db
+        .prepare('UPDATE leases SET acked_comment_seq = ? WHERE id = ?')
+        .run(nextAckedCommentSeq, leaseRow.id);
+    }
+
+    const leaseStartSeq = leaseRow.claim_seq ?? 0;
+    const sinceSeq = Math.max(leaseStartSeq, lastSeenSeq ?? 0);
+    const unreadHumanComments = this.listCardCommentsSync(cardRow.id, sinceSeq, 'user');
+
+    const cardEditedSinceClaim =
+      leaseRow.claimed_card_version !== null &&
+      cardRow.last_human_edit_version > ackedCardVersion;
+
+    const latestCommentSeq =
+      unreadHumanComments.length > 0
+        ? unreadHumanComments[unreadHumanComments.length - 1]!.event_seq
+        : 0;
+    const latestHumanEditSeq = cardEditedSinceClaim ? cardRow.last_human_edit_seq : 0;
+
+    return {
+      card_version: cardRow.version,
+      card_edited_since_claim: cardEditedSinceClaim,
+      ...(cardEditedSinceClaim
+        ? {
+            updated_title: cardRow.title,
+            updated_description: cardRow.description,
+          }
+        : {}),
+      unread_human_comments: unreadHumanComments,
+      latest_feedback_seq: Math.max(latestCommentSeq, latestHumanEditSeq),
+    };
+  }
+
+  private assertCardAckedForSubmitSync(
+    cardRow: CardRow,
+    leaseRow: LeaseRow,
+    ackCardVersion?: number,
+    lastSeenSeq?: number,
+  ): void {
+    const claimedVersion = leaseRow.claimed_card_version ?? cardRow.version;
+    const ackedVersion = leaseRow.acked_card_version ?? claimedVersion;
+    const humanEditedAfterClaim = cardRow.last_human_edit_version > claimedVersion;
+    if (!humanEditedAfterClaim) {
+      return;
+    }
+
+    const humanEditedSinceAck = cardRow.last_human_edit_version > ackedVersion;
+    const explicitWrongAck =
+      ackCardVersion !== undefined && ackCardVersion !== cardRow.version;
+    const ackedNow = ackCardVersion === cardRow.version;
+
+    if (explicitWrongAck || (humanEditedSinceAck && !ackedNow)) {
+      const leaseStartSeq = leaseRow.claim_seq ?? 0;
+      const sinceSeq = Math.max(leaseStartSeq, lastSeenSeq ?? 0);
+      const unreadHumanComments = this.listCardCommentsSync(
+        cardRow.id,
+        sinceSeq,
+        'user',
+      );
+      throw versionConflictError(
+        'Card was updated by operator; acknowledge latest card version and human comments before submitting',
+        {
+          reason: 'CARD_UPDATED_ACK_REQUIRED',
+          card_id: cardRow.id,
+          card_version: cardRow.version,
+          unread_human_comments: unreadHumanComments,
+        },
+      );
+    }
+  }
+
+  private recordSubmitAckInTx(
+    cardRow: CardRow,
+    leaseRow: LeaseRow,
+    ackCardVersion?: number,
+    lastSeenSeq?: number,
+  ): void {
+    if (ackCardVersion !== undefined && ackCardVersion === cardRow.version) {
+      this.db
+        .prepare('UPDATE leases SET acked_card_version = ? WHERE id = ?')
+        .run(ackCardVersion, leaseRow.id);
+    }
+    if (lastSeenSeq !== undefined) {
+      const nextAckedCommentSeq = Math.max(leaseRow.acked_comment_seq, lastSeenSeq);
+      this.db
+        .prepare('UPDATE leases SET acked_comment_seq = ? WHERE id = ?')
+        .run(nextAckedCommentSeq, leaseRow.id);
+    }
+  }
+
+  private computePendingFeedbackCardsSync(filter?: {
+    department?: string | undefined;
+    repo?: string | undefined;
+    target_release?: string | undefined;
+  }): PendingFeedbackCard[] {
+    const clauses = [`"column" IN ('ready', 'in_progress')`];
+    const params: SQLInputValue[] = [];
+    if (filter?.department !== undefined) {
+      clauses.push('department = ?');
+      params.push(filter.department);
+    }
+    if (filter?.repo !== undefined) {
+      clauses.push('repo = ?');
+      params.push(filter.repo);
+    }
+    if (filter?.target_release !== undefined) {
+      clauses.push('target_release = ?');
+      params.push(filter.target_release);
+    }
+
+    const cardRows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE ${clauses.join(' AND ')} ORDER BY rank ASC, created_at ASC, id ASC`,
+      )
+      .all(...params) as unknown as CardRow[];
+
+    const activeLeaseRows = this.db
+      .prepare("SELECT * FROM leases WHERE status = 'active'")
+      .all() as unknown as LeaseRow[];
+    const activeLeaseByCard = new Map<string, LeaseRow>(
+      activeLeaseRows.map((l) => [l.card_id, l]),
+    );
+
+    const results: Array<{
+      item: PendingFeedbackCard;
+      priority: Priority;
+      rank: string;
+    }> = [];
+
+    for (const cardRow of cardRows) {
+      const leaseRow = activeLeaseByCard.get(cardRow.id);
+      const sinceSeq =
+        cardRow.column === 'in_progress' && leaseRow
+          ? Math.max(leaseRow.claim_seq ?? 0, leaseRow.acked_comment_seq)
+          : cardRow.last_agent_sync_seq;
+
+      const unreadComments = this.listCardCommentsSync(cardRow.id, sinceSeq, 'user');
+      const needsAgentSync = cardRow.needs_agent_sync === 1;
+      if (!needsAgentSync && unreadComments.length === 0) {
+        continue;
+      }
+
+      const lastComment =
+        unreadComments.length > 0
+          ? unreadComments[unreadComments.length - 1]!.body
+          : null;
+
+      results.push({
+        item: {
+          card_id: cardRow.id,
+          title: cardRow.title,
+          column: cardRow.column,
+          version: cardRow.version,
+          unread_comment_count: unreadComments.length,
+          last_human_comment: lastComment,
+          needs_agent_sync: needsAgentSync,
+        },
+        priority: cardRow.priority,
+        rank: cardRow.rank,
+      });
+    }
+
+    results.sort((a, b) => {
+      if (a.item.needs_agent_sync !== b.item.needs_agent_sync) {
+        return a.item.needs_agent_sync ? -1 : 1;
+      }
+      if (a.item.unread_comment_count !== b.item.unread_comment_count) {
+        return b.item.unread_comment_count - a.item.unread_comment_count;
+      }
+      const pDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (pDiff !== 0) {
+        return pDiff;
+      }
+      return a.rank.localeCompare(b.rank);
+    });
+
+    return results.map((r) => r.item);
+  }
+
+  private validateActiveLeaseRowTokenSync(
     cardId: string,
     leaseToken: number,
     agentId: string,
     nowIso: string,
-  ): Lease {
-    const activeLease = this.getActiveLeaseSync(cardId);
+  ): LeaseRow {
+    const activeLease = this.getActiveLeaseRowSync(cardId);
     if (!activeLease) {
       const newerLease = this.db
         .prepare('SELECT 1 AS present FROM leases WHERE card_id = ? AND lease_token > ? LIMIT 1')
@@ -579,6 +847,17 @@ export class SqliteStore implements Store {
     }
 
     return activeLease;
+  }
+
+  private validateActiveLeaseTokenSync(
+    cardId: string,
+    leaseToken: number,
+    agentId: string,
+    nowIso: string,
+  ): Lease {
+    return mapLeaseRow(
+      this.validateActiveLeaseRowTokenSync(cardId, leaseToken, agentId, nowIso),
+    );
   }
 
   private ensureArtifactExistsSync(artifactId: string): void {
@@ -918,6 +1197,11 @@ export class SqliteStore implements Store {
     ).map(mapPlainObject);
 
     const latestEventSeq = await this.getLatestEventSeq();
+    const pendingFeedbackCards = this.computePendingFeedbackCardsSync({
+      department: query.department,
+      repo: query.repo,
+      target_release: query.target_release,
+    });
 
     const output: BoardSnapshotOutput = {
       counts,
@@ -926,6 +1210,9 @@ export class SqliteStore implements Store {
       active_agents: agentRows,
       latest_event_seq: latestEventSeq,
       truncated,
+      ...(pendingFeedbackCards.length > 0
+        ? { pending_feedback_cards: pendingFeedbackCards }
+        : {}),
     };
 
     if (query.max_tokens !== undefined) {
@@ -1213,6 +1500,26 @@ export class SqliteStore implements Store {
         created_at: nowIso,
       });
 
+      if (actor.actor_type === 'user') {
+        const activeLease = this.getActiveLeaseSync(updatedCard.id);
+        const markNeedsSync =
+          !activeLease &&
+          (existing.column === 'review' ||
+            existing.column === 'in_progress' ||
+            existing.column === 'blocked')
+            ? 1
+            : updatedRow.needs_agent_sync;
+        this.db
+          .prepare(
+            `UPDATE cards
+             SET last_human_edit_version = ?,
+                 last_human_edit_seq = ?,
+                 needs_agent_sync = ?
+             WHERE id = ?`,
+          )
+          .run(updatedCard.version, event.seq, markNeedsSync, updatedCard.id);
+      }
+
       const result: UpdateCardResult = { card: updatedCard, event };
       this.saveIdempotencyInTx(
         input.idempotency_key,
@@ -1407,6 +1714,18 @@ export class SqliteStore implements Store {
       priority: input.priority,
     });
 
+    const syncRows = this.db
+      .prepare('SELECT id FROM cards WHERE "column" = \'ready\' AND needs_agent_sync = 1')
+      .all() as Array<{ id: string }>;
+    if (syncRows.length > 0) {
+      const syncCardIds = new Set(syncRows.map((r) => r.id));
+      readyCards.sort((a, b) => {
+        const aSync = syncCardIds.has(a.id) ? 0 : 1;
+        const bSync = syncCardIds.has(b.id) ? 0 : 1;
+        return aSync - bSync;
+      });
+    }
+
     const limit = input.limit ?? 5;
     const selected = readyCards.slice(0, limit);
     const deps = this.listAllDependenciesSync();
@@ -1448,6 +1767,12 @@ export class SqliteStore implements Store {
       }
     }
 
+    const pendingFeedbackCards = this.computePendingFeedbackCardsSync({
+      department: input.department,
+      repo: input.repo,
+      target_release: input.target_release,
+    });
+
     return {
       candidates,
       total_ready: readyCards.length,
@@ -1456,6 +1781,9 @@ export class SqliteStore implements Store {
         limit: DEFAULT_AGENT_WIP_LIMIT,
         exceeded: agentActiveCount >= DEFAULT_AGENT_WIP_LIMIT || deptExceeded,
       },
+      ...(pendingFeedbackCards.length > 0
+        ? { pending_feedback_cards: pendingFeedbackCards }
+        : {}),
     };
   }
 
@@ -1638,6 +1966,7 @@ export class SqliteStore implements Store {
         .prepare(
           `UPDATE cards
            SET "column" = 'in_progress',
+               needs_agent_sync = 0,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -1676,6 +2005,20 @@ export class SqliteStore implements Store {
         }),
         created_at: nowIso,
       });
+
+      this.db
+        .prepare(
+          `UPDATE leases
+           SET claimed_card_version = ?,
+               acked_card_version = ?,
+               claim_seq = ?
+           WHERE id = ?`,
+        )
+        .run(afterCard.version, afterCard.version, event.seq, leaseId);
+
+      this.db
+        .prepare('UPDATE cards SET last_agent_sync_seq = ? WHERE id = ?')
+        .run(event.seq, card.id);
 
       const result: ClaimTaskOutput = {
         card_id: card.id,
@@ -1723,15 +2066,16 @@ export class SqliteStore implements Store {
         return txCached;
       }
 
-      this.getCardOrThrowSync(input.card_id);
+      const cardRow = this.getCardRowOrThrowSync(input.card_id);
       const now = this.now();
       const nowIso = now.toISOString();
-      const lease = this.validateActiveLeaseTokenSync(
+      const leaseRow = this.validateActiveLeaseRowTokenSync(
         input.card_id,
         input.lease_token,
         input.agent_id,
         nowIso,
       );
+      const lease = mapLeaseRow(leaseRow);
 
       let latestArtifactId = lease.latest_artifact_id;
       if (input.latest_artifact_id !== undefined) {
@@ -1753,6 +2097,13 @@ export class SqliteStore implements Store {
            WHERE id = ?`,
         )
         .run(leaseExpiresAt, nowIso, latestArtifactId, lease.id);
+
+      const inbox = this.syncLeaseAckAndBuildInboxInTx(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
 
       this.db
         .prepare(
@@ -1789,6 +2140,7 @@ export class SqliteStore implements Store {
         last_heartbeat_at: nowIso,
         latest_artifact_id: latestArtifactId,
         event_seq: event.seq,
+        inbox,
       };
 
       this.saveIdempotencyInTx(
@@ -1824,14 +2176,15 @@ export class SqliteStore implements Store {
         return txCached;
       }
 
-      this.getCardOrThrowSync(input.card_id);
+      const cardRow = this.getCardRowOrThrowSync(input.card_id);
       const nowIso = this.nowIso();
-      const lease = this.validateActiveLeaseTokenSync(
+      const leaseRow = this.validateActiveLeaseRowTokenSync(
         input.card_id,
         input.lease_token,
         input.agent_id,
         nowIso,
       );
+      const lease = mapLeaseRow(leaseRow);
 
       let latestArtifactId = lease.latest_artifact_id;
       const artifactIds = input.artifact_ids ?? [];
@@ -1847,6 +2200,13 @@ export class SqliteStore implements Store {
             .run(latestArtifactId, lease.id);
         }
       }
+
+      const inbox = this.syncLeaseAckAndBuildInboxInTx(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
 
       this.db
         .prepare(
@@ -1887,6 +2247,7 @@ export class SqliteStore implements Store {
         event_seq: event.seq,
         latest_artifact_id: latestArtifactId,
         created_at: event.created_at,
+        inbox,
       };
 
       this.saveIdempotencyInTx(
@@ -1964,6 +2325,151 @@ export class SqliteStore implements Store {
     });
   }
 
+  async listCardComments(cardId: string, sinceSeq?: number): Promise<CardComment[]> {
+    this.getCardOrThrowSync(cardId);
+    return this.listCardCommentsSync(cardId, sinceSeq);
+  }
+
+  async sendBackWithFeedback(
+    input: SendBackFeedbackInput,
+    actor: ActorContext,
+  ): Promise<SendBackFeedbackResult> {
+    if (input.body.trim().length === 0) {
+      throw validationError('Feedback body must be non-empty', {
+        card_id: input.card_id,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<SendBackFeedbackResult>(
+      input.idempotency_key,
+      'send_back_feedback',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<SendBackFeedbackResult>(
+        input.idempotency_key,
+        'send_back_feedback',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const card = this.getCardOrThrowSync(input.card_id);
+      if (
+        input.expected_version !== undefined &&
+        card.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${card.id}' version mismatch: expected ${input.expected_version}, actual ${card.version}`,
+          {
+            card_id: card.id,
+            expected_version: input.expected_version,
+            actual_version: card.version,
+          },
+        );
+      }
+
+      if (
+        card.column !== 'review' &&
+        card.column !== 'blocked' &&
+        card.column !== 'in_progress' &&
+        card.column !== 'ready'
+      ) {
+        throw policyDeniedError(
+          `Card '${card.id}' in column '${card.column}' cannot be sent back with feedback`,
+          { card_id: card.id, column: card.column },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      const activeLease = this.getActiveLeaseSync(card.id);
+      if (activeLease) {
+        this.db
+          .prepare("UPDATE leases SET status = 'released' WHERE id = ?")
+          .run(activeLease.id);
+        this.releaseAgentFromCardInTx(activeLease.agent_id, card.id, nowIso);
+      }
+
+      const commentEvent = this.appendEventInTx({
+        event_type: EVENT_TYPES.CARD_COMMENTED,
+        entity_type: 'card',
+        entity_id: card.id,
+        actor,
+        idempotency_key: null,
+        before_json: null,
+        after_json: null,
+        payload_json: JSON.stringify({
+          body: input.body,
+          kind: 'review_note',
+          artifact_ids: [],
+        }),
+        created_at: nowIso,
+      });
+
+      const updatedRow = this.db
+        .prepare(
+          `UPDATE cards
+           SET "column" = 'ready',
+               needs_agent_sync = 1,
+               last_human_edit_version = version + 1,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND version = ?
+           RETURNING *`,
+        )
+        .get(nowIso, card.id, card.version) as unknown as CardRow | undefined;
+
+      if (!updatedRow) {
+        throw versionConflictError(`Card '${card.id}' updated concurrently`, {
+          card_id: card.id,
+        });
+      }
+
+      const afterCard = mapCardRow(updatedRow);
+      const moveEvent = this.appendEventInTx({
+        event_type: EVENT_TYPES.CARD_MOVED,
+        entity_type: 'card',
+        entity_id: card.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(card),
+        after_json: JSON.stringify(afterCard),
+        payload_json: JSON.stringify({
+          from_column: card.column,
+          to_column: 'ready',
+          reason: 'feedback',
+          comment_event_id: commentEvent.id,
+          released_lease_token: activeLease?.lease_token ?? null,
+        }),
+        created_at: nowIso,
+      });
+
+      this.db
+        .prepare('UPDATE cards SET last_human_edit_seq = ? WHERE id = ?')
+        .run(moveEvent.seq, card.id);
+
+      const comment = this.parseCommentFromEvent(commentEvent);
+      const result: SendBackFeedbackResult = {
+        card: afterCard,
+        comment,
+        event_seq: moveEvent.seq,
+      };
+
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'send_back_feedback',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+
+      return result;
+    });
+  }
+
   async requestReview(
     input: RequestReviewInput,
     actor: ActorContext,
@@ -1976,7 +2482,8 @@ export class SqliteStore implements Store {
       return cached;
     }
 
-    const preCard = this.getCardOrThrowSync(input.card_id);
+    const preCardRow = this.getCardRowOrThrowSync(input.card_id);
+    const preCard = mapCardRow(preCardRow);
     if (
       input.expected_version !== undefined &&
       preCard.version !== input.expected_version
@@ -1991,11 +2498,17 @@ export class SqliteStore implements Store {
       );
     }
 
-    this.validateActiveLeaseTokenSync(
+    const preLeaseRow = this.validateActiveLeaseRowTokenSync(
       input.card_id,
       input.lease_token,
       input.agent_id,
       this.nowIso(),
+    );
+    this.assertCardAckedForSubmitSync(
+      preCardRow,
+      preLeaseRow,
+      input.ack_card_version,
+      input.last_seen_seq,
     );
 
     let parsedReceipt: ReceiptSubmission | undefined;
@@ -2045,7 +2558,8 @@ export class SqliteStore implements Store {
         return txCached;
       }
 
-      const card = this.getCardOrThrowSync(input.card_id);
+      const cardRow = this.getCardRowOrThrowSync(input.card_id);
+      const card = mapCardRow(cardRow);
       if (
         input.expected_version !== undefined &&
         card.version !== input.expected_version
@@ -2061,11 +2575,24 @@ export class SqliteStore implements Store {
       }
 
       const nowIso = this.nowIso();
-      const lease = this.validateActiveLeaseTokenSync(
+      const leaseRow = this.validateActiveLeaseRowTokenSync(
         input.card_id,
         input.lease_token,
         input.agent_id,
         nowIso,
+      );
+      const lease = mapLeaseRow(leaseRow);
+      this.assertCardAckedForSubmitSync(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
+      this.recordSubmitAckInTx(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
       );
 
       let receiptId: string | null = null;
@@ -2219,7 +2746,8 @@ export class SqliteStore implements Store {
       return cached;
     }
 
-    const preCard = this.getCardOrThrowSync(input.card_id);
+    const preCardRow = this.getCardRowOrThrowSync(input.card_id);
+    const preCard = mapCardRow(preCardRow);
     if (
       input.expected_version !== undefined &&
       preCard.version !== input.expected_version
@@ -2234,11 +2762,17 @@ export class SqliteStore implements Store {
       );
     }
 
-    this.validateActiveLeaseTokenSync(
+    const preLeaseRow = this.validateActiveLeaseRowTokenSync(
       input.card_id,
       input.lease_token,
       input.agent_id,
       this.nowIso(),
+    );
+    this.assertCardAckedForSubmitSync(
+      preCardRow,
+      preLeaseRow,
+      input.ack_card_version,
+      input.last_seen_seq,
     );
 
     if (
@@ -2300,7 +2834,8 @@ export class SqliteStore implements Store {
         return txCached;
       }
 
-      const card = this.getCardOrThrowSync(input.card_id);
+      const cardRow = this.getCardRowOrThrowSync(input.card_id);
+      const card = mapCardRow(cardRow);
       if (
         input.expected_version !== undefined &&
         card.version !== input.expected_version
@@ -2316,11 +2851,24 @@ export class SqliteStore implements Store {
       }
 
       const nowIso = this.nowIso();
-      const lease = this.validateActiveLeaseTokenSync(
+      const leaseRow = this.validateActiveLeaseRowTokenSync(
         input.card_id,
         input.lease_token,
         input.agent_id,
         nowIso,
+      );
+      const lease = mapLeaseRow(leaseRow);
+      this.assertCardAckedForSubmitSync(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
+      this.recordSubmitAckInTx(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
       );
 
       const receipt = this.insertReceiptInTx(

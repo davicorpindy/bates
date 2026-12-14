@@ -11,6 +11,7 @@ import {
   ActorContextSchema,
   BoardSnapshotInputSchema,
   CardColumnSchema,
+  CommentKindSchema,
   DecisionStatusSchema,
   PrioritySchema,
   SemverBumpSchema,
@@ -18,6 +19,7 @@ import {
   isBureauhausError,
   type ActorContext,
   type BoardSnapshotInput,
+  type CardComment,
   type CreateCardInput,
   type Decision,
   type DecisionStatus,
@@ -132,6 +134,21 @@ const UpdateCardBodySchema = z.object({
   max_reclaims: z.number().int().min(0).optional(),
   tags: z.array(z.string().min(1)).optional(),
   metadata_json: z.string().optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const CreateCommentBodySchema = z.object({
+  body: z.string().min(1),
+  kind: CommentKindSchema.optional(),
+  artifact_ids: z.array(z.string().min(1)).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const SendBackFeedbackBodySchema = z.object({
+  body: z.string().min(1),
+  expected_version: z.number().int().min(1).optional(),
   idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
 });
@@ -655,6 +672,106 @@ export function createBureauhausServer(
       const cardId = decodePathParam(receiptsMatch[1]);
       const receipts = await options.store.listReceipts(cardId);
       sendJson(res, 200, receipts);
+      return;
+    }
+
+    const commentsMatch = /^\/api\/cards\/([^/]+)\/comments$/.exec(pathname);
+    if (commentsMatch && commentsMatch[1]) {
+      const cardId = decodePathParam(commentsMatch[1]);
+      if (method === 'GET') {
+        const sinceSeq = parseOptionalIntParam(
+          requestUrl.searchParams.get('since_seq'),
+          'since_seq',
+        );
+        if (sinceSeq !== undefined && sinceSeq < 0) {
+          throw errors.validation('Query parameter "since_seq" must be >= 0', {
+            since_seq: sinceSeq,
+          });
+        }
+        await options.store.getCardOrThrow(cardId);
+        const comments = await options.store.listCardComments(cardId, sinceSeq);
+        sendJson(res, 200, { comments });
+        return;
+      }
+      if (method === 'POST') {
+        const rawBody = await readJsonBody(req, maxBodyBytes);
+        const parsed = CreateCommentBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw errors.validation(
+            'Invalid card comment payload',
+            formatZodIssues(parsed.error),
+          );
+        }
+        const effectiveActor = parsed.data.actor ?? defaultActor;
+        const seqBefore = await options.store.getLatestEventSeq();
+        const result = await options.store.commentOnCard(
+          {
+            card_id: cardId,
+            body: parsed.data.body,
+            ...(parsed.data.kind !== undefined ? { kind: parsed.data.kind } : {}),
+            ...(parsed.data.artifact_ids !== undefined
+              ? { artifact_ids: parsed.data.artifact_ids }
+              : {}),
+            ...(parsed.data.idempotency_key !== undefined
+              ? { idempotency_key: parsed.data.idempotency_key }
+              : {}),
+          },
+          effectiveActor,
+        );
+        const newEvents = await options.store.listEventsSince(seqBefore);
+        for (const event of newEvents) {
+          if (event.seq <= result.event_seq) {
+            sseHub.broadcast(event);
+          }
+        }
+        const comment: CardComment = {
+          id: result.event_id,
+          card_id: result.card_id,
+          author_type: effectiveActor.actor_type,
+          author_id: effectiveActor.actor_id,
+          body: parsed.data.body,
+          kind: parsed.data.kind ?? 'note',
+          event_seq: result.event_seq,
+          created_at: result.created_at,
+        };
+        sendJson(res, 201, { ...result, comment });
+        return;
+      }
+    }
+
+    const feedbackMatch = /^\/api\/cards\/([^/]+)\/feedback$/.exec(pathname);
+    if (method === 'POST' && feedbackMatch && feedbackMatch[1]) {
+      const cardId = decodePathParam(feedbackMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = SendBackFeedbackBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid card feedback payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const effectiveActor = parsed.data.actor ?? defaultActor;
+      const seqBefore = await options.store.getLatestEventSeq();
+      const result = await options.store.sendBackWithFeedback(
+        {
+          card_id: cardId,
+          body: parsed.data.body,
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        effectiveActor,
+      );
+      const newEvents = await options.store.listEventsSince(seqBefore);
+      for (const event of newEvents) {
+        if (event.seq <= result.event_seq) {
+          sseHub.broadcast(event);
+        }
+      }
+      sendJson(res, 200, result);
       return;
     }
 

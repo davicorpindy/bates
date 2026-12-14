@@ -17,6 +17,7 @@ import {
   type BoardSnapshotOutput,
   type Card,
   type CardColumn,
+  type CardComment,
   type CardDependency,
   type ClaimTaskInput,
   type ClaimTaskOutput,
@@ -57,6 +58,8 @@ import {
   type RequestReviewInput,
   type RequestReviewOutput,
   type SaveIdempotencyRecordInput,
+  type SendBackFeedbackInput,
+  type SendBackFeedbackResult,
   type Store,
   type SweepExpiredLeasesResult,
   type UpdateCardInput,
@@ -440,6 +443,46 @@ class MemoryServerStore implements Store {
     _input: CommentCardInput,
     _actor: ActorContext,
   ): Promise<CommentOutput> {
+    throw errors.validation('Not implemented in MemoryServerStore');
+  }
+
+  async listCardComments(
+    cardId: string,
+    sinceSeq?: number,
+  ): Promise<CardComment[]> {
+    if (!this.cards.has(cardId)) {
+      throw errors.notFound(`Card not found: ${cardId}`);
+    }
+    return this.events
+      .filter(
+        (e) =>
+          e.entity_type === 'card' &&
+          e.entity_id === cardId &&
+          e.event_type === EVENT_TYPES.CARD_COMMENTED &&
+          (sinceSeq === undefined || e.seq > sinceSeq),
+      )
+      .map((e) => {
+        const payload = JSON.parse(e.payload_json) as {
+          body?: string;
+          kind?: CardComment['kind'];
+        };
+        return {
+          id: e.id,
+          card_id: e.entity_id,
+          author_type: e.actor_type,
+          author_id: e.actor_id,
+          body: payload.body ?? '',
+          kind: payload.kind ?? 'note',
+          event_seq: e.seq,
+          created_at: e.created_at,
+        };
+      });
+  }
+
+  async sendBackWithFeedback(
+    _input: SendBackFeedbackInput,
+    _actor: ActorContext,
+  ): Promise<SendBackFeedbackResult> {
     throw errors.validation('Not implemented in MemoryServerStore');
   }
 
