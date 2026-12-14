@@ -578,6 +578,7 @@ export function detectInstallMode(cwd?: string): InstallMode {
 }
 
 const UNSAFE_WINDOWS_SHELL_ARG_PATTERN = /[&|<>^%!"';`\r\n]/;
+const UPDATE_STEPS_SCRIPT_RELATIVE_PATH = path.join('scripts', 'update-steps.mjs');
 const MANUAL_GIT_CLONE_UPDATE_HINT =
   'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli`.';
 
@@ -744,6 +745,60 @@ function parsePorcelainStatusPaths(stdout: string): string[] {
   return paths;
 }
 
+async function runFallbackGitClonePostPullSteps(params: {
+  runCmd: CommandRunner;
+  npmCmd: string;
+  repoCwd: string;
+  noLink: boolean;
+  stdout: (line: string) => void;
+  stderr: (line: string) => void;
+  warnings: string[];
+}): Promise<{ exitCode: number; linked: boolean }> {
+  const { runCmd, npmCmd, repoCwd, noLink, stdout, stderr, warnings } = params;
+  const steps: ReadonlyArray<[string, string[]]> = [
+    [npmCmd, ['install']],
+    [npmCmd, ['run', 'build']],
+    [npmCmd, ['run', 'build:web']],
+  ];
+
+  for (const [cmd, args] of steps) {
+    stdout(`Running: ${cmd} ${args.join(' ')}`);
+    const res = await runCmd(cmd, args, repoCwd);
+    if (res.exitCode !== 0) {
+      const detail = res.stderr.trim() || res.stdout.trim() || 'command failed';
+      stderr(`Update step failed (${cmd} ${args.join(' ')}): ${detail}`);
+      if (isSpawnFailureDetail(detail)) {
+        stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+      }
+      return { exitCode: res.exitCode || 1, linked: false };
+    }
+  }
+
+  let linked = false;
+  if (!noLink) {
+    stdout(`Running: ${npmCmd} link --workspace=${NPM_PACKAGE_NAME}`);
+    const linkRes = await runCmd(
+      npmCmd,
+      ['link', `--workspace=${NPM_PACKAGE_NAME}`],
+      repoCwd,
+    );
+    if (linkRes.exitCode !== 0) {
+      const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.`;
+      warnings.push(warning);
+      stderr(warning);
+      const linkDetail = linkRes.stderr.trim() || linkRes.stdout.trim();
+      if (isSpawnFailureDetail(linkDetail)) {
+        warnings.push(MANUAL_GIT_CLONE_UPDATE_HINT);
+        stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
+      }
+    } else {
+      linked = true;
+    }
+  }
+
+  return { exitCode: 0, linked };
+}
+
 /**
  * Runs `bureauhaus update [--check] [--no-link] [--no-restart]` across git-clone and npm installs.
  */
@@ -889,46 +944,65 @@ export async function runSelfUpdate(
       }
     }
 
-    const steps: ReadonlyArray<[string, string[]]> = [
-      ['git', ['pull', '--ff-only']],
-      [npmCmd, ['install']],
-      [npmCmd, ['run', 'build']],
-      [npmCmd, ['run', 'build:web']],
-    ];
-
-    for (const [cmd, args] of steps) {
-      stdout(`Running: ${cmd} ${args.join(' ')}`);
-      const res = await runCmd(cmd, args, repoCwd);
-      if (res.exitCode !== 0) {
-        const detail = res.stderr.trim() || res.stdout.trim() || 'command failed';
-        stderr(`Update step failed (${cmd} ${args.join(' ')}): ${detail}`);
-        if (isSpawnFailureDetail(detail)) {
-          stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
-        }
-        return { exitCode: res.exitCode || 1, mode, check, updated: false };
+    stdout('Running: git pull --ff-only');
+    const pullRes = await runCmd('git', ['pull', '--ff-only'], repoCwd);
+    if (pullRes.exitCode !== 0) {
+      const detail = pullRes.stderr.trim() || pullRes.stdout.trim() || 'command failed';
+      stderr(`Update step failed (git pull --ff-only): ${detail}`);
+      if (isSpawnFailureDetail(detail)) {
+        stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
       }
+      return { exitCode: pullRes.exitCode || 1, mode, check, updated: false };
     }
 
     let linked = false;
-    if (!options.noLink) {
-      stdout(`Running: ${npmCmd} link --workspace=${NPM_PACKAGE_NAME}`);
-      const linkRes = await runCmd(
-        npmCmd,
-        ['link', `--workspace=${NPM_PACKAGE_NAME}`],
-        repoCwd,
-      );
-      if (linkRes.exitCode !== 0) {
-        const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.`;
-        warnings.push(warning);
-        stderr(warning);
-        const linkDetail = linkRes.stderr.trim() || linkRes.stdout.trim();
-        if (isSpawnFailureDetail(linkDetail)) {
-          warnings.push(MANUAL_GIT_CLONE_UPDATE_HINT);
+    const updateStepsScript = path.join(repoCwd, UPDATE_STEPS_SCRIPT_RELATIVE_PATH);
+    if (fsSync.existsSync(updateStepsScript)) {
+      const scriptArgs = [updateStepsScript, '--repo', repoCwd];
+      if (options.noLink) {
+        scriptArgs.push('--no-link');
+      }
+      stdout(`Running: ${process.execPath} ${scriptArgs.join(' ')}`);
+      const scriptRes = await runCmd(process.execPath, scriptArgs, repoCwd);
+      if (scriptRes.stdout.trim().length > 0) {
+        stdout(scriptRes.stdout.trimEnd());
+      }
+      if (scriptRes.exitCode !== 0) {
+        const detail =
+          scriptRes.stderr.trim() || scriptRes.stdout.trim() || 'update script failed';
+        stderr(
+          `Update step failed (${process.execPath} ${scriptArgs.join(' ')}): ${detail}`,
+        );
+        if (!detail.includes(MANUAL_GIT_CLONE_UPDATE_HINT)) {
           stderr(MANUAL_GIT_CLONE_UPDATE_HINT);
         }
-      } else {
-        linked = true;
+        return { exitCode: scriptRes.exitCode || 1, mode, check, updated: false };
       }
+      const scriptStderr = scriptRes.stderr.trim();
+      if (scriptStderr.length > 0) {
+        stderr(scriptStderr);
+      }
+      if (!options.noLink) {
+        if (scriptStderr.includes('Warning: npm link')) {
+          warnings.push(scriptStderr);
+        } else {
+          linked = true;
+        }
+      }
+    } else {
+      const fallbackRes = await runFallbackGitClonePostPullSteps({
+        runCmd,
+        npmCmd,
+        repoCwd,
+        noLink: Boolean(options.noLink),
+        stdout,
+        stderr,
+        warnings,
+      });
+      if (fallbackRes.exitCode !== 0) {
+        return { exitCode: fallbackRes.exitCode, mode, check, updated: false };
+      }
+      linked = fallbackRes.linked;
     }
 
     const diskVersion = readBureauhausPackageVersion(
