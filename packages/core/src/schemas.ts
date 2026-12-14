@@ -201,6 +201,7 @@ export const CardWorkSegmentSchema = z.object({
 
 export const PendingDecisionSummarySchema = z.object({
   id: NonEmptyStringSchema,
+  version: z.number().int().positive().optional(),
   title: NonEmptyStringSchema,
   scope: DecisionScopeSchema,
   scope_target: NonEmptyStringSchema.nullable(),

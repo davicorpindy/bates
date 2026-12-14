@@ -768,7 +768,7 @@ export class SqliteStore implements Store {
   }): PendingDecisionSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, scope, scope_target, status, rule_kind, rule_key
+        `SELECT id, version, title, scope, scope_target, status, rule_kind, rule_key
          FROM decisions
          WHERE status IN ('proposed', 'conflict')
          ORDER BY created_at ASC, id ASC`,
@@ -807,7 +807,7 @@ export class SqliteStore implements Store {
     const effectiveDept = card.department ?? overrideDept ?? null;
     const rows = this.db
       .prepare(
-        `SELECT id, title, scope, scope_target, status, rule_kind, rule_key
+        `SELECT id, version, title, scope, scope_target, status, rule_kind, rule_key
          FROM decisions
          WHERE status IN ('proposed', 'conflict')
          ORDER BY created_at ASC, id ASC`,

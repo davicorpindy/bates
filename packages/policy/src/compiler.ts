@@ -16,8 +16,71 @@ export const POLICY_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as cons
 
 export type PolicyFileName = (typeof POLICY_FILE_NAMES)[number];
 
+export const AGENT_DOT_FOLDERS = [
+  '.claude',
+  '.gemini',
+  '.codex',
+  '.cursor',
+  '.agents',
+] as const;
+
+export type AgentDotFolder = (typeof AGENT_DOT_FOLDERS)[number];
+
+export const ROOT_INSTRUCTION_FILES = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'GEMINI.md',
+  'CODEX.md',
+] as const;
+
+export type RootInstructionFile = (typeof ROOT_INSTRUCTION_FILES)[number];
+
+export type AgentInstructionTargetKind = 'full' | 'shim' | 'cursor_mdc';
+
+export interface AgentInstructionTarget {
+  dotFolder: AgentDotFolder;
+  relPath: string;
+  absPath: string;
+  kind: AgentInstructionTargetKind;
+  exists: boolean;
+  hasManagedBlock: boolean;
+}
+
+export interface DetectedAgentWorkspace {
+  rootDir: string;
+  inputWasFile: boolean;
+  detectedDotFolders: AgentDotFolder[];
+  existingFiles: RootInstructionFile[];
+  targets: AgentInstructionTarget[];
+}
+
 export const BUREAUHAUS_BLOCK_BEGIN = '<!-- bureauhaus:begin -->';
 export const BUREAUHAUS_BLOCK_END = '<!-- bureauhaus:end -->';
+
+const CURSOR_MDC_FRONTMATTER =
+  '---\ndescription: Bureauhaus Agent Operating Contract & Active Policy\nalwaysApply: true\n---\n\n';
+
+const PROJECT_ROOT_MARKERS = ['.git', '.bureauhaus', 'package.json'] as const;
+const MAX_PROJECT_ROOT_SEARCH_LEVELS = 8;
+
+const DOT_FOLDER_TARGETS: ReadonlyArray<{
+  dotFolder: AgentDotFolder;
+  relPath: string;
+  kind: AgentInstructionTargetKind;
+}> = [
+  { dotFolder: '.claude', relPath: '.claude/CLAUDE.md', kind: 'shim' },
+  { dotFolder: '.gemini', relPath: '.gemini/GEMINI.md', kind: 'shim' },
+  { dotFolder: '.codex', relPath: '.codex/AGENTS.md', kind: 'full' },
+  { dotFolder: '.cursor', relPath: '.cursor/rules/bureauhaus.mdc', kind: 'cursor_mdc' },
+  { dotFolder: '.agents', relPath: '.agents/AGENTS.md', kind: 'full' },
+];
+
+const FULL_POLICY_TARGETS = new Set<string>([
+  'AGENTS.md',
+  '.codex/AGENTS.md',
+  '.agents/AGENTS.md',
+  'CODEX.md',
+]);
 
 export interface CompileHarnessContractOptions {
   harness?: string | undefined;
@@ -32,6 +95,9 @@ export interface SyncHarnessInstructionResult {
   updatedFiles: string[];
   harness: string;
   bytesByFile: Record<string, number>;
+  rootDir: string;
+  detectedDotFolders: AgentDotFolder[];
+  detectedFiles: RootInstructionFile[];
 }
 
 export interface CompilePolicyOptions {
@@ -334,7 +400,7 @@ export function compileHarnessContractMarkdown(
 }
 
 function renderManagedBlockBody(
-  fileName: PolicyFileName,
+  fileName: string,
   contractMd: string,
   decisions: ReadonlyArray<Decision>,
   totalDecisionCount: number,
@@ -344,7 +410,7 @@ function renderManagedBlockBody(
     BUREAUHAUS_BLOCK_BEGIN,
     contractMd.trimEnd(),
     '',
-    fileName === 'AGENTS.md'
+    FULL_POLICY_TARGETS.has(fileName)
       ? '### Active Policy Decisions'
       : '### Active Global Invariants (see `AGENTS.md`)',
     '',
@@ -369,7 +435,7 @@ function renderManagedBlockBody(
 function spliceManagedBlock(
   existingContent: string | null,
   managedBlock: string,
-  fileName: PolicyFileName,
+  fileName: string,
 ): string {
   if (existingContent === null) {
     return `${managedBlock}\n`;
@@ -403,7 +469,7 @@ function spliceManagedBlock(
 }
 
 function renderBoundedManagedContent(
-  fileName: PolicyFileName,
+  fileName: string,
   existingContent: string | null,
   contractMd: string,
   decisions: ReadonlyArray<Decision>,
@@ -468,13 +534,121 @@ function renderBoundedManagedContent(
   );
 }
 
+function isExistingFile(absPath: string): boolean {
+  try {
+    return fs.existsSync(absPath) && fs.statSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExistingDirectory(absPath: string): boolean {
+  try {
+    return fs.existsSync(absPath) && fs.statSync(absPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the project root directory from either a directory path or a file path.
+ * When given an existing file, walks upward up to 8 levels for `.git`, `.bureauhaus`,
+ * or `package.json`, falling back to `path.dirname(resolved)`.
+ */
+export function resolveProjectRootFromInput(inputPath: string): {
+  rootDir: string;
+  inputWasFile: boolean;
+} {
+  const resolved = path.resolve(inputPath);
+  if (!isExistingFile(resolved)) {
+    return { rootDir: resolved, inputWasFile: false };
+  }
+
+  const startDir = path.dirname(resolved);
+  let current = startDir;
+  for (let level = 0; level <= MAX_PROJECT_ROOT_SEARCH_LEVELS; level += 1) {
+    if (PROJECT_ROOT_MARKERS.some((marker) => fs.existsSync(path.join(current, marker)))) {
+      return { rootDir: current, inputWasFile: true };
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+
+  return { rootDir: startDir, inputWasFile: true };
+}
+
+/**
+ * Inspect a project root (or file within it) for agent dot-folders
+ * (`.claude`, `.gemini`, `.codex`, `.cursor`, `.agents`), root instruction files
+ * (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`), and mapped dot-folder targets.
+ */
+export function detectAgentInstructionTargets(inputPath: string): DetectedAgentWorkspace {
+  const { rootDir, inputWasFile } = resolveProjectRootFromInput(inputPath);
+
+  const detectedDotFolders = AGENT_DOT_FOLDERS.filter((dotFolder) =>
+    isExistingDirectory(path.join(rootDir, dotFolder)),
+  );
+  const detectedDotFolderSet = new Set<AgentDotFolder>(detectedDotFolders);
+
+  const existingFiles = ROOT_INSTRUCTION_FILES.filter((fileName) =>
+    isExistingFile(path.join(rootDir, fileName)),
+  );
+
+  const targets: AgentInstructionTarget[] = [];
+  for (const mapping of DOT_FOLDER_TARGETS) {
+    if (!detectedDotFolderSet.has(mapping.dotFolder)) {
+      continue;
+    }
+    const absPath = path.join(rootDir, ...mapping.relPath.split('/'));
+    const exists = isExistingFile(absPath);
+    let hasManagedBlock = false;
+    if (exists) {
+      const content = fs.readFileSync(absPath, 'utf8');
+      hasManagedBlock =
+        content.includes(BUREAUHAUS_BLOCK_BEGIN) && content.includes(BUREAUHAUS_BLOCK_END);
+    }
+    targets.push({
+      dotFolder: mapping.dotFolder,
+      relPath: mapping.relPath,
+      absPath,
+      kind: mapping.kind,
+      exists,
+      hasManagedBlock,
+    });
+  }
+
+  return {
+    rootDir,
+    inputWasFile,
+    detectedDotFolders,
+    existingFiles,
+    targets,
+  };
+}
+
+function readOptionalUtf8(absPath: string): string | null {
+  try {
+    return fs.readFileSync(absPath, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Idempotently create or update the `<!-- bureauhaus:begin --> ... <!-- bureauhaus:end -->`
- * managed block in `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` while preserving all
- * user-written content outside the markers and enforcing the 32 KiB cap per file.
+ * managed block in root `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, existing `CODEX.md`, and
+ * detected agent dot-folder instruction files while preserving all user-written content
+ * outside the markers and enforcing the 32 KiB cap per file.
  */
 export function syncHarnessInstructionFiles(
-  repoPath: string,
+  repoOrFilePath: string,
   activeDecisions: readonly Decision[],
   options: SyncHarnessInstructionOptions = {},
 ): SyncHarnessInstructionResult {
@@ -490,6 +664,9 @@ export function syncHarnessInstructionFiles(
       ? collapseInlineText(options.harness)
       : 'universal';
 
+  const detected = detectAgentInstructionTargets(repoOrFilePath);
+  const { rootDir } = detected;
+
   const sortedDecisions = activeDecisions
     .filter((decision) => decision.status === 'active')
     .sort(compareDecisionsDeterministically);
@@ -499,46 +676,74 @@ export function syncHarnessInstructionFiles(
   const updatedFiles: string[] = [];
   const bytesByFile: Record<string, number> = {};
 
-  fs.mkdirSync(repoPath, { recursive: true });
+  fs.mkdirSync(rootDir, { recursive: true });
+
+  const syncTargets: Array<{
+    relPath: string;
+    absPath: string;
+    kind: AgentInstructionTargetKind;
+  }> = [
+    ...POLICY_FILE_NAMES.map((fileName) => ({
+      relPath: fileName,
+      absPath: path.join(rootDir, fileName),
+      kind: (fileName === 'AGENTS.md' ? 'full' : 'shim') as AgentInstructionTargetKind,
+    })),
+    ...(detected.existingFiles.includes('CODEX.md')
+      ? [
+          {
+            relPath: 'CODEX.md',
+            absPath: path.join(rootDir, 'CODEX.md'),
+            kind: 'full' as AgentInstructionTargetKind,
+          },
+        ]
+      : []),
+    ...detected.targets.map((target) => ({
+      relPath: target.relPath,
+      absPath: target.absPath,
+      kind: target.kind,
+    })),
+  ];
 
   const plannedWrites: Array<{
-    fileName: PolicyFileName;
+    relPath: string;
     absPath: string;
     existing: string | null;
     next: string;
     bytes: number;
   }> = [];
 
-  for (const fileName of POLICY_FILE_NAMES) {
-    const absPath = path.join(repoPath, fileName);
-    let existing: string | null = null;
-    try {
-      existing = fs.readFileSync(absPath, 'utf8');
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT') {
-        throw error;
-      }
-    }
+  for (const target of syncTargets) {
+    const existing = readOptionalUtf8(target.absPath);
+    const seedContent =
+      existing === null && target.kind === 'cursor_mdc' ? CURSOR_MDC_FRONTMATTER : existing;
+    const scopedDecisions = FULL_POLICY_TARGETS.has(target.relPath)
+      ? sortedDecisions
+      : globalDecisions;
 
-    const scopedDecisions = fileName === 'AGENTS.md' ? sortedDecisions : globalDecisions;
     const next = renderBoundedManagedContent(
-      fileName,
-      existing,
+      target.relPath,
+      seedContent,
       contractMd,
       scopedDecisions,
       budgetBytes,
       DEFAULT_DETAILED_RATIONALE_THRESHOLD,
     );
     const bytes = Buffer.byteLength(next, 'utf8');
-    plannedWrites.push({ fileName, absPath, existing, next, bytes });
+    plannedWrites.push({
+      relPath: target.relPath,
+      absPath: target.absPath,
+      existing,
+      next,
+      bytes,
+    });
   }
 
   for (const item of plannedWrites) {
-    bytesByFile[item.fileName] = item.bytes;
+    bytesByFile[item.relPath] = item.bytes;
     if (item.existing !== item.next) {
+      fs.mkdirSync(path.dirname(item.absPath), { recursive: true });
       fs.writeFileSync(item.absPath, item.next, 'utf8');
-      updatedFiles.push(item.fileName);
+      updatedFiles.push(item.relPath);
     }
   }
 
@@ -546,5 +751,8 @@ export function syncHarnessInstructionFiles(
     updatedFiles,
     harness,
     bytesByFile,
+    rootDir,
+    detectedDotFolders: detected.detectedDotFolders,
+    detectedFiles: detected.existingFiles,
   };
 }
