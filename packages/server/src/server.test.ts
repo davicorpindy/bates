@@ -2308,4 +2308,69 @@ describe('@bureauhaus/server', () => {
       expect(tagOut.trim()).toBe('v0.2.0');
     });
   });
+
+  describe('Health update hook & SSE hello server_version', () => {
+    it('includes update status on GET /api/health and emits SSE hello when version is set', async () => {
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-srv-ver-'));
+      tempDirs.push(artifactsDir);
+      const store = new MemoryServerStore();
+      const srv = createBureauhausServer({
+        store,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        version: '0.6.0',
+        getUpdateStatus: async () => ({
+          current_version: '0.6.0',
+          latest_version: '0.7.0',
+          update_available: true,
+          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.7.0',
+          checked_at: '2026-12-14T00:00:00.000Z',
+          source: 'cache',
+        }),
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+      const baseUrl = `http://127.0.0.1:${String(addr.port)}`;
+
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toEqual({
+        ok: true,
+        version: '0.6.0',
+        update: {
+          current_version: '0.6.0',
+          latest_version: '0.7.0',
+          update_available: true,
+          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.7.0',
+          checked_at: '2026-12-14T00:00:00.000Z',
+          source: 'cache',
+        },
+      });
+
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/events`, { signal: sseAbort.signal });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let frames: SseFrame[] = [];
+      while (frames.length === 0) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(buffer);
+      }
+
+      expect(frames).toHaveLength(1);
+      expect(frames[0]?.event).toBe('hello');
+      expect(frames[0]?.id).toBeNull();
+      expect(JSON.parse(frames[0]!.data)).toEqual({ server_version: '0.6.0' });
+
+      sseAbort.abort();
+      await reader.cancel().catch(() => undefined);
+    });
+  });
 });

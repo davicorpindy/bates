@@ -61,6 +61,15 @@ export type { McpHttpHandler, ProjectMcpHandlerFactory } from './project-manager
 export const DEFAULT_SERVER_VERSION = '0.1.0-dev' as const;
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
 
+export interface HealthUpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  checked_at?: string | undefined;
+  source?: 'cache' | 'network' | 'disabled' | 'error' | undefined;
+}
+
 export interface BureauhausServerOptions {
   store: Store;
   artifactsDir: string;
@@ -73,6 +82,9 @@ export interface BureauhausServerOptions {
   maxBodyBytes?: number | undefined;
   maxArtifactBytes?: number | undefined;
   version?: string | undefined;
+  getUpdateStatus?:
+    | (() => Promise<HealthUpdateInfo | null> | HealthUpdateInfo | null)
+    | undefined;
   defaultActor?: ActorContext | undefined;
   mcpHandler?: McpHttpHandler | undefined;
   mcpHandlerFactory?: ProjectMcpHandlerFactory | undefined;
@@ -585,6 +597,7 @@ export function createBureauhausServer(
     artifactsDir: options.artifactsDir,
     maxArtifactBytes,
     keepaliveIntervalMs: options.keepaliveIntervalMs,
+    serverVersion: options.version,
     defaultActor,
     enableProjectRegistry: options.enableProjectRegistry,
     projectsRegistryPath: options.projectsRegistryPath,
@@ -640,7 +653,19 @@ export function createBureauhausServer(
 
     // 3. Route dispatch
     if (method === 'GET' && pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, version: serverVersion });
+      let update: HealthUpdateInfo | null = null;
+      if (options.getUpdateStatus) {
+        try {
+          update = await options.getUpdateStatus();
+        } catch {
+          update = null;
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        version: serverVersion,
+        ...(update ? { update } : {}),
+      });
       return;
     }
 
