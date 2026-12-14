@@ -837,6 +837,7 @@ describe('SqliteStore', () => {
         '001_init',
         '002_two_way_inbox',
         '003_agent_role_harness',
+        '004_timing_summary_gate',
       ]);
 
       const card = await store.getCard('c_legacy');
@@ -1199,6 +1200,326 @@ describe('SqliteStore', () => {
         status: 'idle',
         current_card_id: null,
       });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('12. tracks work segments, work_state transitions, completion_summary, and getWorkMetrics', async () => {
+    let nowMs = Date.parse('2026-12-14T10:00:00.000Z');
+    const advanceSec = (sec: number): void => {
+      nowMs += sec * 1000;
+    };
+    const store = new SqliteStore(':memory:', { now: () => new Date(nowMs) });
+    try {
+      const created = await store.createCard(
+        { id: 'c_time_1', title: 'Timed task', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      expect(created.card.started_at).toBeNull();
+      expect(created.card.completed_at).toBeNull();
+      expect(created.card.elapsed_ms).toBeNull();
+      expect(created.card.active_work_ms).toBe(0);
+      expect(created.card.waiting_ms).toBe(0);
+      expect(created.card.completion_summary).toBe('');
+
+      // Claim at t=0 -> starts working segment
+      const claim1 = await store.claimCard(
+        { card_id: 'c_time_1', agent_id: 'a1', session_id: 's1' },
+        agentActor('a1', 's1'),
+      );
+      const t0Iso = new Date(nowMs).toISOString();
+
+      // +10s working -> switch to waiting_for_input
+      advanceSec(10);
+      await store.heartbeatLease(
+        {
+          card_id: 'c_time_1',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim1.lease_token,
+          work_state: 'waiting_for_input',
+          progress_note: 'Awaiting operator spec',
+        },
+        agentActor('a1', 's1'),
+      );
+
+      // +5s waiting_input -> resume working via postProgress without explicit work_state
+      advanceSec(5);
+      await store.postProgress(
+        {
+          card_id: 'c_time_1',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim1.lease_token,
+          summary: 'Got answer, continuing',
+        },
+        agentActor('a1', 's1'),
+      );
+
+      // +20s working -> requestReview with summary -> persists completion_summary, opens review segment
+      advanceSec(20);
+      await store.requestReview(
+        {
+          card_id: 'c_time_1',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim1.lease_token,
+          summary: 'Implemented core timing feature',
+        },
+        agentActor('a1', 's1'),
+      );
+      const afterReview = await store.getCardOrThrow('c_time_1');
+      expect(afterReview.completion_summary).toBe('Implemented core timing feature');
+
+      // +15s review -> sendBackWithFeedback closes review segment
+      advanceSec(15);
+      await store.sendBackWithFeedback(
+        { card_id: 'c_time_1', body: 'Add edge-case guard' },
+        USER_ACTOR,
+      );
+
+      // +30s idle in ready -> re-claim
+      advanceSec(30);
+      const claim2 = await store.claimCard(
+        { card_id: 'c_time_1', agent_id: 'a1', session_id: 's2' },
+        agentActor('a1', 's2'),
+      );
+
+      // +10s working -> release to blocked
+      advanceSec(10);
+      await store.releaseCard(
+        {
+          card_id: 'c_time_1',
+          agent_id: 'a1',
+          session_id: 's2',
+          lease_token: claim2.lease_token,
+          target_column: 'blocked',
+          reason: 'Waiting on dependency',
+        },
+        agentActor('a1', 's2'),
+      );
+
+      // +12s blocked -> move back to ready
+      advanceSec(12);
+      const cur = await store.getCardOrThrow('c_time_1');
+      await store.updateCard(
+        { id: 'c_time_1', expected_version: cur.version, column: 'ready' },
+        USER_ACTOR,
+      );
+
+      // Re-claim -> +8s working -> completeCard omitting summary (must preserve existing completion_summary)
+      const claim3 = await store.claimCard(
+        { card_id: 'c_time_1', agent_id: 'a1', session_id: 's3' },
+        agentActor('a1', 's3'),
+      );
+      advanceSec(8);
+      await store.completeCard(
+        {
+          card_id: 'c_time_1',
+          agent_id: 'a1',
+          session_id: 's3',
+          lease_token: claim3.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('a1', 's3'),
+      );
+      const completedAtIso = new Date(nowMs).toISOString();
+
+      const finalCard = await store.getCardOrThrow('c_time_1');
+      expect(finalCard.started_at).toBe(t0Iso);
+      expect(finalCard.completed_at).toBe(completedAtIso);
+      expect(finalCard.completion_summary).toBe('Implemented core timing feature');
+      expect(finalCard.elapsed_ms).toBe(110_000);
+      expect(finalCard.active_work_ms).toBe(48_000);
+      expect(finalCard.waiting_ms).toBe(32_000);
+
+      // Second card: completeCard explicitly sets summary + test getWorkMetrics aggregation
+      await store.createCard(
+        { id: 'c_time_2', title: 'Second timed task', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      const c2Claim = await store.claimCard(
+        { card_id: 'c_time_2', agent_id: 'a2', session_id: 's4' },
+        agentActor('a2', 's4'),
+      );
+      advanceSec(4);
+      await store.completeCard(
+        {
+          card_id: 'c_time_2',
+          agent_id: 'a2',
+          session_id: 's4',
+          lease_token: c2Claim.lease_token,
+          summary: 'Direct completion summary',
+          receipt: validReceipt(),
+        },
+        agentActor('a2', 's4'),
+      );
+      const card2 = await store.getCardOrThrow('c_time_2');
+      expect(card2.completion_summary).toBe('Direct completion summary');
+
+      const metricsC1 = await store.getWorkMetrics({ card_id: 'c_time_1' });
+      expect(metricsC1.cards).toHaveLength(1);
+      expect(metricsC1.cards[0]).toMatchObject({
+        card_id: 'c_time_1',
+        elapsed_ms: 110_000,
+        active_work_ms: 48_000,
+        waiting_ms: 32_000,
+        waiting_input_ms: 5_000,
+        review_ms: 15_000,
+        blocked_ms: 12_000,
+      });
+
+      const deptMetrics = await store.getWorkMetrics({ department: 'core' });
+      expect(deptMetrics.totals).toEqual({
+        card_count: 2,
+        completed_count: 2,
+        elapsed_ms: 114_000,
+        active_work_ms: 52_000,
+        waiting_ms: 32_000,
+        avg_elapsed_ms: 57_000,
+        avg_active_work_ms: 26_000,
+      });
+
+      const agent2Metrics = await store.getWorkMetrics({ agent_id: 'a2' });
+      expect(agent2Metrics.cards.map((c) => c.card_id)).toEqual(['c_time_2']);
+      expect(agent2Metrics.totals.active_work_ms).toBe(4_000);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('13. enforces pending-decision claim gate and surfaces pending_decisions on snapshot & nextTask', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      await store.createCard(
+        {
+          id: 'c_gate_core',
+          title: 'Core gated card',
+          column: 'ready',
+          department: 'core',
+          repo: 'bureauhaus',
+        },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'c_gate_web',
+          title: 'Web gated card',
+          column: 'ready',
+          department: 'web',
+          repo: 'other-repo',
+        },
+        USER_ACTOR,
+      );
+
+      // Propose a department-scoped decision for 'web' and a repo-scoped decision for 'other-repo'
+      const webDec = await store.proposeDecision(
+        {
+          id: 'dec_web',
+          title: 'Web theme decision',
+          rationale: 'Lock palette',
+          scope: 'department',
+          scope_target: 'web',
+          rule_kind: 'require',
+          rule_key: 'theme',
+          rule_value: 'dark',
+        },
+        agentActor('pm-lead'),
+      );
+
+      // Core card should NOT be blocked by web-scoped decision
+      const nextCoreBefore = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(nextCoreBefore.pending_decisions).toBeUndefined();
+
+      const snapAll = await store.getBoardSnapshot();
+      expect(snapAll.pending_decisions?.map((d) => d.id)).toEqual(['dec_web']);
+
+      // Propose a global decision -> now blocks claiming c_gate_core
+      const globalDec = await store.proposeDecision(
+        {
+          id: 'dec_global',
+          title: 'Require gate approval',
+          rationale: 'Safety first',
+          scope: 'global',
+          rule_kind: 'require',
+          rule_key: 'gate',
+          rule_value: 'strict',
+        },
+        agentActor('pm-lead'),
+      );
+
+      const snapCore = await store.getBoardSnapshot({ department: 'core' });
+      expect(snapCore.pending_decisions?.map((d) => d.id)).toEqual(['dec_global']);
+
+      const nextCore = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(nextCore.pending_decisions?.map((d) => d.id)).toEqual(['dec_global']);
+
+      await expect(
+        store.claimCard(
+          { card_id: 'c_gate_core', agent_id: 'core-engineer', session_id: 's1' },
+          agentActor('core-engineer', 's1'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'DECISION_APPROVAL_REQUIRED',
+        statusCode: 412,
+        details: {
+          card_id: 'c_gate_core',
+          pending_decision_ids: ['dec_global'],
+        },
+      });
+
+      // Approving dec_global unblocks claiming c_gate_core (dec_web remains proposed for web)
+      await store.updateDecision(
+        {
+          id: globalDec.decision.id,
+          expected_version: globalDec.decision.version,
+          status: 'active',
+          approved_by: 'operator',
+          approved_at: '2026-12-14T11:00:00.000Z',
+        },
+        USER_ACTOR,
+      );
+
+      const coreClaim = await store.claimCard(
+        { card_id: 'c_gate_core', agent_id: 'core-engineer', session_id: 's1' },
+        agentActor('core-engineer', 's1'),
+      );
+      expect(coreClaim.column).toBe('in_progress');
+
+      // c_gate_web is still blocked by dec_web (status=proposed)
+      await expect(
+        store.claimCard(
+          { card_id: 'c_gate_web', agent_id: 'ui-engineer', session_id: 's2' },
+          agentActor('ui-engineer', 's2'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'DECISION_APPROVAL_REQUIRED',
+        statusCode: 412,
+        details: {
+          pending_decision_ids: [webDec.decision.id],
+        },
+      });
+
+      // Disabling enforce_decision_gate in board_meta allows claiming despite pending decision
+      await store.upsertBoardMeta(
+        {
+          name: 'Bureauhaus',
+          config_json: JSON.stringify({ enforce_decision_gate: false }),
+        },
+        USER_ACTOR,
+      );
+      const webClaim = await store.claimCard(
+        { card_id: 'c_gate_web', agent_id: 'ui-engineer', session_id: 's2' },
+        agentActor('ui-engineer', 's2'),
+      );
+      expect(webClaim.column).toBe('in_progress');
     } finally {
       await store.close();
     }

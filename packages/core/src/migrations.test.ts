@@ -192,4 +192,107 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
       db.close();
     }
   });
+
+  it('004_timing_summary_gate backfills started_at/completed_at/segments conservatively without inventing timestamps', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const pre004 = MIGRATIONS.filter((m) => m.id !== '004_timing_summary_gate');
+      applyMigrations(db, { migrations: pre004 });
+
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'c_active',
+        'Active card',
+        'in_progress',
+        'a0',
+        '2026-12-14T01:00:00.000Z',
+        '2026-12-14T01:05:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO leases (id, card_id, agent_id, session_id, lease_token, lease_expires_at, last_heartbeat_at, status, created_at)
+         VALUES ('l_active', 'c_active', 'a1', 's1', 1, '2026-12-14T01:10:00.000Z', '2026-12-14T01:05:00.000Z', 'active', '2026-12-14T01:02:00.000Z')`,
+      ).run();
+
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'c_blocked_no_lease',
+        'Blocked manually',
+        'blocked',
+        'a1',
+        '2026-12-14T02:00:00.000Z',
+        '2026-12-14T02:10:00.000Z',
+      );
+
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'c_done',
+        'Done card',
+        'done',
+        'a2',
+        '2026-12-14T03:00:00.000Z',
+        '2026-12-14T03:30:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO leases (id, card_id, agent_id, session_id, lease_token, lease_expires_at, last_heartbeat_at, status, created_at)
+         VALUES ('l_done', 'c_done', 'a1', 's2', 2, '2026-12-14T03:35:00.000Z', '2026-12-14T03:20:00.000Z', 'completed', '2026-12-14T03:05:00.000Z')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO receipts (id, card_id, agent_id, lease_token, branch, commit_shas_json, test_command, test_exit_code, verification_mode, created_at)
+         VALUES ('r_done', 'c_done', 'a1', 2, 'main', '["abc"]', 'npm test', 0, 'verified', '2026-12-14T03:25:00.000Z')`,
+      ).run();
+
+      applyMigrations(db);
+
+      const activeRow = db
+        .prepare('SELECT completion_summary, started_at, completed_at FROM cards WHERE id = ?')
+        .get('c_active') as {
+        completion_summary: string;
+        started_at: string | null;
+        completed_at: string | null;
+      };
+      expect(activeRow).toEqual({
+        completion_summary: '',
+        started_at: '2026-12-14T01:02:00.000Z',
+        completed_at: null,
+      });
+
+      const blockedRow = db
+        .prepare('SELECT started_at, completed_at FROM cards WHERE id = ?')
+        .get('c_blocked_no_lease') as { started_at: string | null; completed_at: string | null };
+      expect(blockedRow).toEqual({ started_at: null, completed_at: null });
+
+      const doneRow = db
+        .prepare('SELECT started_at, completed_at FROM cards WHERE id = ?')
+        .get('c_done') as { started_at: string | null; completed_at: string | null };
+      expect(doneRow).toEqual({
+        started_at: '2026-12-14T03:05:00.000Z',
+        completed_at: '2026-12-14T03:25:00.000Z',
+      });
+
+      const segments = db
+        .prepare('SELECT card_id, kind, started_at, ended_at FROM card_work_segments')
+        .all() as Array<{
+        card_id: string;
+        kind: string;
+        started_at: string;
+        ended_at: string | null;
+      }>;
+      expect(segments).toEqual([
+        {
+          card_id: 'c_active',
+          kind: 'working',
+          started_at: '2026-12-14T01:02:00.000Z',
+          ended_at: null,
+        },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
 });

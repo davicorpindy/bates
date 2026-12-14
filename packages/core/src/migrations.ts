@@ -249,6 +249,65 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE agents ADD COLUMN harness TEXT;
     `,
   },
+  {
+    id: '004_timing_summary_gate',
+    description:
+      'Add card timing/completion_summary columns and card_work_segments table with conservative backfill',
+    sql: `
+      ALTER TABLE cards ADD COLUMN completion_summary TEXT NOT NULL DEFAULT '';
+      ALTER TABLE cards ADD COLUMN started_at TEXT;
+      ALTER TABLE cards ADD COLUMN completed_at TEXT;
+
+      CREATE TABLE IF NOT EXISTS card_work_segments (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        lease_token INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('working', 'waiting_input', 'blocked', 'review')),
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        note TEXT NOT NULL DEFAULT ''
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_card_work_segments_card ON card_work_segments(card_id, started_at);
+
+      UPDATE cards
+      SET started_at = (
+        SELECT MIN(l.created_at)
+        FROM leases l
+        WHERE l.card_id = cards.id
+      )
+      WHERE "column" IN ('in_progress', 'review', 'blocked', 'done')
+        AND started_at IS NULL;
+
+      UPDATE cards
+      SET completed_at = COALESCE(
+        (SELECT MAX(r.created_at) FROM receipts r WHERE r.card_id = cards.id),
+        updated_at
+      )
+      WHERE "column" = 'done'
+        AND completed_at IS NULL;
+
+      INSERT INTO card_work_segments (
+        id, card_id, agent_id, session_id, lease_token, kind, started_at, ended_at, note
+      )
+      SELECT
+        'seg_backfill_' || l.id,
+        l.card_id,
+        l.agent_id,
+        l.session_id,
+        l.lease_token,
+        CASE WHEN c."column" = 'review' THEN 'review' ELSE 'working' END,
+        l.created_at,
+        NULL,
+        'backfilled from active lease'
+      FROM leases l
+      JOIN cards c ON c.id = l.card_id
+      WHERE l.status = 'active'
+        AND c."column" IN ('in_progress', 'review');
+    `,
+  },
 ];
 
 export interface ApplyMigrationsOptions {
