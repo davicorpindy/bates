@@ -1,16 +1,28 @@
 import {
   ModelPolicySchema,
+  errors,
   type AdmissionContext,
   type AdmissionDecision,
+  type Card,
   type Decision,
   type DecisionScope,
   type ModelPolicy,
+  type PendingDecisionSummary,
   type PolicyEvaluator,
 } from '@bureauhaus/core';
 import { normalizeRuleKey, normalizeScopeTarget } from './conflict-detector.js';
 
 export interface DefaultPolicyEvaluatorOptions {
   defaultAgentWipLimit?: number | undefined;
+}
+
+export interface PolicyAdmissionContext extends AdmissionContext {
+  pending_decisions?: ReadonlyArray<PendingDecisionSummary> | undefined;
+  enforce_decision_gate?: boolean | undefined;
+}
+
+export interface PendingDecisionMatchOptions {
+  department?: string | null | undefined;
 }
 
 const DEFAULT_AGENT_WIP_LIMIT = 1;
@@ -82,6 +94,44 @@ interface ResolvedRule {
 
 function normalize(value: string): string {
   return value.trim().toLowerCase();
+}
+
+/**
+ * Return unresolved ('proposed' or 'conflict') decisions whose scope blocks claiming
+ * the target card (matching global, card.repo, or card.department).
+ */
+export function findBlockingPendingDecisions<T extends PendingDecisionSummary>(
+  decisions: ReadonlyArray<T>,
+  card: Pick<Card, 'repo' | 'department'>,
+  options?: PendingDecisionMatchOptions,
+): T[] {
+  const effectiveDepartmentId =
+    options?.department !== undefined ? options.department : card.department;
+  const cardRepo =
+    card.repo !== null && card.repo.trim() !== '' ? normalize(card.repo) : null;
+  const cardDept =
+    effectiveDepartmentId !== null && effectiveDepartmentId.trim() !== ''
+      ? normalize(effectiveDepartmentId)
+      : null;
+
+  return decisions.filter((decision) => {
+    if (decision.status !== 'proposed' && decision.status !== 'conflict') {
+      return false;
+    }
+
+    const target = normalizeScopeTarget(decision.scope, decision.scope_target);
+
+    switch (decision.scope) {
+      case 'global':
+        return true;
+      case 'repo':
+        return target === '' || (cardRepo !== null && cardRepo === target);
+      case 'department':
+        return target === '' || (cardDept !== null && cardDept === target);
+      case 'model':
+        return false;
+    }
+  });
 }
 
 function doesDecisionMatchContext(
@@ -375,8 +425,32 @@ export class DefaultPolicyEvaluator implements PolicyEvaluator {
       options.defaultAgentWipLimit ?? DEFAULT_AGENT_WIP_LIMIT;
   }
 
-  async evaluate(ctx: AdmissionContext): Promise<AdmissionDecision> {
+  async evaluate(ctx: PolicyAdmissionContext): Promise<AdmissionDecision> {
     const effectiveDepartmentId = ctx.department?.id ?? ctx.card.department;
+
+    if (
+      ctx.action === 'claim_task' &&
+      ctx.enforce_decision_gate !== false &&
+      ctx.pending_decisions &&
+      ctx.pending_decisions.length > 0
+    ) {
+      const blockingPending = findBlockingPendingDecisions(
+        ctx.pending_decisions,
+        ctx.card,
+        { department: effectiveDepartmentId },
+      );
+      if (blockingPending.length > 0) {
+        throw errors.decisionApprovalRequired(
+          `Cannot claim card '${ctx.card.id}' while ${blockingPending.length} matching decision(s) await approval`,
+          {
+            card_id: ctx.card.id,
+            pending_decision_ids: blockingPending.map((d) => d.id),
+            pending_decisions: blockingPending,
+          },
+        );
+      }
+    }
+
     const effectiveRules = resolveEffectiveRules(ctx, effectiveDepartmentId);
 
     const denialDecision = this.evaluateDenyRules(

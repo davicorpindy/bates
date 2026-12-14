@@ -264,6 +264,13 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('poteto-mode');
     expect(md).toContain('claim_task');
     expect(md).toContain('ack_card_version');
+    expect(md).toContain('pending_decisions');
+    expect(md).toContain('board_snapshot');
+    expect(md).toContain('next_task');
+    expect(md).toContain('completion_summary');
+    expect(md).toContain('request_review');
+    expect(md).toContain('work_state: "waiting_for_input"');
+    expect(md).toContain('work_state: "working"');
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
   });
 
@@ -314,16 +321,25 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(agentsText).not.toContain('stale content');
     expect(agentsText).toContain('cheap_tier');
     expect(agentsText).toContain('typecheck');
+    expect(agentsText).toContain('pending_decisions');
+    expect(agentsText).toContain('completion_summary');
+    expect(agentsText).toContain('work_state: "waiting_for_input"');
 
     const claudeText = await fs.readFile(path.join(repoDir, 'CLAUDE.md'), 'utf8');
     expect(claudeText.startsWith(customClaude)).toBe(true);
     expect(claudeText).toContain(BUREAUHAUS_BLOCK_BEGIN);
     expect(claudeText).toContain('cheap_tier');
     expect(claudeText).not.toContain('`typecheck`');
+    expect(claudeText).toContain('pending_decisions');
+    expect(claudeText).toContain('completion_summary');
+    expect(claudeText).toContain('work_state: "waiting_for_input"');
 
     const geminiText = await fs.readFile(path.join(repoDir, 'GEMINI.md'), 'utf8');
     expect(geminiText).toContain(BUREAUHAUS_BLOCK_BEGIN);
     expect(geminiText).toContain(BUREAUHAUS_BLOCK_END);
+    expect(geminiText).toContain('pending_decisions');
+    expect(geminiText).toContain('completion_summary');
+    expect(geminiText).toContain('work_state: "waiting_for_input"');
 
     // Second run with identical state is strictly idempotent (0 writes)
     const second = syncHarnessInstructionFiles(repoDir, decisions, { harness: 'claude' });
