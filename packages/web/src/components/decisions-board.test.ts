@@ -7,6 +7,7 @@ import {
   DecisionsBoard,
   computeCodexBudgetMetrics,
   createDemoDecisions,
+  detectNewlyArrivedDecisionIds,
   formatRuleStatement,
   isDecisionStale,
   partitionDecisionColumns,
@@ -206,9 +207,17 @@ describe('DecisionsBoard static markup rendering', () => {
     // 32 KiB Codex budget meter in warning state (>85%)
     expect(markup).toContain('29,100 B / 32,768 B');
     expect(markup).toContain('data-budget-severity="warning"');
+
+    // Pre-Work Governance Gate callout renders when proposed/conflict decisions exist
+    expect(markup).toContain('Pre-Work Governance Gate');
+    expect(markup).toContain('data-governance-gate="blocked"');
+    expect(markup).toContain('data-gate-severity="conflict"');
+    expect(markup).toContain('claim_task');
+    expect(markup).toContain('4 awaiting resolution');
+    expect(markup).toContain('3 global/repo blockers');
   });
 
-  it('switches budget meter to exceeded severity above 100%', () => {
+  it('switches budget meter to exceeded severity above 100% and hides governance gate when no pending decisions exist', () => {
     const activeOnly = [
       makeDecision({
         id: 'dec_large',
@@ -229,5 +238,26 @@ describe('DecisionsBoard static markup rendering', () => {
     expect(markup).toContain('33,500 B / 32,768 B');
     expect(markup).toContain('data-budget-severity="exceeded"');
     expect(markup).toContain('Budget exceeded (&gt;100%)');
+    expect(markup).not.toContain('data-governance-gate="blocked"');
+  });
+
+  it('detects newly arrived or newly pending SSE decisions between snapshots', () => {
+    const existingActive = makeDecision({ id: 'dec_act', status: 'active' });
+    const existingProposed = makeDecision({ id: 'dec_prop', status: 'proposed' });
+    const existingRetired = makeDecision({ id: 'dec_ret', status: 'retired' });
+
+    const arrivedProposed = makeDecision({ id: 'dec_new_sse', status: 'proposed' });
+    const arrivedConflict = makeDecision({
+      id: 'dec_ret',
+      status: 'conflict',
+      conflicts_with_id: 'dec_act',
+    });
+
+    const arrived = detectNewlyArrivedDecisionIds(
+      [existingActive, existingProposed, existingRetired],
+      [existingActive, existingProposed, arrivedProposed, arrivedConflict],
+    );
+
+    expect(arrived).toEqual(['dec_new_sse', 'dec_ret']);
   });
 });
