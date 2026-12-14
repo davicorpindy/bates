@@ -22,6 +22,7 @@ import {
   type ConnectionMode,
   type CreateCardPayload,
   DEFAULT_OPERATOR_ACTOR,
+  type HealthStatusUpdate,
   type OpsBoardColumn,
   type OpsBoardState,
   type ProjectSummary,
@@ -31,10 +32,12 @@ import {
   createDemoBoardData,
   extractMetaBearerToken,
   fetchCardReceipts,
+  fetchHealthStatus,
   fetchOpsBoardState,
   fetchProjects,
   filterCards,
   getDepartmentHue,
+  hasServerVersionMismatch,
   patchCardWithOcc,
   registerProjectOnServer,
   subscribeToBoardEvents,
@@ -46,6 +49,7 @@ import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
+import { UpdateBanner } from './components/UpdateBanner.js';
 
 type ActiveView = 'board' | 'studio' | 'decisions' | 'releases';
 type ThemeMode = 'dark' | 'light';
@@ -106,6 +110,9 @@ export function App() {
   const [boardState, setBoardState] = useState<OpsBoardState>(() => createDemoBoardData());
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('preview');
   const [loading, setLoading] = useState<boolean>(true);
+  const [initialServerVersion, setInitialServerVersion] = useState<string | null>(null);
+  const [latestServerVersion, setLatestServerVersion] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<HealthStatusUpdate | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
   const [logCollapsed, setLogCollapsed] = useState<boolean>(false);
@@ -245,10 +252,39 @@ export function App() {
   }, [activeProjectId, apiBaseUrl, authToken, loadBoard]);
 
   useEffect(() => {
+    setInitialServerVersion(null);
+    setLatestServerVersion(null);
+    setUpdateInfo(null);
     void loadWorkspace();
     // Initial load and whenever API base URL changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBaseUrl]);
+
+  useEffect(() => {
+    if (connectionMode === 'preview') {
+      return;
+    }
+    let cancelled = false;
+    void fetchHealthStatus(apiBaseUrl)
+      .then((health) => {
+        if (cancelled) {
+          return;
+        }
+        const trimmedVersion =
+          typeof health.version === 'string' ? health.version.trim() : '';
+        if (trimmedVersion.length > 0) {
+          setInitialServerVersion((prev) => prev ?? trimmedVersion);
+          setLatestServerVersion((prev) => prev ?? trimmedVersion);
+        }
+        setUpdateInfo(health.update ?? null);
+      })
+      .catch(() => {
+        // /api/health may be temporarily unreachable or omitted in preview
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl, connectionMode === 'preview']);
 
   useEffect(() => {
     if (connectionMode === 'preview') {
@@ -265,6 +301,10 @@ export function App() {
       },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
+      },
+      onHello: (serverVersion) => {
+        setInitialServerVersion((prev) => prev ?? serverVersion);
+        setLatestServerVersion(serverVersion);
       },
     });
     return unsubscribe;
@@ -708,6 +748,16 @@ export function App() {
             className="flex flex-wrap items-center gap-2 text-[11px]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
+            <UpdateBanner
+              serverVersion={latestServerVersion ?? initialServerVersion}
+              updateInfo={updateInfo}
+              versionMismatchDetected={hasServerVersionMismatch(
+                initialServerVersion,
+                latestServerVersion,
+              )}
+              onReload={() => window.location.reload()}
+            />
+
             <div className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5">
               <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
               <select
@@ -976,6 +1026,7 @@ export function App() {
             key={activeProjectId ?? 'default'}
             apiBaseUrl={apiBaseUrl}
             bearerToken={authToken}
+            projectId={activeProjectId}
             rgbFringe={rgbFringe}
             cards={boardState.cards}
             receiptsByCardId={receiptsByCardMap}

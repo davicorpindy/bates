@@ -282,9 +282,11 @@ describe('ReleaseTrain static markup rendering', () => {
     expect(markup).toContain('AGENT_ASSERTED');
     expect(markup).toContain('UNVERIFIED');
 
-    // Receipt-grounded Markdown changelog preview
+    // Receipt-grounded Markdown changelog preview rendered via MarkdownView
     expect(markup).toContain('Receipt-Grounded Changelog Preview');
-    expect(markup).toContain('## 0.1.0-dev');
+    expect(markup).toContain('Raw MD');
+    expect(markup).toContain('>0.1.0-dev</h2>');
+    expect(markup).toContain('>Features</h3>');
     expect(markup).toContain('commits: a1b2c3d');
 
     // Copyable release-please-config.json & .changeset/*.md preview controls

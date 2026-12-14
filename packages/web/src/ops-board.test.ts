@@ -16,7 +16,9 @@ import {
   filterCards,
   formatReceiptBadge,
   groupCardsByColumn,
+  hasServerVersionMismatch,
   isCardReadyAndUnclaimed,
+  parseSseHelloVersion,
   summarizeEventTransition,
 } from './api/client.js';
 
@@ -394,5 +396,19 @@ describe('Ops Board pure state & projection helpers', () => {
     );
     expect(releaseMarkup).toContain('Release Train');
     expect(releaseMarkup).toContain('0.2.0-dev');
+  });
+
+  it('parses SSE hello server_version payloads and detects server version mismatches across restarts', () => {
+    expect(parseSseHelloVersion(JSON.stringify({ server_version: '0.6.0' }))).toBe(
+      '0.6.0',
+    );
+    expect(parseSseHelloVersion(JSON.stringify({ server_version: '  ' }))).toBeNull();
+    expect(parseSseHelloVersion('not-json')).toBeNull();
+    expect(parseSseHelloVersion(JSON.stringify({ version: '0.6.0' }))).toBeNull();
+
+    expect(hasServerVersionMismatch(null, '0.6.0')).toBe(false);
+    expect(hasServerVersionMismatch('0.6.0', null)).toBe(false);
+    expect(hasServerVersionMismatch('0.6.0', '0.6.0')).toBe(false);
+    expect(hasServerVersionMismatch('0.6.0', '0.6.1')).toBe(true);
   });
 });

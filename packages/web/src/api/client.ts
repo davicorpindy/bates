@@ -188,6 +188,21 @@ export interface SwitchProjectResponse {
   project: ProjectEntry;
 }
 
+export interface HealthStatusUpdate {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  checked_at?: string | undefined;
+  source?: 'cache' | 'network' | 'disabled' | 'error' | undefined;
+}
+
+export interface HealthStatusResponse {
+  ok: boolean;
+  version: string;
+  update?: HealthStatusUpdate | undefined;
+}
+
 export interface CreateCardCommentPayload {
   body: string;
   kind?: CommentKind | undefined;
@@ -1580,6 +1595,12 @@ export async function fetchProjects(
   });
 }
 
+export async function fetchHealthStatus(
+  apiBaseUrl: string,
+): Promise<HealthStatusResponse> {
+  return fetchJson<HealthStatusResponse>(buildUrl(apiBaseUrl, '/api/health'));
+}
+
 export async function registerProjectOnServer(
   apiBaseUrl: string,
   authToken: string,
@@ -1857,12 +1878,42 @@ export async function createCardOnServer(
   );
 }
 
+export function parseSseHelloVersion(rawData: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(rawData);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'server_version' in parsed &&
+      typeof (parsed as { server_version?: unknown }).server_version === 'string'
+    ) {
+      const version = (parsed as { server_version: string }).server_version.trim();
+      return version.length > 0 ? version : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasServerVersionMismatch(
+  initialVersion: string | null,
+  latestVersion: string | null,
+): boolean {
+  return (
+    initialVersion !== null &&
+    latestVersion !== null &&
+    latestVersion !== initialVersion
+  );
+}
+
 export function subscribeToBoardEvents(params: {
   baseUrl: string;
   sinceSeq: number;
   projectId?: string | null | undefined;
   onEvent: (event: EventRecord) => void;
   onStatusChange: (status: 'open' | 'error') => void;
+  onHello?: ((serverVersion: string) => void) | undefined;
 }): () => void {
   const url = buildUrl(
     params.baseUrl,
@@ -1887,6 +1938,16 @@ export function subscribeToBoardEvents(params: {
     }
   };
 
+  const handleHello = (raw: MessageEvent<string>) => {
+    if (!params.onHello) {
+      return;
+    }
+    const serverVersion = parseSseHelloVersion(raw.data);
+    if (serverVersion !== null) {
+      params.onHello(serverVersion);
+    }
+  };
+
   source.onopen = () => {
     params.onStatusChange('open');
   };
@@ -1896,6 +1957,7 @@ export function subscribeToBoardEvents(params: {
   };
 
   source.onmessage = handleMessage;
+  source.addEventListener('hello', handleHello as EventListener);
   for (const eventType of SSE_EVENT_TYPES) {
     source.addEventListener(eventType, handleMessage as EventListener);
   }

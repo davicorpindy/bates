@@ -14,6 +14,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Eye,
   FileCode2,
   GitCommit,
   GitPullRequestArrow,
@@ -27,6 +28,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { DitherTransition } from './DitherTransition.js';
+import { MarkdownView } from './MarkdownView.js';
 
 export interface ReleaseExecutionActions {
   write_changelog: boolean;
@@ -1200,6 +1202,9 @@ export function ReleaseTrain({
   const [snippetTabByReleaseId, setSnippetTabByReleaseId] = useState<
     Record<string, SnippetTab>
   >({});
+  const [changelogRawByReleaseId, setChangelogRawByReleaseId] = useState<
+    Record<string, boolean>
+  >({});
   const [selectedCardByReleaseId, setSelectedCardByReleaseId] = useState<
     Record<string, string>
   >({});
@@ -2304,35 +2309,59 @@ export function ReleaseTrain({
                           style={{ fontFamily: 'var(--bh-font-mono)' }}
                         >
                           <span>Receipt-Grounded Changelog Preview</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyText(
-                                `${release.id}:changelog`,
-                                changelogPreview,
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                          >
-                            {copiedKey === `${release.id}:changelog` ? (
-                              <>
-                                <Check className="h-3 w-3 text-[#2bb3a3]" />
-                                Copied
-                              </>
-                            ) : (
-                              <>
-                                <ClipboardCopy className="h-3 w-3" />
-                                Copy MD
-                              </>
-                            )}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={Boolean(changelogRawByReleaseId[release.id])}
+                              onClick={() =>
+                                setChangelogRawByReleaseId((prev) => ({
+                                  ...prev,
+                                  [release.id]: !prev[release.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                            >
+                              <Eye className="h-3 w-3" />
+                              {changelogRawByReleaseId[release.id]
+                                ? 'Show Markdown Preview'
+                                : 'Raw MD'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyText(
+                                  `${release.id}:changelog`,
+                                  changelogPreview,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                            >
+                              {copiedKey === `${release.id}:changelog` ? (
+                                <>
+                                  <Check className="h-3 w-3 text-[#2bb3a3]" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <ClipboardCopy className="h-3 w-3" />
+                                  Copy MD
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
-                        <pre
-                          className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
-                        >
-                          {changelogPreview}
-                        </pre>
+                        {changelogRawByReleaseId[release.id] ? (
+                          <pre
+                            className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
+                            style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          >
+                            {changelogPreview}
+                          </pre>
+                        ) : (
+                          <div className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
+                            <MarkdownView content={changelogPreview} compact />
+                          </div>
+                        )}
                       </div>
 
                       <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
@@ -2706,9 +2735,12 @@ export function ReleaseTrain({
                                 <div className="mb-1 text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
                                   CHANGELOG.md Entry Preview
                                 </div>
-                                <pre className="max-h-32 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2 text-[10px] text-[var(--bh-text-secondary)]">
-                                  {dryRunPlan.changelog_entry}
-                                </pre>
+                                <div className="max-h-32 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2">
+                                  <MarkdownView
+                                    content={dryRunPlan.changelog_entry}
+                                    compact
+                                  />
+                                </div>
                               </div>
                             </div>
                           )}
