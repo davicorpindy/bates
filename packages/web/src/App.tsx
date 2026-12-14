@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { EventRecord, Receipt } from '@bureauhaus/core';
 import {
   BookOpen,
@@ -136,6 +136,9 @@ export function App() {
   } | null>(null);
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [decisionsRefreshSeq, setDecisionsRefreshSeq] = useState<number>(0);
+  const [releasesRefreshSeq, setReleasesRefreshSeq] = useState<number>(0);
+  const activeProjectKeyRef = useRef<string>('default');
 
   useEffect(() => {
     const metaToken = extractMetaBearerToken(document);
@@ -206,24 +209,39 @@ export function App() {
   const loadBoard = useCallback(
     async (
       targetProjectId?: string | null,
-      options?: { resetEvents?: boolean },
+      options?: { resetEvents?: boolean; silent?: boolean },
     ) => {
       const effectiveProjectId =
         targetProjectId !== undefined ? targetProjectId : activeProjectId;
       const targetKey = effectiveProjectId ?? 'default';
-      setLoading(true);
+      const isSilent = options?.silent === true;
+      if (!isSilent) {
+        activeProjectKeyRef.current = targetKey;
+        setLoading(true);
+      }
       try {
         const live = await fetchOpsBoardState({
           baseUrl: apiBaseUrl,
           token: authToken,
           projectId: effectiveProjectId,
         });
+        if (isSilent && activeProjectKeyRef.current !== targetKey) {
+          return;
+        }
         setBoardState((prev) => ({
           ...live,
+          receiptsByCard: {
+            ...prev.receiptsByCard,
+            ...live.receiptsByCard,
+          },
+          artifactsByCard: {
+            ...prev.artifactsByCard,
+            ...live.artifactsByCard,
+          },
           events:
             !options?.resetEvents &&
             prev.events.length > 0 &&
-            connectionMode === 'live' &&
+            connectionMode !== 'preview' &&
             loadedProjectKey === targetKey
               ? prev.events
               : live.events,
@@ -231,14 +249,21 @@ export function App() {
         setLoadedProjectKey(targetKey);
         setConnectionMode('live');
       } catch {
-        setConnectionMode('preview');
-        setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
+        if (!isSilent) {
+          setConnectionMode('preview');
+          setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
+        }
       } finally {
-        setLoading(false);
+        if (!isSilent) {
+          setLoading(false);
+        }
       }
     },
     [activeProjectId, apiBaseUrl, authToken, connectionMode, loadedProjectKey],
   );
+
+  const loadBoardRef = useRef(loadBoard);
+  loadBoardRef.current = loadBoard;
 
   const loadWorkspace = useCallback(async () => {
     let resolvedProjectId: string | null | undefined = activeProjectId;
@@ -295,12 +320,32 @@ export function App() {
     }
     const sseProjectId =
       loadedProjectKey === 'default' ? activeProjectId : loadedProjectKey;
+    let refreshTimer: number | undefined;
+    const scheduleSilentRefresh = () => {
+      if (refreshTimer !== undefined) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        void loadBoardRef.current(sseProjectId, { silent: true });
+      }, 150);
+    };
     const unsubscribe = subscribeToBoardEvents({
       baseUrl: apiBaseUrl,
       sinceSeq: Math.max(0, boardState.snapshot.latest_event_seq - 25),
       projectId: sseProjectId,
       onEvent: (event) => {
         setBoardState((prev) => applySseEventToSnapshot(prev, event));
+        if (event.event_type.startsWith('decision.')) {
+          setDecisionsRefreshSeq((seq) => seq + 1);
+        }
+        if (
+          event.event_type.startsWith('release.') ||
+          event.event_type === 'card.completed'
+        ) {
+          setReleasesRefreshSeq((seq) => seq + 1);
+        }
+        scheduleSilentRefresh();
       },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
@@ -310,7 +355,12 @@ export function App() {
         setLatestServerVersion(serverVersion);
       },
     });
-    return unsubscribe;
+    return () => {
+      if (refreshTimer !== undefined) {
+        window.clearTimeout(refreshTimer);
+      }
+      unsubscribe();
+    };
   }, [apiBaseUrl, loadedProjectKey, connectionMode === 'preview']);
 
   const filteredCards = useMemo(
@@ -1046,6 +1096,7 @@ export function App() {
             bearerToken={authToken}
             projectId={activeProjectId}
             rgbFringe={rgbFringe}
+            refreshTrigger={decisionsRefreshSeq}
           />
         ) : (
           <ReleaseTrain
@@ -1054,6 +1105,7 @@ export function App() {
             bearerToken={authToken}
             projectId={activeProjectId}
             rgbFringe={rgbFringe}
+            refreshTrigger={releasesRefreshSeq}
             cards={boardState.cards}
             receiptsByCardId={receiptsByCardMap}
             onReleaseShipped={(release) => {

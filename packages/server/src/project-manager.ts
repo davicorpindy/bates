@@ -20,6 +20,8 @@ import { DefaultPolicyEvaluator, DecisionLifecycleService } from '@bureauhaus/po
 import { ArtifactStorage } from './artifacts.js';
 import { SseHub } from './sse.js';
 
+export const DEFAULT_WAL_POLL_INTERVAL_MS = 400;
+
 export type McpHttpHandler = (
   req: IncomingMessage,
   res: ServerResponse,
@@ -78,6 +80,7 @@ export interface ProjectStoreManagerOptions {
   artifactsDir: string;
   maxArtifactBytes: number;
   keepaliveIntervalMs?: number | undefined;
+  walPollIntervalMs?: number | undefined;
   serverVersion?: string | undefined;
   defaultActor: ActorContext;
   enableProjectRegistry?: boolean | undefined;
@@ -109,6 +112,14 @@ function extractHeaderProjectId(req: IncomingMessage): string | undefined {
   return normalizeOptional(first);
 }
 
+interface WalTailerState {
+  lastSeenEventSeq: number | null;
+  initPromise: Promise<void> | null;
+  polling: boolean;
+  stopped: boolean;
+  timer: NodeJS.Timeout | null;
+}
+
 /**
  * Manages the active/default project store plus lazily opened child project
  * SQLite stores, artifact directories, and SSE hubs backed by `projects.json`.
@@ -118,12 +129,14 @@ export class ProjectStoreManager {
   readonly projectsRegistryPath: string | undefined;
   private readonly maxArtifactBytes: number;
   private readonly keepaliveIntervalMs: number | undefined;
+  private readonly walPollIntervalMs: number;
   private readonly serverVersion: string | undefined;
   private readonly defaultActor: ActorContext;
   private readonly hasExplicitDefaultRepo: boolean;
   private readonly defaultContext: ProjectContext;
   private readonly defaultCreatedAt: string;
   private readonly openedContexts = new Map<string, ProjectContext>();
+  private readonly tailers = new Map<ProjectContext, WalTailerState>();
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
   private defaultSeeded = false;
 
@@ -135,6 +148,11 @@ export class ProjectStoreManager {
     this.projectsRegistryPath = normalizeOptional(options.projectsRegistryPath);
     this.maxArtifactBytes = options.maxArtifactBytes;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs;
+    this.walPollIntervalMs =
+      options.walPollIntervalMs !== undefined &&
+      Number.isFinite(options.walPollIntervalMs)
+        ? options.walPollIntervalMs
+        : DEFAULT_WAL_POLL_INTERVAL_MS;
     this.serverVersion = options.serverVersion;
     this.defaultActor = options.defaultActor;
     this.mcpHandlerFactory = options.mcpHandlerFactory;
@@ -155,39 +173,170 @@ export class ProjectStoreManager {
           : '';
     const defaultArtifactsDir = path.resolve(options.artifactsDir);
 
-    const sseHub = new SseHub({
-      store: options.store,
-      keepaliveIntervalMs: options.keepaliveIntervalMs,
-      serverVersion: this.serverVersion,
-    });
-    const artifacts = new ArtifactStorage(defaultArtifactsDir, {
-      maxBytes: options.maxArtifactBytes,
-    });
-    const decisionLifecycle = new DecisionLifecycleService(options.store);
-
-    let cachedMcpHandler: McpHttpHandler | undefined = options.mcpHandler;
-    const getMcpHandler = (): McpHttpHandler | undefined => {
-      if (cachedMcpHandler === undefined && this.mcpHandlerFactory !== undefined) {
-        cachedMcpHandler = this.mcpHandlerFactory(options.store, sseHub);
-      }
-      return cachedMcpHandler;
-    };
-
     this.defaultCreatedAt = new Date().toISOString();
-    this.defaultContext = {
+    this.defaultContext = this.createProjectContext({
       id: defaultId,
       name: defaultName,
       repoPath: defaultRepoPath,
       dbPath: defaultDbPath,
       artifactsDir: defaultArtifactsDir,
       store: options.store,
+      ownsStore: false,
+      initialMcpHandler: options.mcpHandler,
+    });
+    this.openedContexts.set(defaultId, this.defaultContext);
+  }
+
+  private createProjectContext(params: {
+    id: string;
+    name: string;
+    repoPath: string;
+    dbPath: string;
+    artifactsDir: string;
+    store: Store;
+    ownsStore: boolean;
+    initialMcpHandler?: McpHttpHandler | undefined;
+  }): ProjectContext {
+    const tailerState: WalTailerState = {
+      lastSeenEventSeq: null,
+      initPromise: null,
+      polling: false,
+      stopped: false,
+      timer: null,
+    };
+
+    const sseHub = new SseHub({
+      store: params.store,
+      keepaliveIntervalMs: this.keepaliveIntervalMs,
+      serverVersion: this.serverVersion,
+      onBroadcast: (event) => {
+        if (
+          tailerState.lastSeenEventSeq === null ||
+          event.seq > tailerState.lastSeenEventSeq
+        ) {
+          tailerState.lastSeenEventSeq = event.seq;
+        }
+      },
+    });
+    const artifacts = new ArtifactStorage(params.artifactsDir, {
+      maxBytes: this.maxArtifactBytes,
+    });
+    const decisionLifecycle = new DecisionLifecycleService(params.store);
+
+    let cachedMcpHandler: McpHttpHandler | undefined = params.initialMcpHandler;
+    const getMcpHandler = (): McpHttpHandler | undefined => {
+      if (cachedMcpHandler === undefined && this.mcpHandlerFactory !== undefined) {
+        cachedMcpHandler = this.mcpHandlerFactory(params.store, sseHub);
+      }
+      return cachedMcpHandler;
+    };
+
+    const ctx: ProjectContext = {
+      id: params.id,
+      name: params.name,
+      repoPath: params.repoPath,
+      dbPath: params.dbPath,
+      artifactsDir: params.artifactsDir,
+      store: params.store,
       artifacts,
       sseHub,
       decisionLifecycle,
-      ownsStore: false,
+      ownsStore: params.ownsStore,
       getMcpHandler,
     };
-    this.openedContexts.set(defaultId, this.defaultContext);
+
+    this.startWalTailer(ctx, tailerState);
+    return ctx;
+  }
+
+  private startWalTailer(ctx: ProjectContext, state: WalTailerState): void {
+    this.tailers.set(ctx, state);
+    if (this.walPollIntervalMs <= 0) {
+      return;
+    }
+
+    state.initPromise = Promise.resolve()
+      .then(() => ctx.store.getLatestEventSeq())
+      .then((seq) => {
+        if (!state.stopped) {
+          state.lastSeenEventSeq = Math.max(
+            state.lastSeenEventSeq ?? 0,
+            seq,
+            ctx.sseHub.getLastBroadcastSeq(),
+          );
+        }
+      })
+      .catch(() => undefined);
+
+    state.timer = setInterval(() => {
+      void this.pollWalForContext(ctx, state);
+    }, this.walPollIntervalMs);
+    state.timer.unref();
+  }
+
+  private stopWalTailer(ctx: ProjectContext): void {
+    const state = this.tailers.get(ctx);
+    if (state === undefined) {
+      return;
+    }
+    state.stopped = true;
+    if (state.timer !== null) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+    this.tailers.delete(ctx);
+  }
+
+  private async pollWalForContext(
+    ctx: ProjectContext,
+    state: WalTailerState,
+  ): Promise<void> {
+    if (state.stopped || state.polling) {
+      return;
+    }
+    if (ctx.sseHub.getClientCount() <= 0) {
+      return;
+    }
+    state.polling = true;
+    try {
+      if (state.initPromise !== null) {
+        await state.initPromise;
+        state.initPromise = null;
+      }
+      if (state.stopped || ctx.sseHub.getClientCount() <= 0) {
+        return;
+      }
+      if (state.lastSeenEventSeq === null) {
+        state.lastSeenEventSeq = Math.max(
+          await ctx.store.getLatestEventSeq(),
+          ctx.sseHub.getLastBroadcastSeq(),
+        );
+        return;
+      }
+      const sinceSeq = Math.max(
+        state.lastSeenEventSeq,
+        ctx.sseHub.getLastBroadcastSeq(),
+      );
+      const events = await ctx.store.listEventsSince(sinceSeq);
+      if (state.stopped) {
+        return;
+      }
+      if (events.length > 0) {
+        const sorted = [...events].sort((a, b) => a.seq - b.seq);
+        for (const event of sorted) {
+          if (event.seq > state.lastSeenEventSeq) {
+            state.lastSeenEventSeq = event.seq;
+          }
+          ctx.sseHub.broadcast(event);
+        }
+      } else if (sinceSeq > state.lastSeenEventSeq) {
+        state.lastSeenEventSeq = sinceSeq;
+      }
+    } catch {
+      // Keep WAL tailer resilient across transient SQLite busy errors or shutdown races
+    } finally {
+      state.polling = false;
+    }
   }
 
   getDefaultContext(): ProjectContext {
@@ -243,37 +392,15 @@ export class ProjectStoreManager {
   private async createChildContext(entry: ProjectEntry): Promise<ProjectContext> {
     await fs.mkdir(entry.artifacts_dir, { recursive: true });
     const store = openSqliteProjectStore(entry.db_path);
-    const artifacts = new ArtifactStorage(entry.artifacts_dir, {
-      maxBytes: this.maxArtifactBytes,
-    });
-    const sseHub = new SseHub({
-      store,
-      keepaliveIntervalMs: this.keepaliveIntervalMs,
-      serverVersion: this.serverVersion,
-    });
-    const decisionLifecycle = new DecisionLifecycleService(store);
-
-    let cachedMcpHandler: McpHttpHandler | undefined;
-    const getMcpHandler = (): McpHttpHandler | undefined => {
-      if (cachedMcpHandler === undefined && this.mcpHandlerFactory !== undefined) {
-        cachedMcpHandler = this.mcpHandlerFactory(store, sseHub);
-      }
-      return cachedMcpHandler;
-    };
-
-    return {
+    return this.createProjectContext({
       id: entry.id,
       name: entry.name,
       repoPath: path.resolve(entry.repo_path),
       dbPath: path.resolve(entry.db_path),
       artifactsDir: path.resolve(entry.artifacts_dir),
       store,
-      artifacts,
-      sseHub,
-      decisionLifecycle,
       ownsStore: true,
-      getMcpHandler,
-    };
+    });
   }
 
   private async getOrOpenContext(entry: ProjectEntry): Promise<ProjectContext> {
@@ -471,38 +598,18 @@ export class ProjectStoreManager {
       );
 
       if (!this.openedContexts.has(project.id)) {
-        const artifacts = new ArtifactStorage(artifactsDir, {
-          maxBytes: this.maxArtifactBytes,
-        });
-        const sseHub = new SseHub({
-          store,
-          keepaliveIntervalMs: this.keepaliveIntervalMs,
-          serverVersion: this.serverVersion,
-        });
-        const decisionLifecycle = new DecisionLifecycleService(store);
-        let cachedMcpHandler: McpHttpHandler | undefined;
-
-        this.openedContexts.set(project.id, {
-          id: project.id,
-          name: project.name,
-          repoPath: resolvedRepoPath,
-          dbPath,
-          artifactsDir,
-          store,
-          artifacts,
-          sseHub,
-          decisionLifecycle,
-          ownsStore: true,
-          getMcpHandler: () => {
-            if (
-              cachedMcpHandler === undefined &&
-              this.mcpHandlerFactory !== undefined
-            ) {
-              cachedMcpHandler = this.mcpHandlerFactory(store, sseHub);
-            }
-            return cachedMcpHandler;
-          },
-        });
+        this.openedContexts.set(
+          project.id,
+          this.createProjectContext({
+            id: project.id,
+            name: project.name,
+            repoPath: resolvedRepoPath,
+            dbPath,
+            artifactsDir,
+            store,
+            ownsStore: true,
+          }),
+        );
       } else {
         await store.close();
       }
@@ -580,6 +687,7 @@ export class ProjectStoreManager {
     if (ctx !== undefined) {
       this.openedContexts.delete(normalizedId);
       if (ctx.ownsStore) {
+        this.stopWalTailer(ctx);
         ctx.sseHub.close();
         await ctx.store.close();
       }
@@ -594,6 +702,7 @@ export class ProjectStoreManager {
     const seenStores = new Set<Store>();
 
     for (const ctx of this.openedContexts.values()) {
+      this.stopWalTailer(ctx);
       if (!seenHubs.has(ctx.sseHub)) {
         seenHubs.add(ctx.sseHub);
         ctx.sseHub.close();
@@ -602,6 +711,10 @@ export class ProjectStoreManager {
         seenStores.add(ctx.store);
         storesToClose.push(ctx.store);
       }
+    }
+
+    for (const ctx of Array.from(this.tailers.keys())) {
+      this.stopWalTailer(ctx);
     }
 
     this.openedContexts.clear();
