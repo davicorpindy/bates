@@ -310,6 +310,18 @@ describe('ReleaseTrain static markup rendering', () => {
     expect(markup).toContain('Commit &amp; create annotated Git tag');
     expect(markup).toContain('Publish GitHub Release (gh release create)');
     expect(markup).toContain('Preview Dry-Run');
+
+    // Aggregate work-hours metrics in train overview and per milestone (0.1.0-dev: 115m active, 150m elapsed, 35m wait)
+    expect(markup).toContain('data-testid="release-train-work-metrics"');
+    expect(markup).toContain('Active Agent Hours:');
+    expect(markup).toContain('Wall-Clock Elapsed:');
+    expect(markup).toContain('Waiting/Paused:');
+    expect(markup).toContain('data-testid="release-milestone-work-metrics-0.1.0-dev"');
+    expect(markup).toContain('1h 55m');
+    expect(markup).toContain('2h 30m');
+    expect(markup).toContain('35m');
+    expect(markup).toContain('(3/3 timed)');
+    expect(markup).toContain('data-testid="work-metrics-badge"');
   });
 
   it('shows Bearer Token Unset notice when no bearerToken prop is provided', () => {
@@ -327,5 +339,6 @@ describe('ReleaseTrain static markup rendering', () => {
 
     expect(markup).toContain('Bearer Token Unset');
     expect(markup).toContain('Confirm &amp; Ship Release');
+    expect(markup).toContain('(0/1 timed)');
   });
 });
