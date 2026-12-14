@@ -23,6 +23,7 @@ import type {
 } from '@bureauhaus/core';
 
 export const OPS_BOARD_COLUMNS = [
+  'backlog',
   'ready',
   'in_progress',
   'review',
@@ -310,6 +311,7 @@ export function groupCardsByColumn(
   cards: ReadonlyArray<BoardCardView>,
 ): Record<OpsBoardColumn, BoardCardView[]> {
   const grouped: Record<OpsBoardColumn, BoardCardView[]> = {
+    backlog: [],
     ready: [],
     in_progress: [],
     review: [],
