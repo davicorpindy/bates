@@ -11,8 +11,10 @@ import type {
   CardComment,
   CommentKind,
   Department,
+  EntityType,
   EventRecord,
   Lease,
+  PendingDecisionSummary,
   Priority,
   ProjectEntry,
   ProjectsRegistry,
@@ -20,6 +22,8 @@ import type {
   SemverBump,
   SendBackFeedbackResult,
   VerificationMode,
+  WorkMetricsFilter,
+  WorkMetricsOutput,
 } from '@bureauhaus/core';
 
 export const OPS_BOARD_COLUMNS = [
@@ -65,7 +69,67 @@ export const SSE_EVENT_TYPES = [
   'board.imported',
   'policy.compiled',
   'policy.drift_detected',
+  'projects.changed',
+  'project.switched',
 ] as const;
+
+export const PROJECT_SSE_EVENT_TYPES = [
+  'projects.changed',
+  'project.switched',
+] as const;
+
+export type ProjectSseEventType = (typeof PROJECT_SSE_EVENT_TYPES)[number];
+
+export interface ProjectSseEventPayload {
+  event_type: ProjectSseEventType;
+  active_project_id: string | null;
+  project?: ProjectEntry | null | undefined;
+  projects?: ProjectEntry[] | undefined;
+  removed_project_id?: string | undefined;
+  source?: string | undefined;
+  timestamp?: string | undefined;
+}
+
+export interface BoardResponse extends BoardSnapshotOutput {
+  recent_events?: EventRecord[] | undefined;
+  pending_decisions?: PendingDecisionSummary[] | undefined;
+}
+
+export interface LocalAuthTokenResponse {
+  token: string;
+}
+
+export interface RecentEventsOptions {
+  limit?: number | undefined;
+  sinceSeq?: number | undefined;
+  entityType?: EntityType | undefined;
+  entityId?: string | undefined;
+  eventType?: string | undefined;
+  projectId?: string | null | undefined;
+  token?: string | undefined;
+}
+
+export interface RecentEventsResponse {
+  events: EventRecord[];
+  latest_event_seq: number;
+}
+
+export interface WorkHoursMetricsSummary {
+  total_elapsed_ms: number;
+  total_active_work_ms: number;
+  total_waiting_ms: number;
+  card_count: number;
+}
+
+export interface WorkHoursMetricsResponse extends WorkMetricsOutput {
+  summary: WorkHoursMetricsSummary;
+}
+
+export interface WorkHoursMetricsOptions extends WorkMetricsFilter {
+  target_release?: string | undefined;
+  projectId?: string | null | undefined;
+  token?: string | undefined;
+}
 
 export const DEPARTMENT_HUES: Record<string, string> = {
   core: '#2bb3a3',
@@ -1603,6 +1667,89 @@ export async function fetchHealthStatus(
   return fetchJson<HealthStatusResponse>(buildUrl(apiBaseUrl, '/api/health'));
 }
 
+export async function fetchLocalAuthToken(baseUrl: string): Promise<string> {
+  const response = await fetchJson<LocalAuthTokenResponse>(
+    buildUrl(baseUrl, '/api/auth/local-token'),
+    { cache: 'no-store' },
+  );
+  const token = typeof response.token === 'string' ? response.token.trim() : '';
+  if (token.length === 0) {
+    throw new ApiRequestError(
+      'Local auth token response was empty',
+      502,
+      'INVALID_LOCAL_TOKEN',
+    );
+  }
+  return token;
+}
+
+export async function fetchRecentEvents(
+  baseUrl: string,
+  options: RecentEventsOptions = {},
+): Promise<RecentEventsResponse> {
+  const params = new URLSearchParams();
+  params.set('format', 'json');
+  if (options.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options.sinceSeq !== undefined) {
+    params.set('since_seq', String(options.sinceSeq));
+  }
+  if (options.entityType !== undefined) {
+    params.set('entity_type', options.entityType);
+  }
+  const entityId = options.entityId?.trim();
+  if (entityId !== undefined && entityId.length > 0) {
+    params.set('entity_id', entityId);
+  }
+  const eventType = options.eventType?.trim();
+  if (eventType !== undefined && eventType.length > 0) {
+    params.set('event_type', eventType);
+  }
+
+  return fetchJson<RecentEventsResponse>(
+    buildUrl(baseUrl, `/api/events?${params.toString()}`, options.projectId),
+    {
+      token: options.token,
+      projectId: options.projectId,
+    },
+  );
+}
+
+export async function fetchWorkHoursMetrics(
+  baseUrl: string,
+  options: WorkHoursMetricsOptions = {},
+): Promise<WorkHoursMetricsResponse> {
+  const params = new URLSearchParams();
+  const entries: Array<[string, string | undefined]> = [
+    ['card_id', options.card_id],
+    ['department', options.department],
+    ['repo', options.repo],
+    ['agent_id', options.agent_id],
+    ['column', options.column],
+    ['target_release', options.target_release],
+  ];
+  for (const [key, rawValue] of entries) {
+    const trimmed = rawValue?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) {
+      params.set(key, trimmed);
+    }
+  }
+  const query = params.toString();
+  const path =
+    query.length > 0
+      ? `/api/metrics/work-hours?${query}`
+      : '/api/metrics/work-hours';
+
+  return fetchJson<WorkHoursMetricsResponse>(
+    buildUrl(baseUrl, path, options.projectId),
+    {
+      token: options.token,
+      projectId: options.projectId,
+    },
+  );
+}
+
 export async function registerProjectOnServer(
   apiBaseUrl: string,
   authToken: string,
@@ -1641,8 +1788,8 @@ export async function fetchAgentsFromServer(
 }
 
 export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBoardState> {
-  const [snapshot, rawCards, fetchedAgents] = await Promise.all([
-    fetchJson<BoardSnapshotOutput>(
+  const [boardResponse, rawCards, fetchedAgents] = await Promise.all([
+    fetchJson<BoardResponse>(
       buildUrl(
         config.baseUrl,
         '/api/board?include_done=true&limit=200',
@@ -1656,6 +1803,8 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     ),
     fetchAgentsFromServer(config).catch(() => [] as AgentIdentity[]),
   ]);
+
+  const { recent_events: recentEvents, ...snapshot } = boardResponse;
 
   const summaryById = new Map<string, BoardSnapshotCardSummary>(
     snapshot.cards.map((s) => [s.id, s]),
@@ -1753,7 +1902,7 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     agents,
     receiptsByCard,
     artifactsByCard: {},
-    events: [],
+    events: Array.isArray(recentEvents) ? recentEvents : [],
   };
 }
 
@@ -1909,11 +2058,62 @@ export function hasServerVersionMismatch(
   );
 }
 
+export function parseProjectSseEvent(
+  eventType: string,
+  rawData: string,
+): ProjectSseEventPayload | null {
+  try {
+    const parsed: unknown = JSON.parse(rawData);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    const resolvedType =
+      record.event_type === 'projects.changed' || record.event_type === 'project.switched'
+        ? record.event_type
+        : eventType === 'projects.changed' || eventType === 'project.switched'
+          ? eventType
+          : null;
+    if (resolvedType === null) {
+      return null;
+    }
+
+    const activeProjectId =
+      typeof record.active_project_id === 'string' &&
+      record.active_project_id.trim().length > 0
+        ? record.active_project_id.trim()
+        : null;
+
+    return {
+      event_type: resolvedType,
+      active_project_id: activeProjectId,
+      project:
+        typeof record.project === 'object' && record.project !== null
+          ? (record.project as ProjectEntry)
+          : record.project === null
+            ? null
+            : undefined,
+      projects: Array.isArray(record.projects)
+        ? (record.projects as ProjectEntry[])
+        : undefined,
+      removed_project_id:
+        typeof record.removed_project_id === 'string'
+          ? record.removed_project_id
+          : undefined,
+      source: typeof record.source === 'string' ? record.source : undefined,
+      timestamp: typeof record.timestamp === 'string' ? record.timestamp : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeToBoardEvents(params: {
   baseUrl: string;
   sinceSeq: number;
   projectId?: string | null | undefined;
   onEvent: (event: EventRecord) => void;
+  onProjectEvent?: ((event: ProjectSseEventPayload) => void) | undefined;
   onStatusChange: (status: 'open' | 'error') => void;
   onHello?: ((serverVersion: string) => void) | undefined;
 }): () => void {
@@ -1940,6 +2140,16 @@ export function subscribeToBoardEvents(params: {
     }
   };
 
+  const handleProjectEvent = (eventType: ProjectSseEventType) => (raw: MessageEvent<string>) => {
+    if (!params.onProjectEvent) {
+      return;
+    }
+    const parsed = parseProjectSseEvent(eventType, raw.data);
+    if (parsed !== null) {
+      params.onProjectEvent(parsed);
+    }
+  };
+
   const handleHello = (raw: MessageEvent<string>) => {
     if (!params.onHello) {
       return;
@@ -1961,7 +2171,14 @@ export function subscribeToBoardEvents(params: {
   source.onmessage = handleMessage;
   source.addEventListener('hello', handleHello as EventListener);
   for (const eventType of SSE_EVENT_TYPES) {
-    source.addEventListener(eventType, handleMessage as EventListener);
+    if (eventType === 'projects.changed' || eventType === 'project.switched') {
+      source.addEventListener(
+        eventType,
+        handleProjectEvent(eventType) as EventListener,
+      );
+    } else {
+      source.addEventListener(eventType, handleMessage as EventListener);
+    }
   }
 
   return () => {
