@@ -35,6 +35,11 @@ import {
   generateBearerToken,
   type BureauhausServer,
 } from '@bureauhaus/server';
+import {
+  SUPPORTED_CLIENTS,
+  SupportedClientSchema,
+  generateClientMcpConfig,
+} from './antigravity-config.js';
 
 export const BUREAUHAUS_CLI_VERSION = BUREAUHAUS_CORE_VERSION;
 export const BUREAUHAUS_PACKAGES = {
@@ -74,6 +79,7 @@ const HELP_TEXT = [
   '  import  Import exported board files or migrate /project-kanban board.json',
   '  policy  Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status  Print terse board column counts and active leases',
+  '  config  Generate MCP client config (antigravity, claude, codex, gemini)',
   '',
   'Options:',
   '  -h, --help     Show help',
@@ -521,6 +527,45 @@ async function runStatus(
   }
 }
 
+async function runConfig(
+  args: string[],
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      'server-url': { type: 'string' },
+      token: { type: 'string' },
+      db: { type: 'string' },
+      repo: { type: 'string' },
+    },
+  });
+
+  if (positionals.length !== 1) {
+    throw new Error(
+      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--server-url <url>] [--token <token>] [--db <path>] [--repo <dir>]`,
+    );
+  }
+
+  const parsedClient = SupportedClientSchema.safeParse(positionals[0]);
+  if (!parsedClient.success) {
+    throw new Error(
+      `Unsupported client "${positionals[0] ?? ''}": expected one of ${SUPPORTED_CLIENTS.join(', ')}`,
+    );
+  }
+
+  const output = generateClientMcpConfig(parsedClient.data, {
+    serverUrl: values['server-url'],
+    bearerToken: values.token,
+    dbPath: values.db,
+    repoPath: values.repo,
+  });
+  stdout(output.trimEnd());
+  return 0;
+}
+
 /**
  * Executes the Bureauhaus CLI without touching process-global exit hooks.
  */
@@ -555,6 +600,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runPolicy(rest, cwd, stdout, stderr);
       case 'status':
         return await runStatus(rest, cwd, stdout);
+      case 'config':
+        return await runConfig(rest, stdout);
       default:
         stderr(`Unknown command: ${command}`);
         stderr(HELP_TEXT);

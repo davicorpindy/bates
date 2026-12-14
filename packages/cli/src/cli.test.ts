@@ -410,4 +410,41 @@ describe('@bureauhaus/cli', () => {
     expect(budgetCheck.code).toBe(1);
     expect(budgetCheck.stderr.join('\n')).toContain('exceeds budget');
   });
+
+  it('supports config <client> and outputs valid Antigravity JSON with serverUrl', async () => {
+    const workDir = await makeTempDir();
+
+    const cfgRes = await execCli(
+      [
+        'config',
+        'antigravity',
+        '--server-url',
+        'http://127.0.0.1:8767/mcp',
+        '--token',
+        'cli-cfg-token',
+      ],
+      workDir,
+    );
+    expect(cfgRes.code).toBe(0);
+    expect(cfgRes.stderr).toEqual([]);
+
+    const parsed = JSON.parse(cfgRes.stdout.join('\n')) as {
+      mcpServers: {
+        bureauhaus: {
+          serverUrl?: string;
+          headers?: Record<string, string>;
+        };
+      };
+    };
+    expect(parsed.mcpServers.bureauhaus).toEqual({
+      serverUrl: 'http://127.0.0.1:8767/mcp',
+      headers: {
+        Authorization: 'Bearer cli-cfg-token',
+      },
+    });
+
+    const invalidClient = await execCli(['config', 'unknown'], workDir);
+    expect(invalidClient.code).toBe(1);
+    expect(invalidClient.stderr.join('\n')).toContain('Unsupported client');
+  });
 });

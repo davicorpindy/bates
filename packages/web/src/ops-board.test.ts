@@ -6,6 +6,7 @@ import { App } from './App.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
+import { ReleaseTrain } from './components/ReleaseTrain.js';
 import {
   applySseEventToSnapshot,
   buildOccMovePayload,
@@ -343,11 +344,12 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(noneMatches).toHaveLength(totalVisibleCount - doneCardsCount);
   });
 
-  it('renders App primary navigation with Ops Board, Studio, and Decisions tabs, and mounts PixelStudio & DecisionsBoard cleanly', () => {
+  it('renders App primary navigation with Ops Board, Studio, Decisions, and Releases tabs, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
     const appMarkup = renderToStaticMarkup(createElement(App));
     expect(appMarkup).toContain('Ops Board');
     expect(appMarkup).toContain('Studio');
     expect(appMarkup).toContain('Decisions');
+    expect(appMarkup).toContain('Releases');
     expect(appMarkup).not.toContain('Pixel Studio · Coming Soon');
 
     const demo = createDemoBoardData(1_700_000_000_000);
@@ -377,5 +379,20 @@ describe('Ops Board pure state & projection helpers', () => {
     );
     expect(decisionsMarkup).toContain('Decisions Governance');
     expect(decisionsMarkup).toContain('Codex Budget');
+
+    const receiptsByCardId = new Map<string, ReadonlyArray<Receipt>>(
+      Object.entries(demo.receiptsByCard),
+    );
+    const releaseMarkup = renderToStaticMarkup(
+      createElement(ReleaseTrain, {
+        apiBaseUrl: '',
+        bearerToken: '',
+        rgbFringe: false,
+        cards: demo.cards,
+        receiptsByCardId,
+      }),
+    );
+    expect(releaseMarkup).toContain('Release Train');
+    expect(releaseMarkup).toContain('0.2.0-dev');
   });
 });

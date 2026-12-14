@@ -473,7 +473,7 @@ describe('@bureauhaus/mcp 12-tool core & resources', () => {
     expect(events.some((e) => e.event_type === EVENT_TYPES.DECISION_CONFLICT)).toBe(true);
   });
 
-  it('serves all 3 resources (board://snapshot, board://card/{id}, policy://agents-md)', async () => {
+  it('serves all 4 resources (board://snapshot, board://card/{id}, policy://agents-md, ui://bureauhaus/studio)', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store } = harness;
@@ -482,6 +482,7 @@ describe('@bureauhaus/mcp 12-tool core & resources', () => {
     expect(listedResources.resources.map((r) => r.uri)).toEqual([
       'board://snapshot',
       'policy://agents-md',
+      'ui://bureauhaus/studio',
     ]);
 
     const templates = await client.listResourceTemplates();
@@ -527,6 +528,7 @@ describe('@bureauhaus/mcp 12-tool core & resources', () => {
     expect(populatedResources.resources.map((r) => r.uri)).toEqual([
       'board://snapshot',
       'policy://agents-md',
+      'ui://bureauhaus/studio',
       'board://card/c_res_1',
       'board://card/c_res_2',
     ]);

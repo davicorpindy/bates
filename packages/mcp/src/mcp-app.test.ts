@@ -8,10 +8,10 @@ import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/c
 import {
   BUREAUHAUS_UI_URI,
   buildMcpAppHtml,
+  createBureauhausMcpServer,
   registerBureauhausMcpAppResource,
   type BureauhausMcpAppOptions,
-} from './mcp-app.js';
-import { createBureauhausMcpServer } from './server-factory.js';
+} from './index.js';
 
 interface TestHarness {
   client: Client;
@@ -43,8 +43,8 @@ async function createAppTestHarness(
     receipt_verifier: new GitReceiptVerifier(),
   });
 
-  const server = createBureauhausMcpServer(store);
-  registerBureauhausMcpAppResource(server, appOptions);
+  const server = createBureauhausMcpServer(store, { mcpApp: appOptions });
+  expect(typeof registerBureauhausMcpAppResource).toBe('function');
 
   const client = new Client({
     name: 'bureauhaus-mcp-app-test-client',

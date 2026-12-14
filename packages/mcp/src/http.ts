@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Store } from '@bureauhaus/core';
-import { createBureauhausMcpServer } from './server-factory.js';
-import type { BureauhausMcpOptions } from './tools.js';
+import {
+  createBureauhausMcpServer,
+  type BureauhausMcpServerOptions,
+} from './server-factory.js';
 
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -91,7 +93,7 @@ async function readJsonRequestBody(req: IncomingMessage): Promise<unknown> {
  */
 export function createStatelessHttpMcpHandler(
   store: Store,
-  options?: BureauhausMcpOptions,
+  options?: BureauhausMcpServerOptions,
 ): StatelessHttpMcpHandler {
   return async (
     req: IncomingMessage,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { EventRecord } from '@bureauhaus/core';
+import type { EventRecord, Receipt } from '@bureauhaus/core';
 import {
   KeyRound,
   Layers,
@@ -7,6 +7,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Rocket,
   Search,
   ShieldCheck,
   Sparkles,
@@ -37,8 +38,9 @@ import { CardModal, NewCardModal } from './components/CardModal.js';
 import { DecisionsBoard } from './components/DecisionsBoard.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
+import { ReleaseTrain } from './components/ReleaseTrain.js';
 
-type ActiveView = 'board' | 'studio' | 'decisions';
+type ActiveView = 'board' | 'studio' | 'decisions' | 'releases';
 type ThemeMode = 'dark' | 'light';
 
 const STORAGE_THEME = 'bureauhaus.theme';
@@ -141,6 +143,8 @@ export function App() {
         setActiveView('studio');
       } else if (event.key === '3' || event.key === 'd' || event.key === 'D') {
         setActiveView('decisions');
+      } else if (event.key === '4' || event.key === 'r' || event.key === 'R') {
+        setActiveView('releases');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -214,6 +218,14 @@ export function App() {
         ? boardState.cards.find((c) => c.id === selectedCardId) ?? null
         : null,
     [boardState.cards, selectedCardId],
+  );
+
+  const receiptsByCardMap = useMemo(
+    () =>
+      new Map<string, ReadonlyArray<Receipt>>(
+        Object.entries(boardState.receiptsByCard),
+      ),
+    [boardState.receiptsByCard],
   );
 
   const refreshReceiptsForCard = useCallback(
@@ -516,6 +528,22 @@ export function App() {
                   D
                 </kbd>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('releases')}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                  activeView === 'releases'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                }`}
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                Releases
+                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                  R
+                </kbd>
+              </button>
             </nav>
           </div>
 
@@ -736,11 +764,25 @@ export function App() {
             onSelectCardId={handleSelectCardId}
             onReturnToBoard={() => setActiveView('board')}
           />
-        ) : (
+        ) : activeView === 'decisions' ? (
           <DecisionsBoard
             apiBaseUrl={apiBaseUrl}
             bearerToken={authToken}
             rgbFringe={rgbFringe}
+          />
+        ) : (
+          <ReleaseTrain
+            apiBaseUrl={apiBaseUrl}
+            bearerToken={authToken}
+            rgbFringe={rgbFringe}
+            cards={boardState.cards}
+            receiptsByCardId={receiptsByCardMap}
+            onReleaseShipped={(release) => {
+              showToast('info', `Shipped ${release.version}`);
+              if (connectionMode !== 'preview') {
+                void loadBoard();
+              }
+            }}
           />
         )}
       </main>

@@ -1,8 +1,10 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Store } from '@bureauhaus/core';
-import { createBureauhausMcpServer } from './server-factory.js';
-import type { BureauhausMcpOptions } from './tools.js';
+import {
+  createBureauhausMcpServer,
+  type BureauhausMcpServerOptions,
+} from './server-factory.js';
 
 export interface StdioMcpServerHandle {
   server: McpServer;
@@ -15,7 +17,7 @@ export interface StdioMcpServerHandle {
  */
 export async function startStdioMcpServer(
   store: Store,
-  options?: BureauhausMcpOptions,
+  options?: BureauhausMcpServerOptions,
 ): Promise<StdioMcpServerHandle> {
   const server = createBureauhausMcpServer(store, options);
   const transport = new StdioServerTransport();
