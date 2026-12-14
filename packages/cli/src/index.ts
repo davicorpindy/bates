@@ -10,7 +10,9 @@ import {
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
+  registerProject,
   type ActorContext,
+  type ProjectEntry,
 } from '@bureauhaus/core';
 import {
   BUREAUHAUS_EXPORT_VERSION,
@@ -40,6 +42,7 @@ import {
   SupportedClientSchema,
   generateClientMcpConfig,
 } from './antigravity-config.js';
+import { runProjectsCommand } from './projects-cli.js';
 
 export const BUREAUHAUS_CLI_VERSION = BUREAUHAUS_CORE_VERSION;
 export const BUREAUHAUS_PACKAGES = {
@@ -72,14 +75,15 @@ const HELP_TEXT = [
   'Usage: bureauhaus <command> [options]',
   '',
   'Commands:',
-  '  init    Initialize a local .bureauhaus board database',
-  '  serve   Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
-  '  mcp     Start the MCP server over stdio',
-  '  export  Deterministically export board state to disk',
-  '  import  Import exported board files or migrate /project-kanban board.json',
-  '  policy  Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
-  '  status  Print terse board column counts and active leases',
-  '  config  Generate MCP client config (antigravity, claude, codex, gemini)',
+  '  init      Initialize a local .bureauhaus board database',
+  '  serve     Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
+  '  mcp       Start the MCP server over stdio',
+  '  export    Deterministically export board state to disk',
+  '  import    Import exported board files or migrate /project-kanban board.json',
+  '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
+  '  status    Print terse board column counts and active leases',
+  '  config    Generate MCP client config (antigravity, claude, codex, gemini)',
+  '  projects  Manage globally registered Bureauhaus projects',
   '',
   'Options:',
   '  -h, --help     Show help',
@@ -174,6 +178,15 @@ async function runInit(
       },
       LOCAL_OPERATOR_ACTOR,
     );
+    if (process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1') {
+      await registerProject({
+        repoPath: baseDir,
+        name: meta.name,
+        dbPath,
+        artifactsDir,
+        activate: true,
+      });
+    }
     const localToken = generateBearerToken();
 
     stdout(`Initialized Bureauhaus board "${meta.name}" (id: ${meta.id})`);
@@ -241,12 +254,31 @@ async function runServe(
   await fs.mkdir(artifactsDir, { recursive: true });
   const store = openStore(dbPath);
 
+  const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
+  let registeredProject: ProjectEntry | undefined;
+  if (registryEnabled) {
+    const dbParent = path.dirname(dbPath);
+    const repoPath =
+      path.basename(dbParent) === '.bureauhaus' ? path.dirname(dbParent) : cwd;
+    const boardMeta = await store.getBoardMeta();
+    const registered = await registerProject({
+      repoPath,
+      name: boardMeta?.name,
+      dbPath,
+      artifactsDir,
+      activate: true,
+    });
+    registeredProject = registered.project;
+  }
+
   let server: BureauhausServer | undefined;
-  const mcpHandler = createStatelessHttpMcpHandler(store, {
-    onEvent: (event) => {
-      server?.broadcastEvent(event);
-    },
-  });
+  const mcpHandler = registryEnabled
+    ? undefined
+    : createStatelessHttpMcpHandler(store, {
+        onEvent: (event) => {
+          server?.broadcastEvent(event);
+        },
+      });
 
   server = createBureauhausServer({
     store,
@@ -255,7 +287,20 @@ async function runServe(
     port,
     bearerToken: values.token,
     mcpHandler,
+    mcpHandlerFactory: registryEnabled
+      ? (projectStore, projectSseHub) =>
+          createStatelessHttpMcpHandler(projectStore, {
+            onEvent: (event) => {
+              projectSseHub.broadcast(event);
+            },
+          })
+      : undefined,
     staticDir,
+    enableProjectRegistry: registryEnabled,
+    defaultProjectId: registeredProject?.id,
+    defaultProjectName: registeredProject?.name,
+    defaultRepoPath: registeredProject?.repo_path,
+    defaultDbPath: registeredProject?.db_path,
   });
 
   try {
@@ -602,6 +647,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runStatus(rest, cwd, stdout);
       case 'config':
         return await runConfig(rest, stdout);
+      case 'projects':
+        return await runProjectsCommand(rest, cwd, stdout);
       default:
         stderr(`Unknown command: ${command}`);
         stderr(HELP_TEXT);

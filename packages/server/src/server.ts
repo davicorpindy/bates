@@ -28,14 +28,18 @@ import {
 } from '@bureauhaus/core';
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
-  DecisionLifecycleService,
   compilePolicyFiles,
 } from '@bureauhaus/policy';
 import {
   confirmAndShipRelease,
   proposeSemverRelease,
 } from '@bureauhaus/release';
-import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
+import { DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
+import {
+  ProjectStoreManager,
+  type McpHttpHandler,
+  type ProjectMcpHandlerFactory,
+} from './project-manager.js';
 import {
   DEFAULT_BIND_HOST,
   generateBearerToken,
@@ -45,15 +49,11 @@ import {
   validateHostHeader,
   validateOriginHeader,
 } from './security.js';
-import { SseHub } from './sse.js';
+
+export type { McpHttpHandler, ProjectMcpHandlerFactory } from './project-manager.js';
 
 export const DEFAULT_SERVER_VERSION = '0.1.0-dev' as const;
 export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
-
-export type McpHttpHandler = (
-  req: IncomingMessage,
-  res: ServerResponse,
-) => Promise<void>;
 
 export interface BureauhausServerOptions {
   store: Store;
@@ -69,7 +69,14 @@ export interface BureauhausServerOptions {
   version?: string | undefined;
   defaultActor?: ActorContext | undefined;
   mcpHandler?: McpHttpHandler | undefined;
+  mcpHandlerFactory?: ProjectMcpHandlerFactory | undefined;
   staticDir?: string | undefined;
+  enableProjectRegistry?: boolean | undefined;
+  projectsRegistryPath?: string | undefined;
+  defaultProjectId?: string | undefined;
+  defaultProjectName?: string | undefined;
+  defaultRepoPath?: string | undefined;
+  defaultDbPath?: string | undefined;
 }
 
 export interface BureauhausServerAddress {
@@ -178,6 +185,19 @@ const ShipReleaseBodySchema = z.object({
   confirmed_at: z.string().min(1).optional(),
   idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
+});
+
+const RegisterProjectBodySchema = z.object({
+  repo_path: z.string().min(1),
+  name: z.string().min(1).optional(),
+  db_path: z.string().min(1).optional(),
+  artifacts_dir: z.string().min(1).optional(),
+  auto_init: z.boolean().optional(),
+  activate: z.boolean().optional(),
+});
+
+const SwitchProjectBodySchema = z.object({
+  project_id: z.string().min(1),
 });
 
 function computeCompiledPreview(
@@ -519,14 +539,21 @@ export function createBureauhausServer(
   const serverVersion = options.version ?? DEFAULT_SERVER_VERSION;
   const defaultActor = options.defaultActor ?? DEFAULT_OPERATOR_ACTOR;
 
-  const artifactStorage = new ArtifactStorage(options.artifactsDir, {
-    maxBytes: maxArtifactBytes,
-  });
-  const sseHub = new SseHub({
+  const projectManager = new ProjectStoreManager({
     store: options.store,
+    artifactsDir: options.artifactsDir,
+    maxArtifactBytes,
     keepaliveIntervalMs: options.keepaliveIntervalMs,
+    defaultActor,
+    enableProjectRegistry: options.enableProjectRegistry,
+    projectsRegistryPath: options.projectsRegistryPath,
+    defaultProjectId: options.defaultProjectId,
+    defaultProjectName: options.defaultProjectName,
+    defaultRepoPath: options.defaultRepoPath,
+    defaultDbPath: options.defaultDbPath,
+    mcpHandler: options.mcpHandler,
+    mcpHandlerFactory: options.mcpHandlerFactory,
   });
-  const decisionLifecycle = new DecisionLifecycleService(options.store);
 
   let boundPort: number | null = null;
   let started = false;
@@ -551,7 +578,7 @@ export function createBureauhausServer(
       res.setHeader('Vary', 'Origin');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Authorization, Content-Type, Last-Event-ID',
+        'Authorization, Content-Type, Last-Event-ID, X-Bureauhaus-Project',
       );
       res.setHeader(
         'Access-Control-Allow-Methods',
@@ -576,7 +603,50 @@ export function createBureauhausServer(
       return;
     }
 
+    if (method === 'GET' && pathname === '/api/projects') {
+      const result = await projectManager.listProjects();
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/projects') {
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = RegisterProjectBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid register project payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const result = await projectManager.addProject(parsed.data);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/projects/switch') {
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = SwitchProjectBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid switch project payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const result = await projectManager.switchProject(parsed.data.project_id);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const deleteProjectMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+    if (method === 'DELETE' && deleteProjectMatch && deleteProjectMatch[1]) {
+      const projectId = decodePathParam(deleteProjectMatch[1]);
+      const registry = await projectManager.removeProject(projectId);
+      sendJson(res, 200, { registry });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/board') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawQuery = {
         department: requestUrl.searchParams.get('department') ?? undefined,
         repo: requestUrl.searchParams.get('repo') ?? undefined,
@@ -596,7 +666,7 @@ export function createBureauhausServer(
       if (!parsed.success) {
         throw errors.validation('Invalid board snapshot query', formatZodIssues(parsed.error));
       }
-      const snapshot = await options.store.getBoardSnapshot(
+      const snapshot = await ctx.store.getBoardSnapshot(
         parsed.data as BoardSnapshotInput,
       );
       sendJson(res, 200, snapshot);
@@ -604,6 +674,7 @@ export function createBureauhausServer(
     }
 
     if (method === 'GET' && pathname === '/api/cards') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawQuery = {
         column: requestUrl.searchParams.get('column') ?? undefined,
         columns: parseOptionalColumnsParam(requestUrl.searchParams),
@@ -617,37 +688,40 @@ export function createBureauhausServer(
       if (!parsed.success) {
         throw errors.validation('Invalid list cards query', formatZodIssues(parsed.error));
       }
-      const cards = await options.store.listCards(parsed.data as ListCardsFilter);
+      const cards = await ctx.store.listCards(parsed.data as ListCardsFilter);
       sendJson(res, 200, cards);
       return;
     }
 
     if (method === 'POST' && pathname === '/api/cards') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = CreateCardBodySchema.safeParse(rawBody);
       if (!parsed.success) {
         throw errors.validation('Invalid create card payload', formatZodIssues(parsed.error));
       }
       const { actor, ...cardInput } = parsed.data;
-      const result = await options.store.createCard(
+      const result = await ctx.store.createCard(
         cardInput as CreateCardInput,
         actor ?? defaultActor,
       );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 201, result);
       return;
     }
 
     const receiptsMatch = /^\/api\/cards\/([^/]+)\/receipts$/.exec(pathname);
     if (method === 'GET' && receiptsMatch && receiptsMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const cardId = decodePathParam(receiptsMatch[1]);
-      const receipts = await options.store.listReceipts(cardId);
+      const receipts = await ctx.store.listReceipts(cardId);
       sendJson(res, 200, receipts);
       return;
     }
 
     const cardMatch = /^\/api\/cards\/([^/]+)$/.exec(pathname);
     if (method === 'PATCH' && cardMatch && cardMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const cardId = decodePathParam(cardMatch[1]);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = UpdateCardBodySchema.safeParse(rawBody);
@@ -655,24 +729,26 @@ export function createBureauhausServer(
         throw errors.validation('Invalid update card payload', formatZodIssues(parsed.error));
       }
       const { actor, ...cardPatch } = parsed.data;
-      const result = await options.store.updateCard(
+      const result = await ctx.store.updateCard(
         {
           ...(cardPatch as Omit<UpdateCardInput, 'id'>),
           id: cardId,
         },
         actor ?? defaultActor,
       );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 200, result);
       return;
     }
 
     if (method === 'GET' && pathname === '/api/events') {
-      await sseHub.handleConnection(req, res, requestUrl.searchParams);
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      await ctx.sseHub.handleConnection(req, res, requestUrl.searchParams);
       return;
     }
 
     if (method === 'GET' && pathname === '/api/decisions') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawStatus = requestUrl.searchParams.get('status');
       let statusFilter: DecisionStatus | undefined;
       if (rawStatus !== null && rawStatus.trim().length > 0) {
@@ -686,7 +762,7 @@ export function createBureauhausServer(
         statusFilter = parsedStatus.data;
       }
 
-      const decisions = await options.store.listDecisions(
+      const decisions = await ctx.store.listDecisions(
         statusFilter !== undefined ? { status: statusFilter } : undefined,
       );
       const activeDecisions =
@@ -694,7 +770,7 @@ export function createBureauhausServer(
           ? decisions.filter((d) => d.status === 'active')
           : statusFilter === 'active'
             ? decisions
-            : await options.store.listDecisions({ status: 'active' });
+            : await ctx.store.listDecisions({ status: 'active' });
 
       const preview = computeCompiledPreview(activeDecisions);
       sendJson(res, 200, {
@@ -714,6 +790,7 @@ export function createBureauhausServer(
       decisionActionMatch[1] &&
       decisionActionMatch[2]
     ) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const decisionId = decodePathParam(decisionActionMatch[1]);
       const action = decisionActionMatch[2] as 'approve' | 'retire';
       const rawBody = await readJsonBody(req, maxBodyBytes);
@@ -727,28 +804,30 @@ export function createBureauhausServer(
       const actor = parsed.data.actor ?? defaultActor;
       const result =
         action === 'approve'
-          ? await decisionLifecycle.approveDecision(
+          ? await ctx.decisionLifecycle.approveDecision(
               decisionId,
               parsed.data.expected_version,
               actor,
             )
-          : await decisionLifecycle.retireDecision(
+          : await ctx.decisionLifecycle.retireDecision(
               decisionId,
               parsed.data.expected_version,
               actor,
             );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 200, result);
       return;
     }
 
     if (method === 'GET' && pathname === '/api/releases') {
-      const releases = await options.store.listReleases();
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const releases = await ctx.store.listReleases();
       sendJson(res, 200, { releases });
       return;
     }
 
     if (method === 'POST' && pathname === '/api/releases/propose') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = ProposeReleaseBodySchema.safeParse(rawBody);
       if (!parsed.success) {
@@ -769,7 +848,7 @@ export function createBureauhausServer(
         actor,
       } = parsed.data;
       const result = await proposeSemverRelease(
-        options.store,
+        ctx.store,
         {
           targetRelease: target_release,
           currentVersion: current_version,
@@ -782,13 +861,14 @@ export function createBureauhausServer(
         },
         actor ?? defaultActor,
       );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 200, result);
       return;
     }
 
     const releaseShipMatch = /^\/api\/releases\/([^/]+)\/ship$/.exec(pathname);
     if (method === 'POST' && releaseShipMatch && releaseShipMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const releaseId = decodePathParam(releaseShipMatch[1]);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = ShipReleaseBodySchema.safeParse(rawBody);
@@ -800,7 +880,7 @@ export function createBureauhausServer(
       }
       const { tag_name, confirmed_at, idempotency_key, actor } = parsed.data;
       const result = await confirmAndShipRelease(
-        options.store,
+        ctx.store,
         releaseId,
         actor ?? defaultActor,
         {
@@ -809,18 +889,20 @@ export function createBureauhausServer(
           idempotencyKey: idempotency_key,
         },
       );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 200, result);
       return;
     }
 
     if (method === 'GET' && pathname === '/api/agents') {
-      const agents = await options.store.listAgents();
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const agents = await ctx.store.listAgents();
       sendJson(res, 200, { agents });
       return;
     }
 
     if (method === 'POST' && pathname === '/api/artifacts') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const rawBody = await readJsonBody(req, maxBodyBytes);
       const parsed = PostArtifactBodySchema.safeParse(rawBody);
       if (!parsed.success) {
@@ -840,8 +922,8 @@ export function createBureauhausServer(
         idempotency_key,
       } = parsed.data;
       const data = decodeBase64Capped(contentBase64, maxArtifactBytes);
-      const result = await artifactStorage.saveArtifact(
-        options.store,
+      const result = await ctx.artifacts.saveArtifact(
+        ctx.store,
         {
           card_id,
           agent_id,
@@ -853,16 +935,17 @@ export function createBureauhausServer(
         },
         actor ?? defaultActor,
       );
-      sseHub.broadcast(result.event);
+      ctx.sseHub.broadcast(result.event);
       sendJson(res, 201, result);
       return;
     }
 
     const artifactMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname);
     if (method === 'GET' && artifactMatch && artifactMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       const artifactId = decodePathParam(artifactMatch[1]);
-      const { artifact, data } = await artifactStorage.readArtifact(
-        options.store,
+      const { artifact, data } = await ctx.artifacts.readArtifact(
+        ctx.store,
         artifactId,
       );
       res.statusCode = 200;
@@ -878,8 +961,10 @@ export function createBureauhausServer(
       pathname === '/mcp' &&
       (method === 'POST' || method === 'GET' || method === 'DELETE')
     ) {
-      if (options.mcpHandler) {
-        await options.mcpHandler(req, res);
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const mcpHandler = ctx.getMcpHandler();
+      if (mcpHandler) {
+        await mcpHandler(req, res);
         return;
       }
       sendJson(res, 501, {
@@ -957,12 +1042,12 @@ export function createBureauhausServer(
       });
     },
 
-    stop(): Promise<void> {
-      sseHub.close();
+    async stop(): Promise<void> {
+      await projectManager.close();
       if (!started && !server.listening) {
-        return Promise.resolve();
+        return;
       }
-      return new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolve, reject) => {
         server.close((err) => {
           started = false;
           boundPort = null;
@@ -977,7 +1062,7 @@ export function createBureauhausServer(
     },
 
     broadcastEvent(event: EventRecord): void {
-      sseHub.broadcast(event);
+      projectManager.getDefaultContext().sseHub.broadcast(event);
     },
 
     getPort(): number | null {

@@ -9,3 +9,4 @@ export * from './sqlite-store.js';
 export * from './dag.js';
 export * from './fractional-index.js';
 export * from './receipt-verifier.js';
+export * from './projects.js';
