@@ -448,7 +448,7 @@ export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): stri
   const taskArgs = `//B //Nologo "${launcherPath}"`;
 
   return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
     '  <RegistrationInfo>',
     `    <Description>${escapeXml(description)}</Description>`,
@@ -499,6 +499,15 @@ export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): stri
   ].join('\r\n');
 }
 
+/**
+ * Encodes Windows Task Scheduler XML as UTF-16LE with a leading BOM (`0xFF 0xFE`)
+ * and normalized CRLF line endings as required by `schtasks.exe /Create /XML`.
+ */
+export function encodeWindowsTaskXml(xml: string): Buffer {
+  const normalized = xml.replace(/\r\n|\r|\n/g, '\r\n');
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(normalized, 'utf16le')]);
+}
+
 const defaultExecRunner: ServiceExecRunner = (command, args, options) => {
   return new Promise((resolve, reject) => {
     execFile(
@@ -546,11 +555,15 @@ async function resolveDefaultCliEntryPath(): Promise<string> {
   }
 }
 
-async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+async function writeFileAtomic(targetPath: string, content: string | Buffer): Promise<void> {
   const dir = path.dirname(targetPath);
   const base = path.basename(targetPath);
   const tmpPath = path.join(dir, `.${base}.tmp-${String(process.pid)}-${crypto.randomUUID()}`);
-  await fs.writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
+  await fs.writeFile(
+    tmpPath,
+    content,
+    Buffer.isBuffer(content) ? { mode: 0o644 } : { encoding: 'utf8', mode: 0o644 },
+  );
   try {
     await fs.rename(tmpPath, targetPath);
   } catch (error) {
@@ -750,7 +763,10 @@ async function runServiceInstall(
   if (context.paths.launcherPath && launcherContent !== undefined) {
     await writeFileAtomic(context.paths.launcherPath, launcherContent);
   }
-  await writeFileAtomic(context.paths.unitPath, rendered);
+  await writeFileAtomic(
+    context.paths.unitPath,
+    context.platform === 'win32' ? encodeWindowsTaskXml(rendered) : rendered,
+  );
 
   if (context.platform === 'darwin') {
     const uid = resolveUserUid(context.uid);
