@@ -92,7 +92,7 @@ async function readJsonRequestBody(req: IncomingMessage): Promise<unknown> {
  * `createBureauhausServer`'s `mcpHandler` hook.
  */
 export function createStatelessHttpMcpHandler(
-  store: Store,
+  store: Store | undefined,
   options?: BureauhausMcpServerOptions,
 ): StatelessHttpMcpHandler {
   return async (

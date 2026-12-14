@@ -705,4 +705,101 @@ describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracl
       'UNAUTHORIZED',
     );
   });
+
+  it('registers, selects, and completes a task with git-verified receipt and completion_summary via dynamic MCP project routing', async () => {
+    const { repoDir, commitSha, branch } = createTempGitRepo('feat/e2e-dynamic-project');
+    const registryDir = createTempDir('bureauhaus-e2e-reg-');
+    const registryPath = path.join(registryDir, 'projects.json');
+    const fallbackStore = openTempStore(path.join(registryDir, 'fallback.db'));
+    const artifactsDir = createTempDir('bureauhaus-e2e-dyn-artifacts-');
+
+    const mcpHandler = createStatelessHttpMcpHandler(undefined, {
+      projectsRegistryPath: registryPath,
+      workspaceRouting: true,
+    });
+    const server = createBureauhausServer({
+      store: fallbackStore,
+      artifactsDir,
+      host: '127.0.0.1',
+      port: 0,
+      bearerToken: 'e2e-dynamic-token',
+      mcpHandler,
+    });
+    cleanups.servers.push(server);
+
+    const address = await server.start();
+    const mcpUrl = new URL(`${address.url}/mcp`);
+    const client = await createHttpMcpClient(
+      mcpUrl,
+      server.getToken(),
+      'e2e-dynamic-client',
+    );
+
+    const regRes = parseToolTextJson(
+      await client.callTool({
+        name: 'register_project',
+        arguments: { repo_path: repoDir, activate: true },
+      }),
+    ) as { project: { id: string; db_path: string }; initialized_db: boolean };
+    expect(regRes.initialized_db).toBe(true);
+
+    const created = CreateTaskOutputSchema.parse(
+      parseToolTextJson(
+        await client.callTool({
+          name: 'create_task',
+          arguments: {
+            agent_id: 'dyn_planner',
+            session_id: 'sess_dyn_plan',
+            id: 't_dyn_1',
+            title: 'Dynamic E2E project task',
+            column: 'ready',
+            branch,
+            worktree_path: repoDir,
+          },
+        }),
+      ),
+    );
+    expect(created.card.id).toBe('t_dyn_1');
+
+    const claimed = ClaimTaskOutputSchema.parse(
+      parseToolTextJson(
+        await client.callTool({
+          name: 'claim_task',
+          arguments: {
+            card_id: 't_dyn_1',
+            agent_id: 'dyn_worker',
+            session_id: 'sess_dyn_work',
+          },
+        }),
+      ),
+    );
+
+    const completed = CompleteTaskOutputSchema.parse(
+      parseToolTextJson(
+        await client.callTool({
+          name: 'complete_task',
+          arguments: {
+            card_id: 't_dyn_1',
+            agent_id: 'dyn_worker',
+            session_id: 'sess_dyn_work',
+            lease_token: claimed.lease_token,
+            summary: 'Verified dynamic project E2E completion',
+            receipt: {
+              branch,
+              commit_shas: [commitSha],
+              repo_path: repoDir,
+              test_command: 'npm run test:run',
+              test_exit_code: 0,
+            },
+          },
+        }),
+      ),
+    );
+    expect(completed.column).toBe('done');
+    expect(completed.receipt.verification_mode).toBe('verified');
+
+    const verifyStore = openTempStore(regRes.project.db_path);
+    const savedCard = await verifyStore.getCard('t_dyn_1');
+    expect(savedCard?.completion_summary).toBe('Verified dynamic project E2E completion');
+  });
 });
