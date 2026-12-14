@@ -28,9 +28,48 @@ import {
 } from 'lucide-react';
 import { DitherTransition } from './DitherTransition.js';
 
+export interface ReleaseExecutionActions {
+  write_changelog: boolean;
+  bump_package_version: boolean;
+  create_git_tag: boolean;
+  publish_github_release: boolean;
+}
+
+export interface ReleaseExecutionPlanStep {
+  id: string;
+  label: string;
+  enabled: boolean;
+  status: 'pending' | 'ready' | 'blocked';
+  detail: string;
+}
+
+export interface ReleaseExecutionPlan {
+  release_id: string;
+  version: string;
+  tag_name: string;
+  repo_path: string;
+  changelog_path: string;
+  changelog_entry: string;
+  changelog_already_present: boolean;
+  package_json_path: string;
+  current_package_version: string | null;
+  next_package_version: string;
+  git_clean: boolean;
+  git_head: string | null;
+  tag_exists: boolean;
+  steps: ReleaseExecutionPlanStep[];
+}
+
+export interface ExecutionStepResult {
+  step: string;
+  status: 'ok' | 'skipped' | 'failed';
+  detail: string;
+}
+
 export interface ReleaseTrainProps {
   apiBaseUrl?: string | undefined;
   bearerToken?: string | undefined;
+  projectId?: string | null | undefined;
   rgbFringe?: boolean | undefined;
   initialReleases?: ReadonlyArray<Release> | undefined;
   cards?: ReadonlyArray<Card> | undefined;
@@ -608,11 +647,114 @@ function parseReleasesListResponse(raw: unknown): Release[] | null {
   return raw.releases.filter(isReleaseRecord);
 }
 
+const DEFAULT_EXECUTION_ACTIONS: ReleaseExecutionActions = {
+  write_changelog: false,
+  bump_package_version: false,
+  create_git_tag: false,
+  publish_github_release: false,
+};
+
+function applyProjectHeader(
+  headers: Headers,
+  projectId: string | null | undefined,
+): void {
+  const trimmed = projectId?.trim();
+  if (trimmed && trimmed.length > 0) {
+    headers.set('X-Bureauhaus-Project', trimmed);
+  }
+}
+
 function parseReleaseMutationResponse(raw: unknown): Release | null {
   if (!isRecord(raw) || !isReleaseRecord(raw.release)) {
     return null;
   }
   return raw.release;
+}
+
+function parseDryRunPlanResponse(raw: unknown): ReleaseExecutionPlan | null {
+  if (!isRecord(raw) || !isRecord(raw.plan)) {
+    return null;
+  }
+  const p = raw.plan;
+  if (
+    typeof p.release_id !== 'string' ||
+    typeof p.version !== 'string' ||
+    typeof p.tag_name !== 'string' ||
+    typeof p.changelog_entry !== 'string' ||
+    typeof p.next_package_version !== 'string' ||
+    typeof p.git_clean !== 'boolean' ||
+    !Array.isArray(p.steps)
+  ) {
+    return null;
+  }
+  const steps: ReleaseExecutionPlanStep[] = [];
+  for (const item of p.steps) {
+    if (
+      isRecord(item) &&
+      typeof item.id === 'string' &&
+      typeof item.label === 'string' &&
+      typeof item.enabled === 'boolean' &&
+      (item.status === 'pending' ||
+        item.status === 'ready' ||
+        item.status === 'blocked') &&
+      typeof item.detail === 'string'
+    ) {
+      steps.push({
+        id: item.id,
+        label: item.label,
+        enabled: item.enabled,
+        status: item.status,
+        detail: item.detail,
+      });
+    }
+  }
+  return {
+    release_id: p.release_id,
+    version: p.version,
+    tag_name: p.tag_name,
+    repo_path: typeof p.repo_path === 'string' ? p.repo_path : '',
+    changelog_path:
+      typeof p.changelog_path === 'string' ? p.changelog_path : 'CHANGELOG.md',
+    changelog_entry: p.changelog_entry,
+    changelog_already_present: Boolean(p.changelog_already_present),
+    package_json_path:
+      typeof p.package_json_path === 'string'
+        ? p.package_json_path
+        : 'package.json',
+    current_package_version:
+      typeof p.current_package_version === 'string'
+        ? p.current_package_version
+        : null,
+    next_package_version: p.next_package_version,
+    git_clean: p.git_clean,
+    git_head: typeof p.git_head === 'string' ? p.git_head : null,
+    tag_exists: Boolean(p.tag_exists),
+    steps,
+  };
+}
+
+function parseExecutionResultsFromShip(raw: unknown): ExecutionStepResult[] {
+  if (!isRecord(raw) || !Array.isArray(raw.execution_results)) {
+    return [];
+  }
+  const results: ExecutionStepResult[] = [];
+  for (const item of raw.execution_results) {
+    if (
+      isRecord(item) &&
+      typeof item.step === 'string' &&
+      (item.status === 'ok' ||
+        item.status === 'skipped' ||
+        item.status === 'failed') &&
+      typeof item.detail === 'string'
+    ) {
+      results.push({
+        step: item.step,
+        status: item.status,
+        detail: item.detail,
+      });
+    }
+  }
+  return results;
 }
 
 function parseApiErrorMessage(raw: unknown): string | null {
@@ -1022,6 +1164,7 @@ export function createDemoReleases(nowMs: number = Date.now()): Release[] {
 export function ReleaseTrain({
   apiBaseUrl,
   bearerToken,
+  projectId,
   rgbFringe = true,
   initialReleases,
   cards: cardsProp,
@@ -1061,6 +1204,17 @@ export function ReleaseTrain({
     Record<string, string>
   >({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [actionsByReleaseId, setActionsByReleaseId] = useState<
+    Record<string, ReleaseExecutionActions>
+  >({});
+  const [dryRunPlanByReleaseId, setDryRunPlanByReleaseId] = useState<
+    Record<string, ReleaseExecutionPlan>
+  >({});
+  const [dryRunLoadingReleaseId, setDryRunLoadingReleaseId] = useState<
+    string | null
+  >(null);
+  const [executionResultsByReleaseId, setExecutionResultsByReleaseId] =
+    useState<Record<string, ExecutionStepResult[]>>({});
 
   const effectiveCards = cardsProp ?? fetchedCards;
   const effectiveReceiptsByCardId = receiptsProp ?? fetchedReceiptsByCardId;
@@ -1074,6 +1228,7 @@ export function ReleaseTrain({
     setLoading(true);
     try {
       const headers = new Headers({ Accept: 'application/json' });
+      applyProjectHeader(headers, projectId);
       if (effectiveToken.length > 0) {
         headers.set('Authorization', `Bearer ${effectiveToken}`);
       }
@@ -1145,7 +1300,7 @@ export function ReleaseTrain({
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, cardsProp, effectiveToken, receiptsProp]);
+  }, [apiBaseUrl, cardsProp, effectiveToken, projectId, receiptsProp]);
 
   useEffect(() => {
     void fetchReleases();
@@ -1228,6 +1383,7 @@ export function ReleaseTrain({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${effectiveToken}`,
         });
+        applyProjectHeader(headers, projectId);
 
         const response = await fetch(
           buildApiUrl(apiBaseUrl, '/api/releases/propose'),
@@ -1289,6 +1445,191 @@ export function ReleaseTrain({
       effectiveToken,
       fetchReleases,
       partition.byReleaseId,
+      projectId,
+    ],
+  );
+
+  const updateReleaseAction = useCallback(
+    (
+      releaseId: string,
+      key: keyof ReleaseExecutionActions,
+      checked: boolean,
+    ) => {
+      setActionsByReleaseId((prev) => {
+        const current = prev[releaseId] ?? DEFAULT_EXECUTION_ACTIONS;
+        return {
+          ...prev,
+          [releaseId]: {
+            ...current,
+            [key]: checked,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handlePreviewDryRun = useCallback(
+    async (release: Release) => {
+      setActionError(null);
+      const selectedActions =
+        actionsByReleaseId[release.id] ?? DEFAULT_EXECUTION_ACTIONS;
+      const releaseCards = partition.byReleaseId[release.id] ?? [];
+      const cleanVersion = release.version.trim().replace(/^v/, '');
+      const tagName =
+        tagDraftByReleaseId[release.id]?.trim() ||
+        (release.version.startsWith('v')
+          ? release.version
+          : `v${release.version}`);
+
+      if (connectionState === 'preview') {
+        const changelogEntry =
+          release.changelog_md.trim().length > 0
+            ? release.changelog_md
+            : generateReceiptChangelogPreview(
+                release.version,
+                releaseCards,
+                effectiveReceiptsByCardId,
+              );
+        const simulatedPlan: ReleaseExecutionPlan = {
+          release_id: release.id,
+          version: cleanVersion,
+          tag_name: tagName,
+          repo_path: '(offline preview)',
+          changelog_path: 'CHANGELOG.md',
+          changelog_entry: changelogEntry,
+          changelog_already_present: false,
+          package_json_path: 'package.json',
+          current_package_version: null,
+          next_package_version: cleanVersion,
+          git_clean: true,
+          git_head: null,
+          tag_exists: false,
+          steps: [
+            {
+              id: 'write_changelog',
+              label: 'Update CHANGELOG.md',
+              enabled: selectedActions.write_changelog,
+              status: selectedActions.write_changelog ? 'ready' : 'pending',
+              detail: selectedActions.write_changelog
+                ? `Will prepend ## ${cleanVersion} to CHANGELOG.md (preview)`
+                : 'Opt-in disabled',
+            },
+            {
+              id: 'bump_package_version',
+              label: 'Bump package.json version',
+              enabled: selectedActions.bump_package_version,
+              status: selectedActions.bump_package_version
+                ? 'ready'
+                : 'pending',
+              detail: selectedActions.bump_package_version
+                ? `Will set package.json version to ${cleanVersion} (preview)`
+                : 'Opt-in disabled',
+            },
+            {
+              id: 'create_git_tag',
+              label: `Commit & create annotated Git tag (${tagName})`,
+              enabled: selectedActions.create_git_tag,
+              status: selectedActions.create_git_tag ? 'ready' : 'pending',
+              detail: selectedActions.create_git_tag
+                ? `Will create annotated tag ${tagName} (preview)`
+                : 'Opt-in disabled',
+            },
+            {
+              id: 'publish_github_release',
+              label: 'Publish GitHub Release (gh release create)',
+              enabled: selectedActions.publish_github_release,
+              status: selectedActions.publish_github_release
+                ? 'ready'
+                : 'pending',
+              detail: selectedActions.publish_github_release
+                ? `Will run gh release create ${tagName} (preview)`
+                : 'Opt-in disabled',
+            },
+          ],
+        };
+        setDryRunPlanByReleaseId((prev) => ({
+          ...prev,
+          [release.id]: simulatedPlan,
+        }));
+        return;
+      }
+
+      if (effectiveToken.length === 0) {
+        setActionError(
+          `Operator Bearer token required to preview dry-run for ${release.version}.`,
+        );
+        return;
+      }
+
+      setDryRunLoadingReleaseId(release.id);
+      try {
+        const headers = new Headers({
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${effectiveToken}`,
+        });
+        applyProjectHeader(headers, projectId);
+
+        const response = await fetch(
+          buildApiUrl(
+            apiBaseUrl,
+            `/api/releases/${encodeURIComponent(release.id)}/dry-run`,
+          ),
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              actions: selectedActions,
+            }),
+          },
+        );
+
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok) {
+          let message = `Failed to preview dry-run for ${release.version} (HTTP ${String(response.status)})`;
+          if (contentType.includes('application/json')) {
+            const rawErr: unknown = await response.json().catch(() => null);
+            const parsedMessage = parseApiErrorMessage(rawErr);
+            if (parsedMessage !== null) {
+              message = parsedMessage;
+            }
+          }
+          setActionError(message);
+          return;
+        }
+
+        const rawJson: unknown = await response.json();
+        const plan = parseDryRunPlanResponse(rawJson);
+        if (plan === null) {
+          setActionError(
+            `Unexpected response payload previewing dry-run for ${release.version}`,
+          );
+          return;
+        }
+        setDryRunPlanByReleaseId((prev) => ({
+          ...prev,
+          [release.id]: plan,
+        }));
+      } catch (err) {
+        setActionError(
+          err instanceof Error
+            ? err.message
+            : `Network error previewing dry-run for ${release.version}`,
+        );
+      } finally {
+        setDryRunLoadingReleaseId(null);
+      }
+    },
+    [
+      actionsByReleaseId,
+      apiBaseUrl,
+      connectionState,
+      effectiveReceiptsByCardId,
+      effectiveToken,
+      partition.byReleaseId,
+      projectId,
+      tagDraftByReleaseId,
     ],
   );
 
@@ -1326,6 +1667,8 @@ export function ReleaseTrain({
 
       const nowIso = new Date().toISOString();
       const releaseCards = partition.byReleaseId[release.id] ?? [];
+      const selectedActions =
+        actionsByReleaseId[release.id] ?? DEFAULT_EXECUTION_ACTIONS;
 
       if (connectionState === 'preview') {
         const changelogMd =
@@ -1348,6 +1691,50 @@ export function ReleaseTrain({
         setReleases((prev) =>
           prev.map((item) => (item.id === release.id ? shipped : item)),
         );
+        const anyEnabled =
+          selectedActions.write_changelog ||
+          selectedActions.bump_package_version ||
+          selectedActions.create_git_tag ||
+          selectedActions.publish_github_release;
+        if (anyEnabled) {
+          setExecutionResultsByReleaseId((prev) => ({
+            ...prev,
+            [release.id]: [
+              {
+                step: 'write_changelog',
+                status: selectedActions.write_changelog ? 'ok' : 'skipped',
+                detail: selectedActions.write_changelog
+                  ? 'Updated CHANGELOG.md (offline preview)'
+                  : 'Not enabled',
+              },
+              {
+                step: 'bump_package_version',
+                status: selectedActions.bump_package_version
+                  ? 'ok'
+                  : 'skipped',
+                detail: selectedActions.bump_package_version
+                  ? 'Bumped package.json (offline preview)'
+                  : 'Not enabled',
+              },
+              {
+                step: 'create_git_tag',
+                status: selectedActions.create_git_tag ? 'ok' : 'skipped',
+                detail: selectedActions.create_git_tag
+                  ? `Created tag ${tagName} (offline preview)`
+                  : 'Not enabled',
+              },
+              {
+                step: 'publish_github_release',
+                status: selectedActions.publish_github_release
+                  ? 'ok'
+                  : 'skipped',
+                detail: selectedActions.publish_github_release
+                  ? `Published GitHub release ${tagName} (offline preview)`
+                  : 'Not enabled',
+              },
+            ],
+          }));
+        }
         setConfirmingReleaseId(null);
         onReleaseShipped?.(shipped);
         return;
@@ -1367,6 +1754,7 @@ export function ReleaseTrain({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${effectiveToken}`,
         });
+        applyProjectHeader(headers, projectId);
 
         const response = await fetch(
           buildApiUrl(
@@ -1380,6 +1768,7 @@ export function ReleaseTrain({
               tag_name: tagName,
               confirmed_at: nowIso,
               actor: DEFAULT_OPERATOR_ACTOR,
+              actions: selectedActions,
             }),
           },
         );
@@ -1407,6 +1796,14 @@ export function ReleaseTrain({
           return;
         }
 
+        const executionResults = parseExecutionResultsFromShip(rawJson);
+        if (executionResults.length > 0) {
+          setExecutionResultsByReleaseId((prev) => ({
+            ...prev,
+            [release.id]: executionResults,
+          }));
+        }
+
         setReleases((prev) =>
           prev.map((item) => (item.id === release.id ? shipped : item)),
         );
@@ -1424,6 +1821,7 @@ export function ReleaseTrain({
       }
     },
     [
+      actionsByReleaseId,
       apiBaseUrl,
       connectionState,
       effectiveReceiptsByCardId,
@@ -1431,6 +1829,7 @@ export function ReleaseTrain({
       fetchReleases,
       onReleaseShipped,
       partition.byReleaseId,
+      projectId,
       tagDraftByReleaseId,
     ],
   );
@@ -1604,6 +2003,13 @@ export function ReleaseTrain({
                 );
                 return !rcpt || rcpt.verification_mode !== 'verified';
               }).length;
+
+              const selectedActions =
+                actionsByReleaseId[release.id] ?? DEFAULT_EXECUTION_ACTIONS;
+              const dryRunPlan = dryRunPlanByReleaseId[release.id] ?? null;
+              const isDryRunLoading = dryRunLoadingReleaseId === release.id;
+              const executionResults =
+                executionResultsByReleaseId[release.id] ?? null;
 
               const tagDraft =
                 tagDraftByReleaseId[release.id] ??
@@ -2045,20 +2451,269 @@ export function ReleaseTrain({
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     {isShipped ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[#2bb3a3]">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Shipped as {release.tag_name ?? `v${release.version}`} ·
-                          confirmed by {release.confirmed_by ?? 'local-operator'}{' '}
-                          at {formatShortTimestamp(release.confirmed_at)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]">
-                          <Lock className="h-3 w-3" />
-                          Release Locked
-                        </span>
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[#2bb3a3]">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Shipped as {release.tag_name ?? `v${release.version}`} ·
+                            confirmed by {release.confirmed_by ?? 'local-operator'}{' '}
+                            at {formatShortTimestamp(release.confirmed_at)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]">
+                            <Lock className="h-3 w-3" />
+                            Release Locked
+                          </span>
+                        </div>
+
+                        {executionResults && executionResults.length > 0 && (
+                          <div
+                            role="region"
+                            aria-label={`Release execution results for ${release.version}`}
+                            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5"
+                          >
+                            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                              Execution Results
+                            </div>
+                            <ul className="space-y-1 text-[10px]">
+                              {executionResults.map((item) => (
+                                <li
+                                  key={item.step}
+                                  className="flex flex-wrap items-center gap-2"
+                                >
+                                  <span
+                                    className="rounded border px-1.5 py-0.5 uppercase"
+                                    style={{
+                                      borderColor:
+                                        item.status === 'ok'
+                                          ? 'rgba(43, 179, 163, 0.45)'
+                                          : item.status === 'failed'
+                                            ? 'rgba(224, 122, 99, 0.5)'
+                                            : 'var(--bh-border-hairline)',
+                                      backgroundColor:
+                                        item.status === 'ok'
+                                          ? 'rgba(43, 179, 163, 0.14)'
+                                          : item.status === 'failed'
+                                            ? 'rgba(224, 122, 99, 0.14)'
+                                            : 'var(--bh-bg-elevated)',
+                                      color:
+                                        item.status === 'ok'
+                                          ? '#2bb3a3'
+                                          : item.status === 'failed'
+                                            ? '#e07a63'
+                                            : 'var(--bh-text-muted)',
+                                    }}
+                                  >
+                                    {item.status}
+                                  </span>
+                                  <span className="font-semibold text-[var(--bh-text-primary)]">
+                                    {item.step}
+                                  </span>
+                                  <span className="text-[var(--bh-text-secondary)]">
+                                    {item.detail}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="flex flex-col gap-3">
+                        <div
+                          role="region"
+                          aria-label={`What Ship Executes for ${release.version}`}
+                          className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]">
+                              What Ship Executes
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isMutating || isDryRunLoading}
+                              onClick={() => void handlePreviewDryRun(release)}
+                              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${isDryRunLoading ? 'animate-spin' : ''}`}
+                              />
+                              {isDryRunLoading ? 'Previewing…' : 'Preview Dry-Run'}
+                            </button>
+                          </div>
+
+                          <div className="mt-2 grid gap-1.5 text-[10px] sm:grid-cols-2">
+                            <label className="flex items-center gap-2 rounded border border-[rgba(43,179,163,0.3)] bg-[rgba(43,179,163,0.08)] px-2 py-1.5 text-[#2bb3a3] sm:col-span-2">
+                              <input
+                                type="checkbox"
+                                checked
+                                disabled
+                                aria-label="Lock milestone in Bureauhaus ledger"
+                                className="accent-[#2bb3a3]"
+                              />
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span>
+                                Lock milestone in Bureauhaus ledger (SQLite + SSE
+                                + Bayer dither)
+                              </span>
+                            </label>
+
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                              <input
+                                type="checkbox"
+                                checked={selectedActions.write_changelog}
+                                onChange={(e) =>
+                                  updateReleaseAction(
+                                    release.id,
+                                    'write_changelog',
+                                    e.target.checked,
+                                  )
+                                }
+                                className="accent-[#2bb3a3]"
+                              />
+                              <span>Update CHANGELOG.md</span>
+                            </label>
+
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                              <input
+                                type="checkbox"
+                                checked={selectedActions.bump_package_version}
+                                onChange={(e) =>
+                                  updateReleaseAction(
+                                    release.id,
+                                    'bump_package_version',
+                                    e.target.checked,
+                                  )
+                                }
+                                className="accent-[#2bb3a3]"
+                              />
+                              <span>Bump package.json version</span>
+                            </label>
+
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                              <input
+                                type="checkbox"
+                                checked={selectedActions.create_git_tag}
+                                onChange={(e) =>
+                                  updateReleaseAction(
+                                    release.id,
+                                    'create_git_tag',
+                                    e.target.checked,
+                                  )
+                                }
+                                className="accent-[#2bb3a3]"
+                              />
+                              <span>
+                                Commit &amp; create annotated Git tag ({tagDraft})
+                              </span>
+                            </label>
+
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                              <input
+                                type="checkbox"
+                                checked={selectedActions.publish_github_release}
+                                onChange={(e) =>
+                                  updateReleaseAction(
+                                    release.id,
+                                    'publish_github_release',
+                                    e.target.checked,
+                                  )
+                                }
+                                className="accent-[#2bb3a3]"
+                              />
+                              <span>
+                                Publish GitHub Release (gh release create)
+                              </span>
+                            </label>
+                          </div>
+
+                          {dryRunPlan && (
+                            <div
+                              role="region"
+                              aria-label={`Dry-run preview for ${release.version}`}
+                              className="mt-2.5 space-y-2 rounded border border-[rgba(111,168,220,0.35)] bg-[var(--bh-bg-surface)] p-2.5 text-[10px]"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="rounded border px-1.5 py-0.5 uppercase"
+                                  style={{
+                                    borderColor: dryRunPlan.git_clean
+                                      ? 'rgba(43, 179, 163, 0.45)'
+                                      : 'rgba(224, 122, 99, 0.5)',
+                                    backgroundColor: dryRunPlan.git_clean
+                                      ? 'rgba(43, 179, 163, 0.14)'
+                                      : 'rgba(224, 122, 99, 0.14)',
+                                    color: dryRunPlan.git_clean
+                                      ? '#2bb3a3'
+                                      : '#e07a63',
+                                  }}
+                                >
+                                  {dryRunPlan.git_clean
+                                    ? 'git clean'
+                                    : 'git dirty'}
+                                </span>
+                                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                                  package.json:{' '}
+                                  {dryRunPlan.current_package_version ?? 'unset'}{' '}
+                                  → {dryRunPlan.next_package_version}
+                                </span>
+                                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                                  tag: {dryRunPlan.tag_name} (
+                                  {dryRunPlan.tag_exists ? 'exists' : 'new'})
+                                </span>
+                                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                                  {dryRunPlan.changelog_already_present
+                                    ? 'CHANGELOG entry present'
+                                    : 'CHANGELOG will prepend'}
+                                </span>
+                              </div>
+
+                              <ul className="space-y-1">
+                                {dryRunPlan.steps.map((step) => (
+                                  <li
+                                    key={step.id}
+                                    className="flex flex-wrap items-center gap-2"
+                                  >
+                                    <span
+                                      className="rounded border px-1 py-0.5 uppercase"
+                                      style={{
+                                        borderColor:
+                                          step.status === 'ready'
+                                            ? 'rgba(43, 179, 163, 0.45)'
+                                            : step.status === 'blocked'
+                                              ? 'rgba(224, 122, 99, 0.5)'
+                                              : 'var(--bh-border-hairline)',
+                                        color:
+                                          step.status === 'ready'
+                                            ? '#2bb3a3'
+                                            : step.status === 'blocked'
+                                              ? '#e07a63'
+                                              : 'var(--bh-text-muted)',
+                                      }}
+                                    >
+                                      {step.status}
+                                    </span>
+                                    <span className="font-medium text-[var(--bh-text-primary)]">
+                                      {step.label}
+                                    </span>
+                                    <span className="text-[var(--bh-text-muted)]">
+                                      — {step.detail}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+
+                              <div>
+                                <div className="mb-1 text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                                  CHANGELOG.md Entry Preview
+                                </div>
+                                <pre className="max-h-32 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2 text-[10px] text-[var(--bh-text-secondary)]">
+                                  {dryRunPlan.changelog_entry}
+                                </pre>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--bh-text-muted)]">
                             <Lock className="h-3 w-3 text-[#e0a63e]" />

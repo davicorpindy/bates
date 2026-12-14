@@ -33,7 +33,10 @@ import {
   compilePolicyFiles,
 } from '@bureauhaus/policy';
 import {
+  ReleaseExecutionActionsSchema,
   confirmAndShipRelease,
+  executeReleaseActions,
+  planReleaseExecution,
   proposeSemverRelease,
 } from '@bureauhaus/release';
 import { DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
@@ -203,6 +206,11 @@ const ShipReleaseBodySchema = z.object({
   confirmed_at: z.string().min(1).optional(),
   idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
+  actions: ReleaseExecutionActionsSchema.optional(),
+});
+
+const DryRunReleaseBodySchema = z.object({
+  actions: ReleaseExecutionActionsSchema.optional(),
 });
 
 const RegisterProjectBodySchema = z.object({
@@ -333,6 +341,7 @@ function parseOptionalColumnsParam(searchParams: URLSearchParams): string[] | un
 async function readJsonBody(
   req: IncomingMessage,
   maxBodyBytes: number,
+  allowEmpty = false,
 ): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
@@ -351,6 +360,9 @@ async function readJsonBody(
 
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (raw.length === 0) {
+    if (allowEmpty) {
+      return {};
+    }
     throw errors.validation('Request body must be a JSON object');
   }
 
@@ -998,6 +1010,36 @@ export function createBureauhausServer(
       return;
     }
 
+    const releaseDryRunMatch = /^\/api\/releases\/([^/]+)\/dry-run$/.exec(
+      pathname,
+    );
+    if (method === 'POST' && releaseDryRunMatch && releaseDryRunMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const releaseId = decodePathParam(releaseDryRunMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = DryRunReleaseBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid release dry-run payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const release = await ctx.store.getRelease(releaseId);
+      if (!release) {
+        throw errors.notFound(`Release not found: ${releaseId}`, {
+          release_id: releaseId,
+        });
+      }
+      const repoPath = ctx.repoPath.length > 0 ? ctx.repoPath : process.cwd();
+      const plan = await planReleaseExecution(
+        release,
+        repoPath,
+        parsed.data.actions,
+      );
+      sendJson(res, 200, { plan });
+      return;
+    }
+
     const releaseShipMatch = /^\/api\/releases\/([^/]+)\/ship$/.exec(pathname);
     if (method === 'POST' && releaseShipMatch && releaseShipMatch[1]) {
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
@@ -1010,7 +1052,8 @@ export function createBureauhausServer(
           formatZodIssues(parsed.error),
         );
       }
-      const { tag_name, confirmed_at, idempotency_key, actor } = parsed.data;
+      const { tag_name, confirmed_at, idempotency_key, actor, actions } =
+        parsed.data;
       const result = await confirmAndShipRelease(
         ctx.store,
         releaseId,
@@ -1022,6 +1065,25 @@ export function createBureauhausServer(
         },
       );
       ctx.sseHub.broadcast(result.event);
+      const hasEnabledAction =
+        actions !== undefined &&
+        (actions.write_changelog === true ||
+          actions.bump_package_version === true ||
+          actions.create_git_tag === true ||
+          actions.publish_github_release === true);
+      if (hasEnabledAction) {
+        const repoPath = ctx.repoPath.length > 0 ? ctx.repoPath : process.cwd();
+        const execution = await executeReleaseActions(
+          result.release,
+          repoPath,
+          actions,
+        );
+        sendJson(res, 200, {
+          ...result,
+          execution_results: execution.results,
+        });
+        return;
+      }
       sendJson(res, 200, result);
       return;
     }
