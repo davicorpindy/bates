@@ -1,0 +1,627 @@
+import http, {
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { z } from 'zod';
+import {
+  ActorContextSchema,
+  BoardSnapshotInputSchema,
+  CardColumnSchema,
+  PrioritySchema,
+  SemverBumpSchema,
+  errors,
+  isBureauhausError,
+  type ActorContext,
+  type BoardSnapshotInput,
+  type CreateCardInput,
+  type EventRecord,
+  type ListCardsFilter,
+  type Store,
+  type UpdateCardInput,
+} from '@bureauhaus/core';
+import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
+import {
+  DEFAULT_BIND_HOST,
+  generateBearerToken,
+  requiresBearerAuth,
+  validateBearerToken,
+  validateBindHost,
+  validateHostHeader,
+  validateOriginHeader,
+} from './security.js';
+import { SseHub } from './sse.js';
+
+export const DEFAULT_SERVER_VERSION = '0.1.0-dev' as const;
+export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
+
+export type McpHttpHandler = (
+  req: IncomingMessage,
+  res: ServerResponse,
+) => Promise<void>;
+
+export interface BureauhausServerOptions {
+  store: Store;
+  artifactsDir: string;
+  host?: string | undefined;
+  port?: number | undefined;
+  allowNonLoopback?: boolean | undefined;
+  bearerToken?: string | undefined;
+  allowedOrigins?: ReadonlyArray<string> | undefined;
+  keepaliveIntervalMs?: number | undefined;
+  maxBodyBytes?: number | undefined;
+  maxArtifactBytes?: number | undefined;
+  version?: string | undefined;
+  defaultActor?: ActorContext | undefined;
+  mcpHandler?: McpHttpHandler | undefined;
+}
+
+export interface BureauhausServerAddress {
+  host: string;
+  port: number;
+  url: string;
+}
+
+export interface BureauhausServer {
+  readonly server: Server;
+  start(): Promise<BureauhausServerAddress>;
+  stop(): Promise<void>;
+  broadcastEvent(event: EventRecord): void;
+  getPort(): number | null;
+  getToken(): string;
+}
+
+const DEFAULT_OPERATOR_ACTOR: ActorContext = {
+  actor_type: 'user',
+  actor_id: 'local-operator',
+};
+
+const CreateCardBodySchema = z.object({
+  id: z.string().min(1).optional(),
+  title: z.string().min(1),
+  description: z.string().optional(),
+  column: CardColumnSchema.optional(),
+  priority: PrioritySchema.optional(),
+  rank: z.string().min(1).optional(),
+  department: z.string().min(1).nullable().optional(),
+  repo: z.string().min(1).nullable().optional(),
+  branch: z.string().min(1).nullable().optional(),
+  worktree_path: z.string().min(1).nullable().optional(),
+  pr_url: z.string().min(1).nullable().optional(),
+  target_release: z.string().min(1).nullable().optional(),
+  semver_bump: SemverBumpSchema.optional(),
+  max_reclaims: z.number().int().min(0).optional(),
+  tags: z.array(z.string().min(1)).optional(),
+  metadata_json: z.string().optional(),
+  depends_on: z.array(z.string().min(1)).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const UpdateCardBodySchema = z.object({
+  expected_version: z.number().int().min(1),
+  title: z.string().min(1).optional(),
+  description: z.string().optional(),
+  column: CardColumnSchema.optional(),
+  priority: PrioritySchema.optional(),
+  rank: z.string().min(1).optional(),
+  department: z.string().min(1).nullable().optional(),
+  repo: z.string().min(1).nullable().optional(),
+  branch: z.string().min(1).nullable().optional(),
+  worktree_path: z.string().min(1).nullable().optional(),
+  pr_url: z.string().min(1).nullable().optional(),
+  target_release: z.string().min(1).nullable().optional(),
+  semver_bump: SemverBumpSchema.optional(),
+  max_reclaims: z.number().int().min(0).optional(),
+  tags: z.array(z.string().min(1)).optional(),
+  metadata_json: z.string().optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const PostArtifactBodySchema = z.object({
+  card_id: z.string().min(1),
+  agent_id: z.string().min(1),
+  kind: z.string().min(1),
+  mime_type: z.string().min(1),
+  label: z.string().min(1).nullable().optional(),
+  content_base64: z.string(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ListCardsQuerySchema = z.object({
+  column: CardColumnSchema.optional(),
+  columns: z.array(CardColumnSchema).optional(),
+  department: z.string().min(1).optional(),
+  repo: z.string().min(1).optional(),
+  target_release: z.string().min(1).optional(),
+  priority: PrioritySchema.optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+});
+
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Length', String(Buffer.byteLength(body, 'utf8')));
+  res.end(body);
+}
+
+function sendError(res: ServerResponse, error: unknown): void {
+  if (res.headersSent || res.writableEnded) {
+    if (!res.writableEnded) {
+      res.end();
+    }
+    return;
+  }
+  if (isBureauhausError(error)) {
+    sendJson(res, error.statusCode, error.toJSON());
+    return;
+  }
+  const message = error instanceof Error ? error.message : 'Internal server error';
+  sendJson(res, 500, {
+    error: {
+      code: 'INTERNAL_ERROR',
+      message,
+      statusCode: 500,
+    },
+  });
+}
+
+function decodePathParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw errors.validation(`Invalid URL-encoded path segment "${raw}"`);
+  }
+}
+
+function parseOptionalIntParam(
+  value: string | null,
+  field: string,
+): number | undefined {
+  if (value === null || value.trim().length === 0) {
+    return undefined;
+  }
+  if (!/^-?\d+$/.test(value.trim())) {
+    throw errors.validation(`Query parameter "${field}" must be an integer`, {
+      field,
+      value,
+    });
+  }
+  return Number(value.trim());
+}
+
+function parseOptionalBoolParam(
+  value: string | null,
+  field: string,
+): boolean | undefined {
+  if (value === null || value.trim().length === 0) {
+    return undefined;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === 'true' || lower === '1') {
+    return true;
+  }
+  if (lower === 'false' || lower === '0') {
+    return false;
+  }
+  throw errors.validation(`Query parameter "${field}" must be a boolean`, {
+    field,
+    value,
+  });
+}
+
+function parseOptionalColumnsParam(searchParams: URLSearchParams): string[] | undefined {
+  const values = searchParams.getAll('columns');
+  if (values.length === 0) {
+    return undefined;
+  }
+  const split = values
+    .flatMap((v) => v.split(','))
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  return split.length > 0 ? split : undefined;
+}
+
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBodyBytes: number,
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.byteLength;
+    if (totalBytes > maxBodyBytes) {
+      throw errors.validation(
+        `Request body exceeds maximum size of ${String(maxBodyBytes)} bytes`,
+        { max_bytes: maxBodyBytes },
+      );
+    }
+    chunks.push(buf);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (raw.length === 0) {
+    throw errors.validation('Request body must be a JSON object');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw errors.validation('Malformed JSON request body');
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw errors.validation('Request body must be a JSON object');
+  }
+
+  return parsed as Record<string, unknown>;
+}
+
+function decodeBase64Capped(contentBase64: string, maxBytes: number): Buffer {
+  const cleaned = contentBase64.replace(/\s+/g, '');
+  if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+    throw errors.validation('Invalid base64 encoding in content_base64');
+  }
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const estimatedBytes = (cleaned.length / 4) * 3 - padding;
+  if (estimatedBytes > maxBytes) {
+    throw errors.validation(
+      `Decoded artifact size (${String(estimatedBytes)} bytes) exceeds limit (${String(maxBytes)} bytes)`,
+      { byte_size: estimatedBytes, max_bytes: maxBytes },
+    );
+  }
+  const data = Buffer.from(cleaned, 'base64');
+  if (data.byteLength > maxBytes) {
+    throw errors.validation(
+      `Decoded artifact size (${String(data.byteLength)} bytes) exceeds limit (${String(maxBytes)} bytes)`,
+      { byte_size: data.byteLength, max_bytes: maxBytes },
+    );
+  }
+  return data;
+}
+
+function formatZodIssues(err: z.ZodError): Record<string, unknown> {
+  return {
+    issues: err.issues.map((issue) => ({
+      path: issue.path.join('.'),
+      message: issue.message,
+    })),
+  };
+}
+
+/**
+ * Creates the local `127.0.0.1` Bureauhaus HTTP + SSE server with strict Host/Origin
+ * DNS-rebinding guards, Bearer token auth on mutating `/api/*` and `/mcp` routes,
+ * and a content-addressed local artifact store.
+ */
+export function createBureauhausServer(
+  options: BureauhausServerOptions,
+): BureauhausServer {
+  const bindHost = validateBindHost(
+    options.host ?? DEFAULT_BIND_HOST,
+    options.allowNonLoopback ?? false,
+  );
+  const requestedPort = options.port ?? 0;
+  const token =
+    options.bearerToken !== undefined && options.bearerToken.length > 0
+      ? options.bearerToken
+      : generateBearerToken();
+  const maxArtifactBytes = options.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const serverVersion = options.version ?? DEFAULT_SERVER_VERSION;
+  const defaultActor = options.defaultActor ?? DEFAULT_OPERATOR_ACTOR;
+
+  const artifactStorage = new ArtifactStorage(options.artifactsDir, {
+    maxBytes: maxArtifactBytes,
+  });
+  const sseHub = new SseHub({
+    store: options.store,
+    keepaliveIntervalMs: options.keepaliveIntervalMs,
+  });
+
+  let boundPort: number | null = null;
+  let started = false;
+
+  const handleRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const pathname = requestUrl.pathname;
+
+    // 1. Strict DNS-rebinding & CSRF guards on EVERY incoming request
+    const allowedPorts = boundPort !== null ? [boundPort] : undefined;
+    validateHostHeader(req.headers.host, allowedPorts);
+
+    const originHeader = req.headers.origin;
+    validateOriginHeader(originHeader, method, options.allowedOrigins);
+
+    if (originHeader !== undefined) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, Last-Event-ID',
+      );
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      );
+    }
+
+    if (method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    // 2. Bearer token enforcement on /mcp and all mutating /api/* routes
+    if (requiresBearerAuth(method, pathname)) {
+      validateBearerToken(req.headers.authorization, token);
+    }
+
+    // 3. Route dispatch
+    if (method === 'GET' && pathname === '/api/health') {
+      sendJson(res, 200, { ok: true, version: serverVersion });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/board') {
+      const rawQuery = {
+        department: requestUrl.searchParams.get('department') ?? undefined,
+        repo: requestUrl.searchParams.get('repo') ?? undefined,
+        columns: parseOptionalColumnsParam(requestUrl.searchParams),
+        target_release: requestUrl.searchParams.get('target_release') ?? undefined,
+        limit: parseOptionalIntParam(requestUrl.searchParams.get('limit'), 'limit'),
+        max_tokens: parseOptionalIntParam(
+          requestUrl.searchParams.get('max_tokens'),
+          'max_tokens',
+        ),
+        include_done: parseOptionalBoolParam(
+          requestUrl.searchParams.get('include_done'),
+          'include_done',
+        ),
+      };
+      const parsed = BoardSnapshotInputSchema.safeParse(rawQuery);
+      if (!parsed.success) {
+        throw errors.validation('Invalid board snapshot query', formatZodIssues(parsed.error));
+      }
+      const snapshot = await options.store.getBoardSnapshot(
+        parsed.data as BoardSnapshotInput,
+      );
+      sendJson(res, 200, snapshot);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/cards') {
+      const rawQuery = {
+        column: requestUrl.searchParams.get('column') ?? undefined,
+        columns: parseOptionalColumnsParam(requestUrl.searchParams),
+        department: requestUrl.searchParams.get('department') ?? undefined,
+        repo: requestUrl.searchParams.get('repo') ?? undefined,
+        target_release: requestUrl.searchParams.get('target_release') ?? undefined,
+        priority: requestUrl.searchParams.get('priority') ?? undefined,
+        limit: parseOptionalIntParam(requestUrl.searchParams.get('limit'), 'limit'),
+      };
+      const parsed = ListCardsQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) {
+        throw errors.validation('Invalid list cards query', formatZodIssues(parsed.error));
+      }
+      const cards = await options.store.listCards(parsed.data as ListCardsFilter);
+      sendJson(res, 200, cards);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/cards') {
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = CreateCardBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid create card payload', formatZodIssues(parsed.error));
+      }
+      const { actor, ...cardInput } = parsed.data;
+      const result = await options.store.createCard(
+        cardInput as CreateCardInput,
+        actor ?? defaultActor,
+      );
+      sseHub.broadcast(result.event);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    const receiptsMatch = /^\/api\/cards\/([^/]+)\/receipts$/.exec(pathname);
+    if (method === 'GET' && receiptsMatch && receiptsMatch[1]) {
+      const cardId = decodePathParam(receiptsMatch[1]);
+      const receipts = await options.store.listReceipts(cardId);
+      sendJson(res, 200, receipts);
+      return;
+    }
+
+    const cardMatch = /^\/api\/cards\/([^/]+)$/.exec(pathname);
+    if (method === 'PATCH' && cardMatch && cardMatch[1]) {
+      const cardId = decodePathParam(cardMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = UpdateCardBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid update card payload', formatZodIssues(parsed.error));
+      }
+      const { actor, ...cardPatch } = parsed.data;
+      const result = await options.store.updateCard(
+        {
+          ...(cardPatch as Omit<UpdateCardInput, 'id'>),
+          id: cardId,
+        },
+        actor ?? defaultActor,
+      );
+      sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/events') {
+      await sseHub.handleConnection(req, res, requestUrl.searchParams);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/artifacts') {
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = PostArtifactBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid artifact upload payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const {
+        actor,
+        content_base64: contentBase64,
+        card_id,
+        agent_id,
+        kind,
+        mime_type,
+        label,
+        idempotency_key,
+      } = parsed.data;
+      const data = decodeBase64Capped(contentBase64, maxArtifactBytes);
+      const result = await artifactStorage.saveArtifact(
+        options.store,
+        {
+          card_id,
+          agent_id,
+          kind,
+          mime_type,
+          label,
+          idempotency_key,
+          data,
+        },
+        actor ?? defaultActor,
+      );
+      sseHub.broadcast(result.event);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    const artifactMatch = /^\/api\/artifacts\/([^/]+)$/.exec(pathname);
+    if (method === 'GET' && artifactMatch && artifactMatch[1]) {
+      const artifactId = decodePathParam(artifactMatch[1]);
+      const { artifact, data } = await artifactStorage.readArtifact(
+        options.store,
+        artifactId,
+      );
+      res.statusCode = 200;
+      res.setHeader('Content-Type', artifact.mime_type);
+      res.setHeader('Content-Length', String(data.byteLength));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('ETag', `"${artifact.sha256}"`);
+      res.end(data);
+      return;
+    }
+
+    if (
+      pathname === '/mcp' &&
+      (method === 'POST' || method === 'GET' || method === 'DELETE')
+    ) {
+      if (options.mcpHandler) {
+        await options.mcpHandler(req, res);
+        return;
+      }
+      sendJson(res, 501, {
+        error: {
+          code: 'NOT_IMPLEMENTED',
+          message: 'MCP HTTP handler is not mounted',
+          statusCode: 501,
+        },
+      });
+      return;
+    }
+
+    throw errors.notFound(`Route not found: ${method} ${pathname}`, {
+      method,
+      pathname,
+    });
+  };
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((error: unknown) => {
+      sendError(res, error);
+    });
+  });
+
+  return {
+    server,
+
+    start(): Promise<BureauhausServerAddress> {
+      if (started && boundPort !== null) {
+        return Promise.resolve({
+          host: bindHost,
+          port: boundPort,
+          url: `http://${bindHost}:${String(boundPort)}`,
+        });
+      }
+
+      return new Promise<BureauhausServerAddress>((resolve, reject) => {
+        const onError = (err: Error) => {
+          server.removeListener('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.removeListener('error', onError);
+          const addr = server.address() as AddressInfo | string | null;
+          if (!addr || typeof addr === 'string') {
+            reject(new Error('Expected TCP AddressInfo from http.Server.address()'));
+            return;
+          }
+          boundPort = addr.port;
+          started = true;
+          resolve({
+            host: bindHost,
+            port: boundPort,
+            url: `http://${bindHost}:${String(boundPort)}`,
+          });
+        };
+
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(requestedPort, bindHost);
+      });
+    },
+
+    stop(): Promise<void> {
+      sseHub.close();
+      if (!started && !server.listening) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          started = false;
+          boundPort = null;
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve();
+        });
+        server.closeAllConnections?.();
+      });
+    },
+
+    broadcastEvent(event: EventRecord): void {
+      sseHub.broadcast(event);
+    },
+
+    getPort(): number | null {
+      return boundPort;
+    },
+
+    getToken(): string {
+      return token;
+    },
+  };
+}
