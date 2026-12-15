@@ -29,6 +29,7 @@ import {
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
 import type { CelebrationTarget } from './dither-engine.js';
 import {
@@ -150,7 +151,10 @@ export function OpsBoard({
   const progress = useMemo(() => latestAgentProgress(cards, events), [cards, events]);
   const assignments = [...grouped.in_progress, ...grouped.review, ...grouped.blocked]
     .filter(card => card.active_lease_agent_id && (!card.lease || Date.parse(card.lease.lease_expires_at) > nowMs));
-  const nameOf = (id: string) => agentNames?.get(id) ?? agentById.get(id)?.display_name ?? id;
+  const nameOf = (id: string) =>
+    agentNames?.get(id) ??
+    resolveDisplayName(id, agentById.get(id)?.display_name ?? id);
+  const roleOf = (id: string) => resolveRoleLabel(id, agentById.get(id)?.role);
   const cardById = useMemo(
     () => new Map<string, BoardCardView>(cards.map((c) => [c.id, c])),
     [cards],
@@ -229,13 +233,15 @@ export function OpsBoard({
           const id = card.active_lease_agent_id;
           if (!id) return null;
           const update = progress.get(card.id);
+          const agentLabel = nameOf(id);
+          const roleLabel = roleOf(id);
           return (
             <button key={card.id} type="button" onClick={() => onSelectCard(card)}
-              title={id + ' · ' + card.title + (update ? ' — ' + update.summary : '')}
+              title={`${agentLabel} · ${roleLabel} · ${card.title}${update ? ` — ${update.summary}` : ''}`}
               className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)]">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: getDepartmentHue(card.department) }} />
               <span className="min-w-0 text-left">
-                <span className="block truncate font-medium">{nameOf(id)} · {card.id}</span>
+                <span className="block truncate font-medium">{agentLabel} · {card.id}</span>
                 <span className="block truncate text-[11px] text-[var(--bh-text-secondary)]">{card.title}</span>
               </span>
               {update?.percent != null && <span className="text-[var(--bh-dept-core)]">{update.percent}%</span>}
@@ -346,6 +352,7 @@ export function OpsBoard({
                         card={card}
                         column={card.column === 'review' || card.column === 'blocked' ? card.column : col}
                         agentName={card.active_lease_agent_id ? nameOf(card.active_lease_agent_id) : null}
+                        agentRoleLabel={card.active_lease_agent_id ? roleOf(card.active_lease_agent_id) : null}
                         progress={progress.get(card.id)}
                         nowMs={nowMs}
                         rgbFringe={rgbFringe}
@@ -387,6 +394,7 @@ function OpsCardSurface({
   card,
   column,
   agentName,
+  agentRoleLabel,
   progress,
   nowMs,
   rgbFringe,
@@ -407,6 +415,7 @@ function OpsCardSurface({
   card: BoardCardView & WorkMetricsCardInput;
   column: OpsBoardColumn;
   agentName: string | null;
+  agentRoleLabel: string | null;
   progress: AgentProgress | undefined;
   nowMs: number;
   rgbFringe: boolean;
@@ -614,9 +623,16 @@ function OpsCardSurface({
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
+            <span
+              className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]"
+              title={
+                card.active_lease_agent_id
+                  ? `${agentName ?? card.active_lease_agent_id} · ${agentRoleLabel ?? resolveRoleLabel(card.active_lease_agent_id)}`
+                  : undefined
+              }
+            >
               <Bot className="h-3 w-3 shrink-0 text-[var(--bh-dept-core)]" />
-              <span className="truncate" title={card.active_lease_agent_id ?? undefined}>
+              <span className="truncate">
                 {countdown?.expired ? `Expired · ${agentName ?? 'unassigned'}` : agentName ?? 'unassigned'}
               </span>
             </span>

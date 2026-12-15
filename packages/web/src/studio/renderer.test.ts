@@ -7,6 +7,7 @@ import type {
   Lease,
 } from '@bureauhaus/core';
 import { describe, expect, it } from 'vitest';
+import { resolveDisplayName } from './identity.js';
 import {
   ISO_AVATAR_HEIGHT,
   cardinalToIsoDirection,
@@ -1030,7 +1031,9 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(formatAgentNameplateLabel('server-engineer', 'server-engineer')).toBe('SERVER');
     expect(formatAgentNameplateLabel('ops-engineer', 'ops-engineer')).toBe('OPS');
     expect(formatAgentNameplateLabel('release-engineer', 'release-engineer')).toBe('REL');
-    expect(formatAgentNameplateLabel('qa-verifier-2', 'qa-verifier-2')).toBe('QA 2');
+    const numberedVariantPlate = formatAgentNameplateLabel('qa-verifier-2', 'qa-verifier-2');
+    expect(numberedVariantPlate).not.toMatch(/\d/);
+    expect(numberedVariantPlate).toBe(resolveDisplayName('qa-verifier-2', 'qa-verifier-2').toUpperCase());
 
     // Custom names preserve whole readable words instead of 8-char slices
     expect(formatAgentNameplateLabel('alex-researcher', 'alex-researcher')).toBe(

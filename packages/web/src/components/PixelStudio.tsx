@@ -1,5 +1,5 @@
 import { CrewEditor, CrewPortrait } from './CrewEditor.js';
-import { IDENTITY_CHANGED } from '../studio/identity.js';
+import { IDENTITY_CHANGED, resolveRoleLabel } from '../studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentIdentity,
@@ -195,6 +195,7 @@ export function PixelStudio({
 }: PixelStudioProps) {
   const [showDemoCrew, setShowDemoCrew] = useState<boolean>(false);
   const simulationRef = useRef<StudioSimulation | null>(null);
+  const initialSyncDoneRef = useRef<boolean>(false);
   if (simulationRef.current === null) {
     simulationRef.current = new StudioSimulation({ showDemoCrew });
   }
@@ -344,6 +345,19 @@ export function PixelStudio({
       window.removeEventListener('storage', refresh);
     };
   }, []);
+
+  // Populate initial simulation state before first render (including SSR/test renders)
+  if (!initialSyncDoneRef.current) {
+    initialSyncDoneRef.current = true;
+    simulation.sync({
+      snapshot,
+      agents,
+      cards,
+      leases: derivedLeases,
+      artifacts: derivedArtifacts,
+      events,
+    });
+  }
 
   // Sync simulation state whenever live board inputs or Demo Crew toggle change
   useEffect(() => {
@@ -993,7 +1007,7 @@ export function PixelStudio({
             {actors.map(actor => (
               <button key={actor.agentId} type="button" aria-pressed={inspectedActor?.agentId === actor.agentId}
                 onClick={() => setPinnedTarget({ type: 'agent', agentId: actor.agentId })}
-                title={actor.currentCard?.title ?? actor.agentId}
+                title={`${actor.displayName} · ${resolveRoleLabel(actor.agentId, actor.role)}${actor.currentCard ? ` — ${actor.currentCard.title}` : ''}`}
                 className="flex min-w-28 flex-1 items-center gap-1 rounded-md border border-transparent p-1 text-left hover:bg-white/5 aria-pressed:border-teal-500/40 aria-pressed:bg-teal-500/10">
                 <CrewPortrait avatar={actor.avatar} />
                 <span className="min-w-0">
@@ -1072,10 +1086,10 @@ export function PixelStudio({
                         {inspectedActor.displayName}
                       </div>
                       <div
-                        className="truncate text-[11px] text-[var(--bh-text-muted)]"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        className="truncate text-[11px] text-[var(--bh-text-secondary)]"
+                        title={inspectedActor.agentId}
                       >
-                        {inspectedActor.agentId}
+                        {inspectedActor.displayName} · {resolveRoleLabel(inspectedActor.agentId, inspectedActor.role)}
                       </div>
                     </div>
 
