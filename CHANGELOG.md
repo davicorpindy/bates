@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.0-dev]
+
+- **Persistent Per-Project Studio Simulation (`t_100`)**: Added a persistent per-project Studio simulation registry (`simulation-registry`) so agents do not re-spawn on tab switches, existing crew spawn seated at their desks, remount catch-up ticks are capped, and camera/view state persists across navigation.
+- **Suffix-Free Crew Names & Role Subtitles (`t_101`)**: Expanded the crew identity pool to 376 suffix-free names with role subtitles and roster-aware stable uniqueness across Studio, `OpsBoard`, `CardModal`, and `ActivityLog`.
+- **Agent-Chosen `display_name` with Operator Override (`t_102`)**: Added optional `display_name` support on `claim_task` and `heartbeat` with operator-override protection (rejecting agent overwrites once customized by the operator) and web UI precedence over generated crew names.
+- **Progress Nudges, System Milestones & Cadence Contract (`t_103`)**: Added `progress_hint` nudges on `claim_task` and `heartbeat`, automatic system milestone progress events on card lifecycle transitions, and an explicit ~90 s progress cadence in the compiled agent contract and `poteto-agent` prompt.
+- **Live Progress Freshness, Timeline & Heartbeat Collapsing (`t_104`)**: Added live progress freshness labels (amber >3 min, coral >6 min), a Progress Timeline section in `CardModal`, and consecutive heartbeat collapsing in `ActivityLog`.
+
 ## [0.14.0-dev]
 
 - **Shared Creative Studio, Customizable Crew & Live Assignments**: Redesigned Pixel Studio into the shared Creative Studio (`iso-room`, `iso-exhibits`, `renderer`), added customizable crew names, wardrobe, and desk companions (`CrewEditor`, `studio/identity`), and surfaced live agent progress and assignment displays across `OpsBoard`, `CardModal`, and `ActivityLog`.
