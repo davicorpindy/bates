@@ -5,14 +5,20 @@ import type { EventRecord, ProjectEntry } from '@bureauhaus/core';
 import {
   ApiRequestError,
   SSE_EVENT_TYPES,
+  clearAuthSessionOnServer,
+  createAuthSessionOnServer,
+  fetchCardComments,
+  fetchHealthStatus,
   fetchLocalAuthToken,
   fetchOpsBoardState,
   fetchRecentEvents,
   fetchWorkHoursMetrics,
   parseProjectSseEvent,
+  subscribeToBoardEvents,
 } from '../api/client.js';
 import { AUTH_TOKEN_CLI_COMMAND, AuthModal } from '../components/AuthModal.js';
 import {
+  HOSTED_AUTH_REQUIRED_NOTICE,
   STORAGE_AUTH_TOKEN_KEY,
   createAuthRecoveryController,
   isLoopbackApiOrigin,
@@ -27,9 +33,11 @@ import {
 } from './useProjectSync.js';
 
 const originalFetch = globalThis.fetch;
+const originalEventSource = globalThis.EventSource;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  globalThis.EventSource = originalEventSource;
   vi.restoreAllMocks();
 });
 
@@ -270,6 +278,112 @@ describe('API client Wave 3a endpoints & SSE types', () => {
     expect(board.snapshot.pending_decisions).toHaveLength(1);
     expect(board.snapshot.pending_decisions?.[0]?.id).toBe('dec_1');
   });
+
+  it('fetchHealthStatus parses hosted flags when present and omits invalid or absent hosted metadata', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ok: true,
+          version: '0.10.1',
+          hosted: { non_loopback: true, require_auth_read: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ok: true,
+          version: '0.10.1',
+          hosted: { non_loopback: 'yes' },
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const hostedHealth = await fetchHealthStatus('https://bh.lan:8767');
+    expect(hostedHealth.hosted).toEqual({
+      non_loopback: true,
+      require_auth_read: true,
+    });
+
+    const malformedHealth = await fetchHealthStatus('http://127.0.0.1:8767');
+    expect(malformedHealth.hosted).toBeUndefined();
+  });
+
+  it('createAuthSessionOnServer and clearAuthSessionOnServer call /api/auth/session with same-origin credentials', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse({ ok: true }))
+      .mockResolvedValueOnce(
+        makeJsonResponse(
+          { error: { code: 'UNAUTHORIZED', message: 'Invalid bearer token' } },
+          401,
+        ),
+      )
+      .mockResolvedValueOnce(makeJsonResponse({ ok: true }));
+    globalThis.fetch = fetchMock;
+
+    await createAuthSessionOnServer('https://bh.lan:8767', 'secret-token');
+    const [postUrl, postInit] = fetchMock.mock.calls[0]!;
+    expect(postUrl).toBe('https://bh.lan:8767/api/auth/session');
+    expect(postInit?.method).toBe('POST');
+    expect(postInit?.credentials).toBe('same-origin');
+    expect((postInit?.headers as Headers).get('Authorization')).toBe(
+      'Bearer secret-token',
+    );
+
+    await expect(
+      createAuthSessionOnServer('https://bh.lan:8767', 'bad-token'),
+    ).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'UNAUTHORIZED',
+    });
+
+    await clearAuthSessionOnServer('https://bh.lan:8767', 'secret-token');
+    const [delUrl, delInit] = fetchMock.mock.calls[2]!;
+    expect(delUrl).toBe('https://bh.lan:8767/api/auth/session');
+    expect(delInit?.method).toBe('DELETE');
+    expect(delInit?.credentials).toBe('same-origin');
+    expect((delInit?.headers as Headers).get('Authorization')).toBe(
+      'Bearer secret-token',
+    );
+  });
+
+  it('fetchCardComments forwards optional Bearer token and subscribeToBoardEvents passes withCredentials', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      makeJsonResponse({ comments: [] }),
+    );
+    globalThis.fetch = fetchMock;
+
+    await fetchCardComments('https://bh.lan:8767', 't_084', 'proj_1', 'tok_read');
+    const [, commentsInit] = fetchMock.mock.calls[0]!;
+    expect((commentsInit?.headers as Headers).get('Authorization')).toBe(
+      'Bearer tok_read',
+    );
+
+    const capturedInits: Array<EventSourceInit | undefined> = [];
+    class FakeEventSource {
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: MessageEvent<string>) => void) | null = null;
+      constructor(
+        public readonly url: string,
+        init?: EventSourceInit,
+      ) {
+        capturedInits.push(init);
+      }
+      addEventListener() {}
+      close() {}
+    }
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+
+    const unsubscribe = subscribeToBoardEvents({
+      baseUrl: 'https://bh.lan:8767',
+      sinceSeq: 5,
+      onEvent: () => undefined,
+      onStatusChange: () => undefined,
+    });
+    expect(capturedInits).toEqual([{ withCredentials: true }]);
+    unsubscribe();
+  });
 });
 
 describe('useAuthRecovery helpers & single-flight 401 retry', () => {
@@ -415,6 +529,26 @@ describe('useAuthRecovery helpers & single-flight 401 retry', () => {
       }),
     ).rejects.toThrow('Version conflict');
     expect(openedOther).toHaveLength(0);
+
+    // 4. Loopback with requireAuthRead=true -> skips fetchLocalAuthToken and opens modal with hosted notice
+    const openedHostedRead: Array<string | undefined> = [];
+    const hostedReadCtrl = createAuthRecoveryController(() => ({
+      authToken: '',
+      setAuthToken: () => undefined,
+      apiBaseUrl: 'http://127.0.0.1:8767',
+      requireAuthRead: true,
+      onOpenAuthModal: (msg) => openedHostedRead.push(msg),
+      fetchToken: fetchNever,
+    }));
+
+    expect(await hostedReadCtrl.recoverLocalToken()).toBeNull();
+    await expect(
+      hostedReadCtrl.executeWithAuthRecovery(async () => {
+        throw new ApiRequestError('Unauthorized', 401, 'UNAUTHORIZED');
+      }),
+    ).rejects.toThrow('Unauthorized');
+    expect(fetchNever).not.toHaveBeenCalled();
+    expect(openedHostedRead).toEqual([HOSTED_AUTH_REQUIRED_NOTICE]);
   });
 });
 

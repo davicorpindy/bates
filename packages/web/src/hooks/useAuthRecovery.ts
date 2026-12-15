@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiRequestError, fetchLocalAuthToken } from '../api/client.js';
 
 export const STORAGE_AUTH_TOKEN_KEY = 'bureauhaus.auth_token';
+export const HOSTED_AUTH_REQUIRED_NOTICE =
+  'This hosted Bureauhaus instance requires a Bearer token. Enter your BUREAUHAUS_TOKEN to authenticate.';
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set([
   '127.0.0.1',
@@ -29,6 +31,7 @@ export interface AuthRecoveryOptions {
   windowLocation?: WindowLocationLike | null | undefined;
   storage?: StorageLike | null | undefined;
   fetchToken?: ((baseUrl: string) => Promise<string>) | undefined;
+  requireAuthRead?: boolean | (() => boolean) | undefined;
 }
 
 export interface AuthRecoveryExecuteOptions {
@@ -130,6 +133,17 @@ function isUnauthorizedError(err: unknown): err is ApiRequestError {
   return err instanceof ApiRequestError && err.statusCode === 401;
 }
 
+function isHostedAuthRequired(options: AuthRecoveryOptions): boolean {
+  const requireAuthRead =
+    typeof options.requireAuthRead === 'function'
+      ? options.requireAuthRead()
+      : options.requireAuthRead === true;
+  return (
+    requireAuthRead ||
+    !isLoopbackApiOrigin(options.apiBaseUrl, options.windowLocation)
+  );
+}
+
 /**
  * Pure single-flight 401 auto-recovery controller, usable both inside React
  * hooks and standalone unit tests.
@@ -143,7 +157,7 @@ export function createAuthRecoveryController(
 
   const recoverLocalToken = (): Promise<string | null> => {
     const current = getOptions();
-    if (!isLoopbackApiOrigin(current.apiBaseUrl, current.windowLocation)) {
+    if (isHostedAuthRequired(current)) {
       return Promise.resolve(null);
     }
 
@@ -196,10 +210,9 @@ export function createAuthRecoveryController(
       }
 
       const latest = getOptions();
-      if (!isLoopbackApiOrigin(latest.apiBaseUrl, latest.windowLocation)) {
+      if (isHostedAuthRequired(latest)) {
         const notice =
-          execOptions?.authPromptNotice ??
-          'Bearer token rejected (401). Enter a valid token for this server.';
+          execOptions?.authPromptNotice ?? HOSTED_AUTH_REQUIRED_NOTICE;
         latest.onNotice?.(notice);
         latest.onOpenAuthModal?.(notice);
         throw err;

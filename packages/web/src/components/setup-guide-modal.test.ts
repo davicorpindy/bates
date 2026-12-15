@@ -95,4 +95,34 @@ describe('SetupGuideModal and buildSetupCommands', () => {
       expect(html).toContain('Copy');
     }
   });
+
+  it('builds and renders Docker / Remote Agent Streamable HTTP commands for non-loopback or hosted servers', () => {
+    const remoteCmds = buildSetupCommands('antigravity', {
+      serverUrl: 'https://bureauhaus.lan:8767/board?project=p1',
+    });
+
+    expect(remoteCmds.isNonLoopbackServer).toBe(true);
+    expect(remoteCmds.serverOrigin).toBe('https://bureauhaus.lan:8767');
+    expect(remoteCmds.remoteMcpConfigCommand).toBe(
+      'b8s config antigravity --server-url https://bureauhaus.lan:8767/mcp --token <your-token> --write',
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(SetupGuideModal, {
+        onClose: () => undefined,
+        initialClient: 'antigravity',
+        serverUrl: 'https://bureauhaus.lan:8767/',
+        isHosted: true,
+      }),
+    );
+
+    expect(html).toContain('Docker / Remote Agent (Streamable HTTP');
+    expect(html).toContain(
+      'b8s config antigravity --server-url https://bureauhaus.lan:8767/mcp --token &lt;your-token&gt; --write',
+    );
+    expect(html).toContain('claude');
+    expect(html).toContain('codex');
+    expect(html).toContain('gemini');
+    expect(html).toContain('Streamable HTTP · Hosted');
+  });
 });
