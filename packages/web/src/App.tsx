@@ -53,6 +53,7 @@ import {
   filterCards,
   getDepartmentHue,
   hasServerOrUiMismatch,
+  latestAgentProgress,
   patchCardWithOcc,
   submitCardReview,
   subscribeToBoardEvents,
@@ -891,6 +892,11 @@ export function App() {
         ? boardState.cards.find((c) => c.id === selectedCardId) ?? null
         : null,
     [boardState.cards, selectedCardId],
+  );
+
+  const progressByCard = useMemo(
+    () => latestAgentProgress(boardState.cards, boardState.events),
+    [boardState.cards, boardState.events],
   );
 
   const receiptsByCardMap = useMemo(
@@ -2026,6 +2032,7 @@ export function App() {
           latestEventSeq={boardState.snapshot.latest_event_seq}
           isPreviewMode={connectionMode === 'preview'}
           nowMs={nowMs}
+          progress={progressByCard.get(selectedCard.id)}
           workMetrics={workMetricsByCardId[selectedCard.id]}
           executeWithAuthRecovery={executeWithAuthRecovery}
           onClose={() => setSelectedCardId(null)}

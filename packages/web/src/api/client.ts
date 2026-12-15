@@ -779,16 +779,60 @@ export function extractCardReviewDecision(
   };
 }
 
-export interface AgentProgress {
+export type ProgressSource = 'agent' | 'system';
+
+export type ProgressFreshness = 'fresh' | 'stale' | 'cold';
+
+export const PROGRESS_PULSE_MS = 10_000;
+export const PROGRESS_STALE_MS = 3 * 60_000;
+export const PROGRESS_COLD_MS = 6 * 60_000;
+export const PROGRESS_HISTORY_LIMIT = 5;
+
+export function progressFreshness(ageMs: number): ProgressFreshness {
+  if (!Number.isFinite(ageMs) || ageMs <= PROGRESS_STALE_MS) {
+    return 'fresh';
+  }
+  if (ageMs > PROGRESS_COLD_MS) {
+    return 'cold';
+  }
+  return 'stale';
+}
+
+export function formatCompactAge(ageMs: number): string {
+  const safeMs = Number.isFinite(ageMs) ? Math.max(0, ageMs) : 0;
+  const totalSeconds = Math.floor(safeMs / 1000);
+  if (totalSeconds < 60) {
+    return `${String(totalSeconds)}s`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    return `${String(totalMinutes)}m`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  return remMinutes > 0
+    ? `${String(hours)}h ${String(remMinutes)}m`
+    : `${String(hours)}h`;
+}
+
+export interface AgentProgressEntry {
   summary: string;
   percent: number | null;
   at: string;
+  source: ProgressSource;
+}
+
+export interface AgentProgress extends AgentProgressEntry {
+  history: AgentProgressEntry[];
 }
 
 // One pass, newest first. A new claim by the same agent starts a fresh stream.
-export function latestAgentProgress(cards: readonly BoardCardView[], events: readonly EventRecord[]) {
+export function latestAgentProgress(
+  cards: readonly BoardCardView[],
+  events: readonly EventRecord[],
+): Map<string, AgentProgress> {
   const active = new Map(cards.filter(card => card.active_lease_agent_id).map(card => [card.id, card]));
-  const result = new Map<string, AgentProgress>();
+  const historyByCard = new Map<string, AgentProgressEntry[]>();
   for (const event of [...events].sort((a, b) => b.seq - a.seq)) {
     const card = active.get(event.entity_id);
     if (!card || event.entity_type !== 'card') continue;
@@ -796,10 +840,11 @@ export function latestAgentProgress(cards: readonly BoardCardView[], events: rea
       active.delete(card.id);
       continue;
     }
-    if (event.actor_id !== card.active_lease_agent_id ||
-        (event.event_type !== 'card.progress' && event.event_type !== 'card.heartbeat')) continue;
+    if (event.event_type !== 'card.progress' && event.event_type !== 'card.heartbeat') continue;
     const payload = safeParseRecord(event.payload_json);
     if (!payload) continue;
+    const source: ProgressSource = payload.source === 'system' ? 'system' : 'agent';
+    if (source !== 'system' && event.actor_id !== card.active_lease_agent_id) continue;
     if (card.lease) {
       if (Date.parse(event.created_at) < Date.parse(card.lease.created_at)) continue;
       if (payload.lease_token != null && payload.lease_token !== card.lease.lease_token) continue;
@@ -807,12 +852,25 @@ export function latestAgentProgress(cards: readonly BoardCardView[], events: rea
     const summary = payload.summary ?? payload.progress_note;
     if (typeof summary !== 'string' || !summary.trim()) continue;
     const percent = payload.percent_complete;
-    result.set(card.id, {
+    const entry: AgentProgressEntry = {
       summary: summary.trim(),
       percent: typeof percent === 'number' && percent >= 0 && percent <= 100 ? percent : null,
       at: event.created_at,
-    });
-    active.delete(card.id);
+      source,
+    };
+    const entries = historyByCard.get(card.id) ?? [];
+    entries.push(entry);
+    historyByCard.set(card.id, entries);
+    if (entries.length >= PROGRESS_HISTORY_LIMIT) {
+      active.delete(card.id);
+    }
+  }
+  const result = new Map<string, AgentProgress>();
+  for (const [cardId, entries] of historyByCard) {
+    const latest = entries[0];
+    if (latest) {
+      result.set(cardId, { ...latest, history: entries });
+    }
   }
   return result;
 }
@@ -837,14 +895,32 @@ export function summarizeEventTransition(event: EventRecord): {
     transition = `v${String(beforeVer)} → v${String(afterVer)}`;
   }
 
-  if (event.event_type === 'card.progress' && typeof payload?.summary === 'string') {
-    return {
-      summary: payload.summary,
-      transition:
-        typeof payload.percent_complete === 'number'
-          ? `${String(payload.percent_complete)}%`
-          : transition,
-    };
+  if (event.event_type === 'card.progress' || event.event_type === 'card.heartbeat') {
+    const rawNote =
+      typeof payload?.summary === 'string'
+        ? payload.summary
+        : typeof payload?.progress_note === 'string'
+          ? payload.progress_note
+          : null;
+    const note = rawNote && rawNote.trim().length > 0 ? rawNote.trim() : null;
+    const pct =
+      typeof payload?.percent_complete === 'number' &&
+      Number.isFinite(payload.percent_complete)
+        ? `${String(payload.percent_complete)}%`
+        : null;
+    if (event.event_type === 'card.progress') {
+      if (note || pct) {
+        return {
+          summary: note ?? `Progress on ${event.entity_id}`,
+          transition: pct ?? transition,
+        };
+      }
+    } else if (note) {
+      return {
+        summary: note,
+        transition: pct ?? transition,
+      };
+    }
   }
 
   if (event.event_type === 'card.claimed') {

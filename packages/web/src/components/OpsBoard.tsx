@@ -18,16 +18,19 @@ import {
   type BoardCardView,
   OPS_BOARD_COLUMNS,
   type AgentProgress,
+  PROGRESS_PULSE_MS,
   latestAgentProgress,
   type OpsBoardColumn,
   computeLeaseCountdown,
   computeNextRankForColumn,
   extractCardReviewDecision,
+  formatCompactAge,
   formatReceiptBadge,
   getVerificationTierMeta,
   getDepartmentHue,
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
+  progressFreshness,
 } from '../api/client.js';
 import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
 import type { CelebrationTarget } from './dither-engine.js';
@@ -640,21 +643,63 @@ function OpsCardSurface({
             )}
           </div>
 
-          {progress && !countdown?.expired && (
-            <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
-              <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>{progress.summary}</p>
-              {progress.percent !== null && (
-                <div className="flex items-center gap-2">
-                  <progress aria-label={`Progress on ${card.id}`} value={progress.percent} max={100}
-                    className="h-1 min-w-0 flex-1 accent-[#2bb3a3]" />
-                  <span>{progress.percent}%</span>
+          {progress && !countdown?.expired && (() => {
+            const parsedAt = Date.parse(progress.at);
+            const ageMs = Number.isFinite(parsedAt) ? Math.max(0, nowMs - parsedAt) : 0;
+            const freshness = progressFreshness(ageMs);
+            const isPulsing = Number.isFinite(parsedAt) && ageMs < PROGRESS_PULSE_MS;
+            const freshnessColorClass =
+              freshness === 'cold'
+                ? 'text-[#e07a63]'
+                : freshness === 'stale'
+                  ? 'text-[#e0a63e]'
+                  : 'text-[var(--bh-text-muted)]';
+            const freshnessLabel =
+              freshness === 'cold'
+                ? `No update for ${String(Math.floor(ageMs / 60_000))} min`
+                : `Updated ${formatCompactAge(ageMs)} ago`;
+
+            return (
+              <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
+                <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>{progress.summary}</p>
+                {progress.percent !== null && (
+                  <div className="flex items-center gap-2">
+                    <div
+                      role="progressbar"
+                      aria-label={`Progress on ${card.id}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={progress.percent}
+                      className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bh-bg-canvas)]"
+                    >
+                      <div
+                        className="h-full rounded-full bg-[#2bb3a3] transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                        style={{ width: `${String(progress.percent)}%` }}
+                      />
+                    </div>
+                    <span className="tabular-nums">{progress.percent}%</span>
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5">
+                  {isPulsing && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="progress-pulse-dot"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2bb3a3] animate-pulse motion-reduce:animate-none"
+                    />
+                  )}
+                  <time
+                    dateTime={progress.at}
+                    title={progress.at}
+                    data-progress-freshness={freshness}
+                    className={`tabular-nums ${freshnessColorClass}`}
+                  >
+                    {freshnessLabel}
+                  </time>
                 </div>
-              )}
-              <time dateTime={progress.at} title={progress.at}>
-                Updated {new Date(progress.at).toLocaleTimeString()}
-              </time>
-            </div>
-          )}
+              </div>
+            );
+          })()}
           {card.latest_artifact && (
             <div className="flex items-center gap-1.5 truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-1 text-[var(--bh-text-secondary)]">
               <FileCode2 className="h-3 w-3 shrink-0 text-[var(--bh-dept-release)]" />
