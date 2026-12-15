@@ -1983,4 +1983,72 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       recommended_interval_seconds: 90,
     });
   });
+
+  it('accepts display_name on claim_task and heartbeat, rejects invalid names, and surfaces it in board_snapshot', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const { client, store } = harness;
+
+    await store.createCard(
+      { id: 'c_mcp_dn', title: 'MCP display_name test', column: 'ready', department: 'core' },
+      OPERATOR_ACTOR,
+    );
+
+    const invalidClaim = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_mcp_dn',
+        agent_id: 'core-engineer',
+        session_id: 'sess_dn',
+        display_name: 'core-engineer',
+      },
+    });
+    expect(invalidClaim.isError).toBe(true);
+
+    const validClaim = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_mcp_dn',
+        agent_id: 'core-engineer',
+        session_id: 'sess_dn',
+        display_name: '  Sora  ',
+      },
+    });
+    expect(validClaim.isError).not.toBe(true);
+    const claimOut = parseToolJson<{ lease_token: number }>(validClaim);
+
+    const snapAfterClaim = parseToolJson<{
+      active_agents: Array<{ id: string; display_name: string }>;
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapAfterClaim.active_agents.find((a) => a.id === 'core-engineer')?.display_name).toBe('Sora');
+
+    const invalidHb = await client.callTool({
+      name: 'heartbeat',
+      arguments: {
+        card_id: 'c_mcp_dn',
+        agent_id: 'core-engineer',
+        session_id: 'sess_dn',
+        lease_token: claimOut.lease_token,
+        display_name: '999',
+      },
+    });
+    expect(invalidHb.isError).toBe(true);
+
+    const validHb = await client.callTool({
+      name: 'heartbeat',
+      arguments: {
+        card_id: 'c_mcp_dn',
+        agent_id: 'core-engineer',
+        session_id: 'sess_dn',
+        lease_token: claimOut.lease_token,
+        display_name: 'Rina',
+      },
+    });
+    expect(validHb.isError).not.toBe(true);
+
+    const snapAfterHb = parseToolJson<{
+      active_agents: Array<{ id: string; display_name: string }>;
+    }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
+    expect(snapAfterHb.active_agents.find((a) => a.id === 'core-engineer')?.display_name).toBe('Rina');
+  });
 });

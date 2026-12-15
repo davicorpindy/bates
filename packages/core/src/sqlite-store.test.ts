@@ -2672,4 +2672,153 @@ describe('SqliteStore', () => {
       await store.close();
     }
   });
+
+  it('persists agent-chosen display_name on claim/heartbeat, rejects invalid values, and never overwrites operator-set names', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      await store.createCard(
+        { id: 'c_dn_1', title: 'Display name card 1', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_dn_2', title: 'Display name card 2', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_dn_3', title: 'Display name card 3', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+
+      // Invalid display_name fails closed with VALIDATION_ERROR
+      await expect(
+        store.claimCard(
+          {
+            card_id: 'c_dn_1',
+            agent_id: 'core-engineer',
+            session_id: 'sess_dn_1',
+            display_name: 'a'.repeat(29),
+          },
+          agentActor('core-engineer', 'sess_dn_1'),
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+
+      await expect(
+        store.claimCard(
+          {
+            card_id: 'c_dn_1',
+            agent_id: 'core-engineer',
+            session_id: 'sess_dn_1',
+            display_name: 'core-engineer',
+          },
+          agentActor('core-engineer', 'sess_dn_1'),
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+
+      // Valid trimmed display_name persists and surfaces in board_snapshot and listAgents
+      const claim1 = await store.claimCard(
+        {
+          card_id: 'c_dn_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_dn_1',
+          display_name: '  Maya  ',
+        },
+        agentActor('core-engineer', 'sess_dn_1'),
+      );
+      expect((await store.getAgent('core-engineer'))?.display_name).toBe('Maya');
+      expect((await store.listAgents()).find((a) => a.id === 'core-engineer')?.display_name).toBe('Maya');
+      const snap1 = await store.getBoardSnapshot({ department: 'core' });
+      expect(snap1.active_agents.find((a) => a.id === 'core-engineer')?.display_name).toBe('Maya');
+
+      // Heartbeat without display_name preserves agent-chosen display_name
+      await store.heartbeatLease(
+        {
+          card_id: 'c_dn_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_dn_1',
+          lease_token: claim1.lease_token,
+        },
+        agentActor('core-engineer', 'sess_dn_1'),
+      );
+      expect((await store.getAgent('core-engineer'))?.display_name).toBe('Maya');
+
+      // Heartbeat with new valid display_name updates agent-sourced name
+      await store.heartbeatLease(
+        {
+          card_id: 'c_dn_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_dn_1',
+          lease_token: claim1.lease_token,
+          display_name: 'Vera',
+        },
+        agentActor('core-engineer', 'sess_dn_1'),
+      );
+      expect((await store.getAgent('core-engineer'))?.display_name).toBe('Vera');
+
+      // Operator-set name cannot be overwritten by subsequent agent claim or heartbeat
+      await store.upsertAgent(
+        {
+          id: 'ui-engineer',
+          display_name: 'Operator Juno',
+          department_id: 'core',
+          avatar_seed: 'ui-engineer',
+        },
+        USER_ACTOR,
+      );
+      const claim2 = await store.claimCard(
+        {
+          card_id: 'c_dn_2',
+          agent_id: 'ui-engineer',
+          session_id: 'sess_dn_2',
+          display_name: 'Zoe',
+        },
+        agentActor('ui-engineer', 'sess_dn_2'),
+      );
+      expect((await store.getAgent('ui-engineer'))?.display_name).toBe('Operator Juno');
+
+      await store.heartbeatLease(
+        {
+          card_id: 'c_dn_2',
+          agent_id: 'ui-engineer',
+          session_id: 'sess_dn_2',
+          lease_token: claim2.lease_token,
+          display_name: 'Iris',
+        },
+        agentActor('ui-engineer', 'sess_dn_2'),
+      );
+      expect((await store.getAgent('ui-engineer'))?.display_name).toBe('Operator Juno');
+
+      // Even if agent originally set its own name, an operator override locks it
+      await store.releaseCard(
+        {
+          card_id: 'c_dn_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_dn_1',
+          lease_token: claim1.lease_token,
+          target_column: 'ready',
+        },
+        agentActor('core-engineer', 'sess_dn_1'),
+      );
+      await store.upsertAgent(
+        {
+          id: 'core-engineer',
+          display_name: 'Lead Ada',
+          department_id: 'core',
+          avatar_seed: 'core-engineer',
+        },
+        USER_ACTOR,
+      );
+      await store.claimCard(
+        {
+          card_id: 'c_dn_3',
+          agent_id: 'core-engineer',
+          session_id: 'sess_dn_3',
+          display_name: 'Kira',
+        },
+        agentActor('core-engineer', 'sess_dn_3'),
+      );
+      expect((await store.getAgent('core-engineer'))?.display_name).toBe('Lead Ada');
+    } finally {
+      await store.close();
+    }
+  });
 });

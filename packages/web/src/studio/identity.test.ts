@@ -8,6 +8,7 @@ import {
   CREW_NAME_POOL,
   IDENTITY_CHANGED,
   assignCrewNames,
+  resolveAgentNames,
   resolveDisplayName,
   resolveRoleLabel,
   resolveStudioIdentity,
@@ -134,5 +135,38 @@ describe('local crew profiles', () => {
     vi.stubGlobal('window', { localStorage: { getItem: () => '{"displayName":"A","avatar":{"hair":"invalid"}}' } });
     const avatar = composeAvatarConfig('artist');
     expect(resolveStudioIdentity('artist', 'Aya', avatar)).toEqual({ displayName: 'Aya', avatar });
+  });
+
+  it('applies web identity precedence (localStorage > agent-chosen > pool) and preserves duplicate chosen names without digits', () => {
+    const prefs = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => prefs.get(key) ?? null,
+        setItem: (key: string, value: string) => prefs.set(key, value),
+        removeItem: (key: string) => prefs.delete(key),
+      },
+      dispatchEvent: vi.fn(),
+    });
+
+    const avatar = composeAvatarConfig('crew-seed');
+    saveIdentity('worker-override', { displayName: 'LocalBoss', avatar });
+
+    const resolved = resolveAgentNames([
+      { id: 'worker-override', display_name: 'Sora' },
+      { id: 'core-engineer', display_name: 'Maya' },
+      { id: 'ui-engineer', display_name: 'Maya' },
+      { id: 'worker-legacy-num', display_name: 'Echo 42' },
+      { id: 'worker-raw-id', display_name: 'worker_raw_id' },
+      { id: 'worker-generic', display_name: 'Subagent' },
+      { id: 'clovis', display_name: 'clovis' },
+    ]);
+
+    expect(resolved.get('worker-override')).toBe('LocalBoss');
+    expect(resolved.get('core-engineer')).toBe('Maya');
+    expect(resolved.get('ui-engineer')).toBe('Maya');
+    expect(CREW_NAME_POOL).toContain(resolved.get('worker-legacy-num'));
+    expect(CREW_NAME_POOL).toContain(resolved.get('worker-raw-id'));
+    expect(CREW_NAME_POOL).toContain(resolved.get('worker-generic'));
+    expect(CREW_NAME_POOL).toContain(resolved.get('clovis'));
   });
 });

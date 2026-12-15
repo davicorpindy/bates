@@ -2443,8 +2443,11 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     if (existing) {
       agentById.set(active.id, {
         ...existing,
+        display_name: active.display_name,
         status: active.status,
         current_card_id: active.current_card_id ?? existing.current_card_id,
+        ...(active.role !== undefined ? { role: active.role } : {}),
+        ...(active.harness !== undefined ? { harness: active.harness } : {}),
       });
     } else {
       agentById.set(active.id, {
@@ -2458,6 +2461,8 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
         current_card_id: active.current_card_id,
         latest_artifact_id: null,
         last_seen_at: new Date().toISOString(),
+        ...(active.role !== undefined ? { role: active.role } : {}),
+        ...(active.harness !== undefined ? { harness: active.harness } : {}),
       });
     }
   }

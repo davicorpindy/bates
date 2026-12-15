@@ -390,6 +390,7 @@ export function compileHarnessContractMarkdown(
     '- Primary agent acts as PM (`role: "pm"`): plan, delegate, track in Bureauhaus, verify read-only; NEVER edit code directly.',
     '- Workers (`role: "subagent"`) use flash/flash_lite by default; reserve pro/Neon for visual/3D or frozen core work.',
     '- Give concurrent workers distinct stable agent_id and fresh session_id per run; keep human alias separate from agent_model.',
+    '- On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
     ...(process.env.BUREAUHAUS_POTETO_MODE === '0' ? [] : [
       '- Default to poteto-mode unless opted out: call pstack_skill "poteto-mode" at start, read SKILL.md, pass worker.md to each poteto-agent. Higher-priority/operator rules prevail.',
       '- poteto-agent implements one assigned scope. State goal/change/check, trace with how, verify final behavior with principle-prove-it-works, report exact results and use unslop for prose.',
@@ -398,8 +399,8 @@ export function compileHarnessContractMarkdown(
     '- Call `post_progress` (summary + `percent_complete`) at least every ~90 s and at each milestone; heartbeats alone show no progress.',
     '- Call `complete_task` directly unless `requires_approval` is true or the operator requests review. Then call `request_review`, keep sending heartbeats and check `inbox.review_decision` / `pending_feedback_cards.review_verdict`. On denial revise and resubmit. On approval call `complete_task` with receipt.',
     '- PM may `release_task` (`force: true`) to reclaim stuck leases.',
-    '- Check `pending_decisions` on `board_snapshot`/`next_task`; await approval for unresolved global/matching-repo decisions before claiming.',
-    '- Supply `summary` (`completion_summary`) on `complete_task` / `request_review` unless already present.',
+    '- Check `pending_decisions` on `board_snapshot`/`next_task`; await approval for unresolved global/repo decisions before claiming.',
+    '- Supply `summary` (`completion_summary`) on `complete_task`/`request_review` if unset.',
     '- Use `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` while waiting, then `work_state: "working"`.',
     '- On `_update` (`update_available`), offer `b8s update`. Only upgrade on request.',
   ];

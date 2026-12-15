@@ -11,6 +11,8 @@ import {
   AvatarConfigSchema,
   BoardMetaSchema,
   BureauhausError,
+  ClaimTaskInputSchema,
+  HeartbeatInputSchema,
   CardDependencySchema,
   CardSchema,
   CardWorkSegmentSchema,
@@ -1134,6 +1136,64 @@ describe('@bureauhaus/core entity & MCP Zod schemas', () => {
       ]);
     } finally {
       await store.close();
+    }
+  });
+
+  it('validates optional display_name on ClaimTaskInputSchema and HeartbeatInputSchema (fail closed)', () => {
+    const validClaim = ClaimTaskInputSchema.safeParse({
+      card_id: 'c_1',
+      agent_id: 'core-engineer',
+      session_id: 'sess_1',
+      display_name: '  Maya  ',
+    });
+    expect(validClaim.success).toBe(true);
+    if (validClaim.success) {
+      expect(validClaim.data.display_name).toBe('Maya');
+    }
+
+    const validHeartbeat = HeartbeatInputSchema.safeParse({
+      card_id: 'c_1',
+      agent_id: 'core-engineer',
+      session_id: 'sess_1',
+      lease_token: 1,
+      display_name: 'Jean-Luc',
+    });
+    expect(validHeartbeat.success).toBe(true);
+
+    const invalidNames = [
+      '',
+      '   ',
+      'a'.repeat(29),
+      'Ada\n',
+      'Ada\x00Bob',
+      '12345',
+      'ada/core',
+      'ada\\core',
+      'core-engineer',
+      'CORE_ENGINEER',
+      'Core Engineer',
+      'worker-1',
+      'agent',
+    ];
+
+    for (const bad of invalidNames) {
+      expect(
+        ClaimTaskInputSchema.safeParse({
+          card_id: 'c_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          display_name: bad,
+        }).success,
+      ).toBe(false);
+      expect(
+        HeartbeatInputSchema.safeParse({
+          card_id: 'c_1',
+          agent_id: 'core-engineer',
+          session_id: 'sess_1',
+          lease_token: 1,
+          display_name: bad,
+        }).success,
+      ).toBe(false);
     }
   });
 });
