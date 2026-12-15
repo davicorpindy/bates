@@ -54,6 +54,7 @@ describe('Docker BuildKit & Compose configuration', () => {
       '**/node_modules',
       '**/dist',
       '**/dist-web',
+      '**/*.tsbuildinfo',
       'docs',
       '*.md',
       '**/*.test.ts',
