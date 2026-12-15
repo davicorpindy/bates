@@ -57,6 +57,10 @@ import {
   resolveWorkspaceDbPath,
 } from './ensure-ui.js';
 import { runProjectsCommand } from './projects-cli.js';
+import {
+  removeServerRuntimeIfOwned,
+  writeServerRuntime,
+} from './server-runtime.js';
 import { runServiceCommand } from './service-cli.js';
 import {
   checkForUpdates,
@@ -110,7 +114,7 @@ const HELP_TEXT = [
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bureauhaus projects',
   '  token     Print or rotate the local Bureauhaus bearer auth token',
-  '  service   Manage the Bureauhaus OS background service (install, uninstall, status)',
+  '  service   Manage the Bureauhaus OS background service (install, uninstall, restart, status)',
   '  update    Check for or install Bureauhaus CLI/UI updates',
   '',
   'Options:',
@@ -247,7 +251,10 @@ function resolveAutoStaticDir(cwd: string): string | undefined {
   const selfDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(selfDir, '..', '..', 'web', 'dist-web'),
+    path.resolve(selfDir, '..', 'dist-web'),
+    path.resolve(selfDir, 'dist-web'),
     path.resolve(cwd, 'packages', 'web', 'dist-web'),
+    path.resolve(cwd, 'packages', 'cli', 'dist-web'),
   ];
   for (const candidate of candidates) {
     try {
@@ -354,6 +361,21 @@ async function runServe(
         },
       });
 
+  const shutdownController = new AbortController();
+  const triggerShutdown = (): void => {
+    shutdownController.abort();
+  };
+  const onExternalAbort = (): void => {
+    triggerShutdown();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      triggerShutdown();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
   server = createBureauhausServer({
     store,
     artifactsDir,
@@ -377,10 +399,34 @@ async function runServe(
     defaultProjectName: registeredProject?.name,
     defaultRepoPath: registeredProject?.repo_path,
     defaultDbPath: registeredProject?.db_path,
+    onShutdown: triggerShutdown,
   });
+
+  const hasExplicitRuntimeFile = Boolean(process.env.BUREAUHAUS_RUNTIME_FILE?.trim());
+  const shouldTrackRuntime = process.env.VITEST !== 'true' || hasExplicitRuntimeFile;
+  let runtimeWritten = false;
 
   try {
     const address = await server.start();
+    if (shouldTrackRuntime) {
+      try {
+        await writeServerRuntime({
+          pid: process.pid,
+          host: address.host,
+          port: address.port,
+          db_path: dbPath,
+          artifacts_dir: artifactsDir,
+          ...(staticDir ? { static_dir: staticDir } : {}),
+          cli_entry_path: resolveCliEntryPath(),
+          version: installedVersion,
+          ...(server.uiBuildId ? { ui_build_id: server.uiBuildId } : {}),
+          started_at: new Date().toISOString(),
+        });
+        runtimeWritten = true;
+      } catch {
+        // Best-effort runtime tracking when filesystem is read-only
+      }
+    }
     if (!shouldSkipBackgroundUpdateNotice()) {
       runBackgroundUpdateCheck(true);
       updateCheckTimer = setInterval(() => {
@@ -398,14 +444,18 @@ async function runServe(
       stdout(`  token: ${server.getToken()}`);
     }
 
-    await waitForShutdownSignal(signal);
+    await waitForShutdownSignal(shutdownController.signal);
     return 0;
   } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
     if (updateCheckTimer !== null) {
       clearInterval(updateCheckTimer);
       updateCheckTimer = null;
     }
     await Promise.allSettled([server.stop(), store.close()]);
+    if (runtimeWritten) {
+      await removeServerRuntimeIfOwned(process.pid).catch(() => undefined);
+    }
   }
 }
 

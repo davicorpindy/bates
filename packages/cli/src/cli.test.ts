@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
 import { createBureauhausServer } from '@bureauhaus/server';
 import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
+import { readServerRuntime } from './server-runtime.js';
 import { resolveInstalledVersion } from './update-checker.js';
 
 const tempDirs: string[] = [];
@@ -284,6 +285,82 @@ describe('@bureauhaus/cli', () => {
     expect(code).toBe(0);
     expect(stderr).toEqual([]);
     expect(stdout.join('\n')).toContain(`ui: ${baseUrl}/ (${staticDir})`);
+  });
+
+  it('writes BUREAUHAUS_RUNTIME_FILE on serve startup and exits cleanly on POST /api/system/shutdown', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, 'serve-shutdown.db');
+    const artifactsDir = path.join(workDir, 'artifacts');
+    const staticDir = path.join(workDir, 'dist-web');
+    const runtimeFile = path.join(workDir, 'server-runtime.json');
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>Shutdown Runtime Test</body></html>',
+      'utf8',
+    );
+
+    const prevRuntimeFile = process.env.BUREAUHAUS_RUNTIME_FILE;
+    process.env.BUREAUHAUS_RUNTIME_FILE = runtimeFile;
+
+    const controller = new AbortController();
+    let resolveListening!: (url: string) => void;
+    const listeningPromise = new Promise<string>((resolve) => {
+      resolveListening = resolve;
+    });
+
+    try {
+      const servePromise = runCli(
+        [
+          'serve',
+          '--port',
+          '0',
+          '--db',
+          dbPath,
+          '--artifacts',
+          artifactsDir,
+          '--static-dir',
+          staticDir,
+          '--token',
+          'shutdown-test-token',
+        ],
+        {
+          cwd: workDir,
+          stdout: (line) => {
+            const match = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(line);
+            if (match?.[1]) {
+              resolveListening(match[1]);
+            }
+          },
+          stderr: () => undefined,
+          signal: controller.signal,
+        },
+      );
+
+      const baseUrl = await listeningPromise;
+      const runtime = await readServerRuntime(runtimeFile);
+      expect(runtime).not.toBeNull();
+      expect(runtime?.pid).toBe(process.pid);
+      expect(runtime?.static_dir).toBe(staticDir);
+      expect(typeof runtime?.ui_build_id).toBe('string');
+
+      const shutdownRes = await fetch(`${baseUrl}/api/system/shutdown`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer shutdown-test-token' },
+      });
+      expect(shutdownRes.status).toBe(200);
+
+      const code = await servePromise;
+      expect(code).toBe(0);
+      expect(await readServerRuntime(runtimeFile)).toBeNull();
+    } finally {
+      controller.abort();
+      if (prevRuntimeFile === undefined) {
+        delete process.env.BUREAUHAUS_RUNTIME_FILE;
+      } else {
+        process.env.BUREAUHAUS_RUNTIME_FILE = prevRuntimeFile;
+      }
+    }
   });
 
   it('persists and reuses global auth-token across init, serve restarts, and bureauhaus token', async () => {

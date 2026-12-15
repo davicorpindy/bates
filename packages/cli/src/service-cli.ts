@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  isProcessAlive,
+  readServerRuntime,
+  resolveServerRuntimePath,
+} from './server-runtime.js';
 
 export const MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
 export const LINUX_SERVICE_UNIT = 'bureauhaus.service';
@@ -106,6 +111,7 @@ export interface ServerRuntimeRecord {
   db_path?: string | undefined;
   artifacts_dir?: string | undefined;
   static_dir?: string | undefined;
+  cli_entry_path?: string | undefined;
   version?: string | undefined;
   ui_build_id?: string | undefined;
   started_at?: string | undefined;
@@ -129,6 +135,7 @@ export interface RestartRuntimeResult {
   healthUrl: string;
   host: string;
   port: number;
+  previous_pid?: number | undefined;
   pid?: number | undefined;
   version?: string | undefined;
   ui_build_id?: string | undefined;
@@ -816,15 +823,6 @@ async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<bo
   return probe.healthy;
 }
 
-function defaultIsPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
-  }
-}
-
 function defaultKillPid(pid: number, signal: NodeJS.Signals | number = 'SIGTERM'): void {
   try {
     process.kill(pid, signal);
@@ -839,64 +837,6 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-async function defaultReadRuntime(
-  stateDir: string,
-  pathApi: typeof path,
-  env: NodeJS.ProcessEnv,
-): Promise<ServerRuntimeRecord | null> {
-  const envRuntimePath = env.BUREAUHAUS_RUNTIME_FILE?.trim();
-  const runtimePath =
-    envRuntimePath && envRuntimePath.length > 0
-      ? envRuntimePath
-      : pathApi.join(stateDir, 'server-runtime.json');
-  try {
-    const raw = await fs.readFile(runtimePath, 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== 'object') {
-      return null;
-    }
-    const record = parsed as Record<string, unknown>;
-    if (
-      typeof record.pid !== 'number' ||
-      !Number.isInteger(record.pid) ||
-      record.pid <= 0
-    ) {
-      return null;
-    }
-    const readStr = (key: string): string | undefined => {
-      const value = record[key];
-      return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
-    };
-    const port =
-      typeof record.port === 'number' &&
-      Number.isInteger(record.port) &&
-      record.port >= 1 &&
-      record.port <= 65535
-        ? record.port
-        : undefined;
-    const host = readStr('host');
-    const dbPath = readStr('db_path');
-    const artifactsDir = readStr('artifacts_dir');
-    const staticDir = readStr('static_dir');
-    const version = readStr('version');
-    const uiBuildId = readStr('ui_build_id');
-    const startedAt = readStr('started_at');
-    return {
-      pid: record.pid,
-      ...(host !== undefined ? { host } : {}),
-      ...(port !== undefined ? { port } : {}),
-      ...(dbPath !== undefined ? { db_path: dbPath } : {}),
-      ...(artifactsDir !== undefined ? { artifacts_dir: artifactsDir } : {}),
-      ...(staticDir !== undefined ? { static_dir: staticDir } : {}),
-      ...(version !== undefined ? { version } : {}),
-      ...(uiBuildId !== undefined ? { ui_build_id: uiBuildId } : {}),
-      ...(startedAt !== undefined ? { started_at: startedAt } : {}),
-    };
-  } catch {
-    return null;
-  }
 }
 
 async function defaultLoadAuthToken(
@@ -925,15 +865,13 @@ async function resolveDefaultStaticDir(
   cwd: string,
   cliEntryPath: string,
 ): Promise<string | undefined> {
-  const selfDir = path.dirname(fileURLToPath(import.meta.url));
   const cliDir = path.dirname(cliEntryPath);
   const candidates = [
     path.resolve(cliDir, '..', '..', 'web', 'dist-web'),
     path.resolve(cliDir, '..', 'dist-web'),
     path.resolve(cliDir, 'dist-web'),
-    path.resolve(selfDir, '..', '..', 'web', 'dist-web'),
-    path.resolve(selfDir, '..', 'dist-web'),
     path.resolve(cwd, 'packages', 'web', 'dist-web'),
+    path.resolve(cwd, 'packages', 'cli', 'dist-web'),
   ];
   for (const candidate of candidates) {
     try {
@@ -1042,10 +980,11 @@ async function stopLiveServerProcess(params: {
       }
 
       for (let elapsed = 0; elapsed < SHUTDOWN_GRACE_POLL_MS; elapsed += POLL_INTERVAL_MS) {
-        if (targetPid !== undefined && !isPidAliveFn(targetPid)) {
-          break;
-        }
-        if (!(await probeHealthDetails(healthUrl, fetchFn)).healthy) {
+        if (targetPid !== undefined && targetPid !== process.pid) {
+          if (!isPidAliveFn(targetPid)) {
+            break;
+          }
+        } else if (!(await probeHealthDetails(healthUrl, fetchFn)).healthy) {
           break;
         }
         await sleepFn(POLL_INTERVAL_MS);
@@ -1151,10 +1090,16 @@ export async function restartBureauhausRuntime(
   const spawnFn: RestartSpawnFn =
     options.spawnFn ??
     ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
-  const isPidAliveFn = options.isPidAliveFn ?? defaultIsPidAlive;
+  const isPidAliveFn = options.isPidAliveFn ?? isProcessAlive;
   const killPidFn = options.killPidFn ?? defaultKillPid;
+  const envRuntimeFile = env.BUREAUHAUS_RUNTIME_FILE?.trim();
+  const fallbackRuntimePath =
+    !envRuntimeFile && (options.homeDir !== undefined || envHome !== undefined)
+      ? pathApi.join(paths.stateDir, 'server-runtime.json')
+      : undefined;
+  const runtimePath = resolveServerRuntimePath(fallbackRuntimePath, env);
   const readRuntimeFn =
-    options.readRuntimeFn ?? (() => defaultReadRuntime(paths.stateDir, pathApi, env));
+    options.readRuntimeFn ?? (() => readServerRuntime(runtimePath));
   const loadAuthTokenFn =
     options.loadAuthTokenFn ?? (() => defaultLoadAuthToken(paths.stateDir, pathApi, env));
   const sleepFn = options.sleepFn ?? defaultSleep;
@@ -1305,6 +1250,7 @@ export async function restartBureauhausRuntime(
       healthUrl,
       host: effectiveHost,
       port: effectivePort,
+      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
       ...(postHealth.pid !== undefined ? { pid: postHealth.pid } : {}),
       ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
       ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
@@ -1369,9 +1315,14 @@ export async function restartBureauhausRuntime(
       errHandle = undefined;
     }
 
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...env,
+      ...(envRuntimeFile ? { BUREAUHAUS_RUNTIME_FILE: envRuntimeFile } : {}),
+    };
+
     const child = spawnFn(nodeExecPath, spawnArgs, {
       cwd,
-      env,
+      env: spawnEnv,
       detached: true,
       windowsHide: true,
       stdio: ['ignore', outHandle ? outHandle.fd : 'ignore', errHandle ? errHandle.fd : 'ignore'],
@@ -1396,6 +1347,7 @@ export async function restartBureauhausRuntime(
       healthUrl,
       host: effectiveHost,
       port: effectivePort,
+      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
       ...(pid !== undefined ? { pid } : {}),
       ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
       ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),

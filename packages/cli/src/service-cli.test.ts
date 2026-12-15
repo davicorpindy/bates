@@ -1,7 +1,11 @@
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isProcessAlive, readServerRuntime } from './server-runtime.js';
 import {
   LINUX_SERVICE_UNIT,
   MACOS_SERVICE_LABEL,
@@ -883,6 +887,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       healthUrl: 'http://127.0.0.1:8767/api/health',
       host: '127.0.0.1',
       port: 8767,
+      previous_pid: 1111,
       pid: 2222,
       version: '0.10.0',
       ui_build_id: 'new-ui',
@@ -1119,8 +1124,10 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       db_path: path.join(repoDir, '.bureauhaus', 'bureauhaus.db'),
       artifacts_dir: path.join(repoDir, '.bureauhaus', 'artifacts'),
       static_dir: '/old/stale/dist-web',
+      cli_entry_path: freshCliEntry,
       version: '0.9.0',
       ui_build_id: 'old-build',
+      started_at: '2026-12-15T00:00:00.000Z',
     };
     await fs.writeFile(runtimePath, JSON.stringify(runtimeRecord), 'utf8');
 
@@ -1242,6 +1249,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       healthUrl: 'http://127.0.0.1:8890/api/health',
       host: '127.0.0.1',
       port: 8890,
+      previous_pid: 7777,
       pid: 8888,
       version: '0.10.0',
       ui_build_id: 'new-build',
@@ -1321,6 +1329,9 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
         db_path: path.join(homeDir, 'proj.db'),
         artifacts_dir: path.join(homeDir, 'artifacts'),
         static_dir: path.join(homeDir, 'fallback-dist-web'),
+        cli_entry_path: path.join(homeDir, 'dist', 'index.js'),
+        version: '0.9.0',
+        started_at: '2026-12-15T00:00:00.000Z',
       }),
       'utf8',
     );
@@ -1384,4 +1395,209 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     expect(text).toContain('pid: 6262');
     expect(text).toContain('version: v0.10.0');
   });
+
+  it('performs real subprocess live restart: writes runtime file, shuts down cleanly, spawns replacement with new ui_build_id, and cleans up on shutdown', async () => {
+    const cliEntryPath = path.resolve(import.meta.dirname, '..', 'dist', 'index.js');
+    expect(fsSync.existsSync(cliEntryPath)).toBe(true);
+
+    const getFreePort = async (): Promise<number> =>
+      new Promise<number>((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          if (!addr || typeof addr === 'string') {
+            srv.close(() => reject(new Error('Expected TCP AddressInfo')));
+            return;
+          }
+          const freePort = addr.port;
+          srv.close((err) => {
+            if (err) reject(err);
+            else resolve(freePort);
+          });
+        });
+      });
+
+    const tmpHome = await makeTempHome('bureauhaus-live-restart-');
+    const workDir = path.join(tmpHome, 'repo');
+    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+    const artifactsDir = path.join(workDir, '.bureauhaus', 'artifacts');
+    const staticDir = path.join(workDir, 'dist-web');
+    const runtimeFile = path.join(tmpHome, 'server-runtime.json');
+    const projectsFile = path.join(tmpHome, 'projects.json');
+    const authTokenDir = path.join(tmpHome, '.bureauhaus');
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>Bureauhaus Live Restart v1</body></html>',
+      'utf8',
+    );
+
+    const port = await getFreePort();
+    const healthUrl = `http://127.0.0.1:${String(port)}/api/health`;
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      BUREAUHAUS_RUNTIME_FILE: runtimeFile,
+      BUREAUHAUS_PROJECTS_FILE: projectsFile,
+      BUREAUHAUS_AUTH_TOKEN_DIR: authTokenDir,
+      BUREAUHAUS_NO_UPDATE_CHECK: '1',
+      BUREAUHAUS_NO_AUTO_UI: '1',
+      BUREAUHAUS_TOKEN: 'test-restart-token',
+    };
+
+    const child = spawn(
+      process.execPath,
+      [
+        cliEntryPath,
+        'serve',
+        '--port',
+        String(port),
+        '--host',
+        '127.0.0.1',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--static-dir',
+        staticDir,
+        '--quiet',
+      ],
+      {
+        cwd: workDir,
+        env: isolatedEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+
+    let childStderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      childStderr += chunk.toString('utf8');
+    });
+
+    const firstPid = child.pid;
+    expect(typeof firstPid).toBe('number');
+
+    let replacementPid: number | undefined;
+    try {
+      let health1: { ok?: boolean; pid?: number; ui_build_id?: string } | null = null;
+      let runtime1: Awaited<ReturnType<typeof readServerRuntime>> = null;
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null) {
+          throw new Error(
+            `Initial serve process exited early (${String(child.exitCode)}): ${childStderr}`,
+          );
+        }
+        try {
+          const res = await fetch(healthUrl);
+          if (res.status === 200) {
+            health1 = (await res.json()) as { ok?: boolean; pid?: number; ui_build_id?: string };
+            runtime1 = await readServerRuntime(runtimeFile);
+            if (runtime1 !== null) {
+              break;
+            }
+          }
+        } catch {
+          // Server still starting
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+
+      expect(health1).not.toBeNull();
+      expect(health1?.ok).toBe(true);
+      expect(health1?.pid).toBe(firstPid);
+      expect(typeof health1?.ui_build_id).toBe('string');
+      expect(health1?.ui_build_id?.length).toBeGreaterThan(0);
+
+      expect(runtime1).toMatchObject({
+        pid: firstPid,
+        host: '127.0.0.1',
+        port,
+        db_path: dbPath,
+        artifacts_dir: artifactsDir,
+        static_dir: staticDir,
+        cli_entry_path: cliEntryPath,
+        ui_build_id: health1?.ui_build_id,
+      });
+
+      // Mutate static bundle to force a new ui_build_id on restart
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><body>Bureauhaus Live Restart v2</body></html>',
+        'utf8',
+      );
+
+      const restartRes = await restartBureauhausRuntime({
+        ifRunning: true,
+        host: '127.0.0.1',
+        port,
+        cliEntryPath,
+        staticDir,
+        env: isolatedEnv,
+        homeDir: tmpHome,
+        cwd: workDir,
+        platform: process.platform,
+      });
+
+      replacementPid = restartRes.pid;
+      expect(restartRes.restarted).toBe(true);
+      expect(restartRes.strategy).toBe('standalone');
+      expect(restartRes.healthy).toBe(true);
+      expect(restartRes.previous_pid).toBe(firstPid);
+      expect(typeof restartRes.pid).toBe('number');
+      expect(restartRes.pid).not.toBe(firstPid);
+
+      const health2Res = await fetch(healthUrl);
+      expect(health2Res.status).toBe(200);
+      const health2 = (await health2Res.json()) as {
+        ok?: boolean;
+        pid?: number;
+        ui_build_id?: string;
+      };
+      expect(health2.ok).toBe(true);
+      expect(health2.pid).toBe(restartRes.pid);
+      expect(typeof health2.ui_build_id).toBe('string');
+      expect(health2.ui_build_id).not.toBe(health1?.ui_build_id);
+
+      const runtime2 = await readServerRuntime(runtimeFile);
+      expect(runtime2?.pid).toBe(restartRes.pid);
+      expect(runtime2?.ui_build_id).toBe(health2.ui_build_id);
+
+      const indexRes = await fetch(`http://127.0.0.1:${String(port)}/`);
+      expect(indexRes.status).toBe(200);
+      expect(await indexRes.text()).toContain('Bureauhaus Live Restart v2');
+    } finally {
+      if (replacementPid !== undefined) {
+        try {
+          await fetch(`http://127.0.0.1:${String(port)}/api/system/shutdown`, {
+            method: 'POST',
+            headers: { Authorization: 'Bearer test-restart-token' },
+          });
+        } catch {
+          // Ignore if already stopped
+        }
+        const exitDeadline = Date.now() + 4000;
+        while (Date.now() < exitDeadline && isProcessAlive(replacementPid)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        if (isProcessAlive(replacementPid)) {
+          try {
+            process.kill(replacementPid, 'SIGKILL');
+          } catch {
+            // Ignore ESRCH
+          }
+        }
+        expect(await readServerRuntime(runtimeFile)).toBeNull();
+      }
+      if (firstPid !== undefined && isProcessAlive(firstPid)) {
+        try {
+          process.kill(firstPid, 'SIGKILL');
+        } catch {
+          // Ignore ESRCH
+        }
+      }
+    }
+  }, 15_000);
 });
