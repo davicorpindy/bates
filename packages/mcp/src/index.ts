@@ -8,3 +8,4 @@ export * from './mcp-app.js';
 export * from './server-factory.js';
 export * from './stdio.js';
 export * from './http.js';
+export * from './remote-bridge.js';
