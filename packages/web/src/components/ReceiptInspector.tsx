@@ -6,11 +6,13 @@ import {
   Copy,
   GitBranch,
   GitCommit,
+  Globe,
+  KeyRound,
   RefreshCw,
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { formatReceiptBadge } from '../api/client.js';
+import { formatReceiptBadge, getVerificationTierMeta } from '../api/client.js';
 
 export interface ReceiptInspectorProps {
   receipts: ReadonlyArray<Receipt>;
@@ -78,7 +80,7 @@ export function ReceiptInspector({
       {receipts.length > 1 && (
         <div className="flex flex-wrap gap-1 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5">
           {receipts.map((receipt, index) => {
-            const badge = formatReceiptBadge(receipt);
+            const tier = getVerificationTierMeta(receipt.verification_mode);
             const selected = index === safeIndex;
             return (
               <button
@@ -92,7 +94,7 @@ export function ReceiptInspector({
                 }`}
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                #{String(receipts.length - index)} · fence {String(receipt.lease_token)} · {badge.label}
+                #{String(receipts.length - index)} · fence {String(receipt.lease_token)} · {tier.label}
               </button>
             );
           })}
@@ -119,6 +121,19 @@ export function ReceiptInspector({
   );
 }
 
+function renderTierIcon(mode: Receipt['verification_mode']) {
+  switch (mode) {
+    case 'verified':
+      return <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'verified_remote':
+      return <Globe className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'client_attested':
+      return <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'agent_asserted':
+      return <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />;
+  }
+}
+
 function ReceiptBody({
   receipt,
   copiedSha,
@@ -129,7 +144,7 @@ function ReceiptBody({
   onCopySha: (sha: string) => void;
 }) {
   const badge = formatReceiptBadge(receipt);
-  const isVerified = badge.mode === 'verified';
+  const tier = getVerificationTierMeta(receipt.verification_mode);
 
   return (
     <div
@@ -139,23 +154,19 @@ function ReceiptBody({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span
+            role="status"
+            aria-label={`Receipt trust tier: ${tier.label}`}
+            title={tier.description}
+            data-verification-mode={receipt.verification_mode}
             className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium"
             style={{
-              backgroundColor: isVerified
-                ? 'rgba(43, 179, 163, 0.14)'
-                : 'rgba(224, 166, 62, 0.14)',
-              borderColor: isVerified
-                ? 'rgba(43, 179, 163, 0.4)'
-                : 'rgba(224, 166, 62, 0.4)',
-              color: isVerified ? '#2bb3a3' : '#e0a63e',
+              backgroundColor: tier.bg,
+              borderColor: tier.border,
+              color: tier.accent,
             }}
           >
-            {isVerified ? (
-              <ShieldCheck className="h-3.5 w-3.5" />
-            ) : (
-              <AlertTriangle className="h-3.5 w-3.5" />
-            )}
-            {badge.label}
+            {renderTierIcon(receipt.verification_mode)}
+            {tier.label}
           </span>
 
           <span

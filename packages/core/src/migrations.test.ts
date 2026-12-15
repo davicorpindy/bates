@@ -295,4 +295,156 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
       db.close();
     }
   });
+
+  it('005_receipt_verification_tiers upgrades existing receipts and accepts all 4 verification modes', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const pre005 = MIGRATIONS.filter(
+        (m) => m.id !== '005_receipt_verification_tiers',
+      );
+      applyMigrations(db, { migrations: pre005 });
+
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'c_m5',
+        'Migration 005 card',
+        'done',
+        'a0',
+        '2026-12-14T01:00:00.000Z',
+        '2026-12-14T01:05:00.000Z',
+      );
+
+      db.prepare(
+        `INSERT INTO receipts (
+           id, card_id, agent_id, lease_token, branch, commit_shas_json,
+           diffstat, test_command, test_exit_code, test_output_tail,
+           artifact_ids_json, verification_mode, verification_details_json, verified_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'r_pre_verified',
+        'c_m5',
+        'a1',
+        1,
+        'main',
+        '["abc1234"]',
+        '1 file changed',
+        'npm test',
+        0,
+        'ok',
+        '["art_1"]',
+        'verified',
+        '{"git":true}',
+        '2026-12-14T01:04:00.000Z',
+        '2026-12-14T01:05:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO receipts (
+           id, card_id, agent_id, lease_token, branch, commit_shas_json,
+           test_command, test_exit_code, verification_mode, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'r_pre_asserted',
+        'c_m5',
+        'a1',
+        2,
+        'main',
+        '["def5678"]',
+        'npm test',
+        0,
+        'agent_asserted',
+        '2026-12-14T01:06:00.000Z',
+      );
+
+      applyMigrations(db);
+
+      const existing = db
+        .prepare(
+          'SELECT id, verification_mode, verification_details_json, verified_at FROM receipts ORDER BY id ASC',
+        )
+        .all() as Array<{
+        id: string;
+        verification_mode: string;
+        verification_details_json: string | null;
+        verified_at: string | null;
+      }>;
+      expect(existing).toEqual([
+        {
+          id: 'r_pre_asserted',
+          verification_mode: 'agent_asserted',
+          verification_details_json: null,
+          verified_at: null,
+        },
+        {
+          id: 'r_pre_verified',
+          verification_mode: 'verified',
+          verification_details_json: '{"git":true}',
+          verified_at: '2026-12-14T01:04:00.000Z',
+        },
+      ]);
+
+      const insertMode = db.prepare(
+        `INSERT INTO receipts (
+           id, card_id, agent_id, lease_token, branch, commit_shas_json,
+           test_command, test_exit_code, verification_mode, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insertMode.run(
+        'r_remote',
+        'c_m5',
+        'a1',
+        3,
+        'main',
+        '["1111111"]',
+        'npm test',
+        0,
+        'verified_remote',
+        '2026-12-14T01:07:00.000Z',
+      );
+      insertMode.run(
+        'r_attested',
+        'c_m5',
+        'a1',
+        4,
+        'main',
+        '["2222222"]',
+        'npm test',
+        0,
+        'client_attested',
+        '2026-12-14T01:08:00.000Z',
+      );
+
+      expect(() =>
+        insertMode.run(
+          'r_invalid',
+          'c_m5',
+          'a1',
+          5,
+          'main',
+          '["3333333"]',
+          'npm test',
+          0,
+          'untrusted_mode',
+          '2026-12-14T01:09:00.000Z',
+        ),
+      ).toThrow();
+
+      const indexRow = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_receipts_card_id'",
+        )
+        .get() as { name?: string } | undefined;
+      expect(indexRow?.name).toBe('idx_receipts_card_id');
+
+      // Verify ON DELETE CASCADE from cards(id) is preserved
+      db.prepare('DELETE FROM cards WHERE id = ?').run('c_m5');
+      const remaining = db
+        .prepare('SELECT COUNT(*) AS count FROM receipts')
+        .get() as { count: number };
+      expect(remaining.count).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -24,6 +24,7 @@ import {
   createDemoBoardData,
   filterCards,
   formatReceiptBadge,
+  getVerificationTierMeta,
   groupCardsByColumn,
   hasServerOrUiMismatch,
   hasServerVersionMismatch,
@@ -156,6 +157,44 @@ describe('Ops Board pure state & projection helpers', () => {
       exitCode: 1,
       passing: false,
     });
+
+    const remoteReceipt: Receipt = {
+      ...verifiedReceipt,
+      id: 'rcpt_3',
+      verification_mode: 'verified_remote',
+    };
+    const attestedReceipt: Receipt = {
+      ...verifiedReceipt,
+      id: 'rcpt_4',
+      verification_mode: 'client_attested',
+    };
+
+    expect(formatReceiptBadge(remoteReceipt).label).toBe('VERIFIED_REMOTE');
+    expect(formatReceiptBadge(attestedReceipt).label).toBe('CLIENT_ATTESTED');
+    expect(getVerificationTierMeta('verified').label).toBe('Verified Local');
+    expect(getVerificationTierMeta('verified_remote').label).toBe('Verified Remote');
+    expect(getVerificationTierMeta('client_attested').label).toBe('Client Attested');
+    expect(getVerificationTierMeta('agent_asserted').label).toBe('Agent Asserted');
+
+    // CardModal renders distinct accessible trust-tier badges via ReceiptInspector
+    const sampleState = createDemoBoardData(1_700_000_000_000);
+    const sampleCard = sampleState.cards[0]!;
+    const cardMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: sampleCard,
+        artifacts: [],
+        receipts: [verifiedReceipt, remoteReceipt, attestedReceipt, assertedReceipt],
+        apiBaseUrl: '',
+        isPreviewMode: false,
+        nowMs: 1_700_000_000_000,
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(cardMarkup).toContain('Receipt trust tier: Verified Local');
+    expect(cardMarkup).toContain('Verified Remote');
+    expect(cardMarkup).toContain('Client Attested');
+    expect(cardMarkup).toContain('Agent Asserted');
   });
 
   it('applies live SSE events to board snapshot idempotently', () => {

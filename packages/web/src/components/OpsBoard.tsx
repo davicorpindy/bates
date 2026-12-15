@@ -20,6 +20,7 @@ import {
   computeLeaseCountdown,
   computeNextRankForColumn,
   formatReceiptBadge,
+  getVerificationTierMeta,
   getDepartmentHue,
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
@@ -576,27 +577,29 @@ function OpsCardSurface({
           {receiptBadge ? (
             <>
               <div className="flex items-center justify-between gap-1.5">
-                <span
-                  className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium"
-                  style={{
-                    borderColor:
-                      receiptBadge.mode === 'verified'
-                        ? 'rgba(43, 179, 163, 0.4)'
-                        : 'rgba(224, 166, 62, 0.4)',
-                    backgroundColor:
-                      receiptBadge.mode === 'verified'
-                        ? 'rgba(43, 179, 163, 0.12)'
-                        : 'rgba(224, 166, 62, 0.12)',
-                    color: receiptBadge.mode === 'verified' ? '#2bb3a3' : '#e0a63e',
-                  }}
-                >
-                  {receiptBadge.mode === 'verified' ? (
-                    <ShieldCheck className="h-3 w-3" />
-                  ) : (
-                    <AlertTriangle className="h-3 w-3" />
-                  )}
-                  {receiptBadge.label}
-                </span>
+                {(() => {
+                  const tier = getVerificationTierMeta(receiptBadge.mode);
+                  return (
+                    <span
+                      aria-label={`Receipt trust tier: ${tier.label}`}
+                      title={tier.description}
+                      data-verification-mode={receiptBadge.mode}
+                      className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium"
+                      style={{
+                        borderColor: tier.border,
+                        backgroundColor: tier.bg,
+                        color: tier.accent,
+                      }}
+                    >
+                      {receiptBadge.mode === 'agent_asserted' ? (
+                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {tier.label}
+                    </span>
+                  );
+                })()}
 
                 <span
                   className="rounded border px-1.5 py-0.5 tabular-nums"

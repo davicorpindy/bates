@@ -12,6 +12,7 @@ import {
   leaseSupersededError,
   notFoundError,
   policyDeniedError,
+  policyViolationError,
   receiptInvalidError,
   receiptRequiredError,
   validationError,
@@ -19,7 +20,12 @@ import {
   wipLimitExceededError,
 } from './errors.js';
 import { applyMigrations } from './migrations.js';
-import { CommentKindSchema, EVENT_TYPES, ReceiptSubmissionSchema } from './schemas.js';
+import {
+  CommentKindSchema,
+  EVENT_TYPES,
+  ReceiptSubmissionSchema,
+  ReceiptTrustPolicySchema,
+} from './schemas.js';
 import type {
   AddDependencyInput,
   AdmissionAction,
@@ -98,12 +104,14 @@ import type {
   ProposeDecisionOutput,
   Receipt,
   ReceiptSubmission,
+  ReceiptTrustPolicy,
   Release,
   ReleaseStatus,
   ReleaseTaskInput,
   ReleaseTaskOutput,
   RequestReviewInput,
   RequestReviewOutput,
+  VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
   WorkState,
@@ -759,6 +767,61 @@ export class SqliteStore implements Store {
       return parsed?.enforce_decision_gate !== false;
     } catch {
       return true;
+    }
+  }
+
+  private getReceiptTrustPolicySync(): ReceiptTrustPolicy | null {
+    const row = this.db
+      .prepare('SELECT config_json FROM board_meta ORDER BY created_at ASC LIMIT 1')
+      .get() as { config_json: string } | undefined;
+    if (!row) {
+      return null;
+    }
+    let parsedConfig: unknown;
+    try {
+      parsedConfig = JSON.parse(row.config_json);
+    } catch {
+      throw policyViolationError(
+        'Board config_json is invalid JSON while evaluating receipt_policy',
+      );
+    }
+    if (
+      typeof parsedConfig !== 'object' ||
+      parsedConfig === null ||
+      !('receipt_policy' in parsedConfig)
+    ) {
+      return null;
+    }
+    const rawPolicy = (parsedConfig as { receipt_policy?: unknown }).receipt_policy;
+    if (rawPolicy === undefined || rawPolicy === null) {
+      return null;
+    }
+    const parsedPolicy = ReceiptTrustPolicySchema.safeParse(rawPolicy);
+    if (!parsedPolicy.success) {
+      throw policyViolationError('Board config_json contains invalid receipt_policy', {
+        issues: parsedPolicy.error.issues,
+      });
+    }
+    return parsedPolicy.data;
+  }
+
+  private assertReceiptTrustPolicySync(
+    cardId: string,
+    verificationMode: VerificationMode,
+  ): void {
+    const policy = this.getReceiptTrustPolicySync();
+    if (!policy) {
+      return;
+    }
+    if (!policy.allowed_modes.includes(verificationMode)) {
+      throw policyViolationError(
+        `Receipt verification_mode '${verificationMode}' is disallowed by board receipt_policy (allowed_modes: ${policy.allowed_modes.join(', ')})`,
+        {
+          card_id: cardId,
+          verification_mode: verificationMode,
+          allowed_modes: policy.allowed_modes,
+        },
+      );
     }
   }
 
@@ -3147,6 +3210,10 @@ export class SqliteStore implements Store {
           );
         }
       }
+      this.assertReceiptTrustPolicySync(
+        preCard.id,
+        verification?.verification_mode ?? 'agent_asserted',
+      );
     }
 
     if (this.deps.policy_evaluator) {
@@ -3208,6 +3275,10 @@ export class SqliteStore implements Store {
 
       let receiptId: string | null = null;
       if (parsedReceipt) {
+        this.assertReceiptTrustPolicySync(
+          card.id,
+          verification?.verification_mode ?? 'agent_asserted',
+        );
         const receipt = this.insertReceiptInTx(
           card.id,
           input.agent_id,
@@ -3459,6 +3530,11 @@ export class SqliteStore implements Store {
       }
     }
 
+    this.assertReceiptTrustPolicySync(
+      preCard.id,
+      verification?.verification_mode ?? 'agent_asserted',
+    );
+
     if (this.deps.policy_evaluator) {
       const dept = preCard.department
         ? this.getDepartmentSync(preCard.department)
@@ -3516,6 +3592,11 @@ export class SqliteStore implements Store {
         input.last_seen_seq,
       );
 
+      this.assertReceiptTrustPolicySync(
+        card.id,
+        verification?.verification_mode ?? 'agent_asserted',
+      );
+
       const receipt = this.insertReceiptInTx(
         card.id,
         input.agent_id,
@@ -3568,7 +3649,7 @@ export class SqliteStore implements Store {
       const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
       this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso, 'idle', actor);
 
-      if (receipt.verification_mode === 'verified') {
+      if (receipt.verification_mode !== 'agent_asserted') {
         this.appendEventInTx({
           event_type: EVENT_TYPES.RECEIPT_VERIFIED,
           entity_type: 'receipt',

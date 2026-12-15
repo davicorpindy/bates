@@ -47,18 +47,41 @@ export function formatShortShas(commitShas: ReadonlyArray<string>): string {
   return commitShas.map((sha) => sha.trim().slice(0, 7)).join(', ');
 }
 
+export type ReceiptChangelogBadge =
+  | '[VERIFIED]'
+  | '[VERIFIED_REMOTE]'
+  | '[CLIENT_ATTESTED]'
+  | '[AGENT_ASSERTED]';
+
+const VERIFICATION_TRUST_RANK: Readonly<Record<Receipt['verification_mode'], number>> = {
+  verified: 4,
+  verified_remote: 3,
+  client_attested: 2,
+  agent_asserted: 1,
+};
+
 /**
  * Map a receipt verification_mode to its canonical changelog badge.
  */
 export function formatReceiptBadge(
   verificationMode: Receipt['verification_mode'],
-): '[VERIFIED]' | '[AGENT_ASSERTED]' {
-  return verificationMode === 'verified' ? '[VERIFIED]' : '[AGENT_ASSERTED]';
+): ReceiptChangelogBadge {
+  switch (verificationMode) {
+    case 'verified':
+      return '[VERIFIED]';
+    case 'verified_remote':
+      return '[VERIFIED_REMOTE]';
+    case 'client_attested':
+      return '[CLIENT_ATTESTED]';
+    case 'agent_asserted':
+      return '[AGENT_ASSERTED]';
+  }
 }
 
 /**
  * Select the most authoritative receipt deterministically:
- * prefers the latest 'verified' receipt, falling back to the latest receipt overall.
+ * prefers the highest trust tier (verified > verified_remote > client_attested > agent_asserted),
+ * breaking ties by latest created_at and id.
  */
 export function selectAuthoritativeReceipt(
   receipts: ReadonlyArray<Receipt> | undefined,
@@ -68,16 +91,15 @@ export function selectAuthoritativeReceipt(
   }
 
   const sorted = [...receipts].sort((a, b) => {
+    const rankCmp =
+      VERIFICATION_TRUST_RANK[a.verification_mode] -
+      VERIFICATION_TRUST_RANK[b.verification_mode];
+    if (rankCmp !== 0) {
+      return rankCmp;
+    }
     const createdCmp = compareAscii(a.created_at, b.created_at);
     return createdCmp !== 0 ? createdCmp : compareAscii(a.id, b.id);
   });
-
-  for (let i = sorted.length - 1; i >= 0; i -= 1) {
-    const candidate = sorted[i];
-    if (candidate && candidate.verification_mode === 'verified') {
-      return candidate;
-    }
-  }
 
   return sorted[sorted.length - 1] ?? null;
 }

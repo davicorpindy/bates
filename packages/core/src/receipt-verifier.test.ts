@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { signClientAttestation } from './receipt-attestation.js';
 import { GitReceiptVerifier } from './receipt-verifier.js';
 import type { Card } from './types.js';
 
@@ -226,5 +227,190 @@ describe('@bureauhaus/core GitReceiptVerifier', () => {
     expect(malformedRes.valid).toBe(false);
     expect(malformedRes.verification_mode).toBe('agent_asserted');
     expect(malformedRes.verified_at).toBeNull();
+  });
+
+  it('verifies client_attested receipts when no local git dir resolves and fails closed on invalid attestations', async () => {
+    const secret = 'verifier-attestation-secret';
+    const fixedDate = new Date('2026-12-15T12:00:00.000Z');
+    const verifier = new GitReceiptVerifier({
+      now: () => fixedDate,
+      attestationSecret: secret,
+    });
+
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    const branch = 'feat/remote-client';
+    const diffstat = '2 files changed, 18 insertions(+)';
+
+    const attestation = signClientAttestation(
+      {
+        mode: 'client_attested',
+        branch,
+        commit_shas: [sha],
+        diffstat,
+        verified_at: '2026-12-15T11:58:00.000Z',
+        nonce: 'nonce-001',
+        signer_id: 'edge-runner-1',
+        repo_fingerprint: 'fp-abc',
+        worktree_hint: '/remote/worktrees/t_087',
+      },
+      secret,
+    );
+
+    const accepted = await verifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: [sha],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+
+    expect(accepted.valid).toBe(true);
+    expect(accepted.verification_mode).toBe('client_attested');
+    expect(accepted.verified_at).toBe('2026-12-15T12:00:00.000Z');
+    expect(accepted.diffstat).toBe(diffstat);
+    expect(accepted.verification_details).toMatchObject({
+      attestation_mode: 'client_attested',
+      signer_id: 'edge-runner-1',
+      repo_fingerprint: 'fp-abc',
+      worktree_hint: '/remote/worktrees/t_087',
+      nonce: 'nonce-001',
+      attestation_verified_at: '2026-12-15T11:58:00.000Z',
+    });
+
+    // Also verifies via BUREAUHAUS_ATTESTATION_SECRET env var when option is omitted
+    const prevEnv = process.env.BUREAUHAUS_ATTESTATION_SECRET;
+    process.env.BUREAUHAUS_ATTESTATION_SECRET = secret;
+    try {
+      const envVerifier = new GitReceiptVerifier({ now: () => fixedDate });
+      const envAccepted = await envVerifier.verify({
+        card: makeCard({ worktree_path: '/nonexistent/remote/worktree' }),
+        submission: {
+          branch,
+          commit_shas: [sha],
+          diffstat,
+          test_command: 'npm run test:run',
+          test_exit_code: 0,
+          attestation,
+        },
+      });
+      expect(envAccepted.valid).toBe(true);
+      expect(envAccepted.verification_mode).toBe('client_attested');
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+      } else {
+        process.env.BUREAUHAUS_ATTESTATION_SECRET = prevEnv;
+      }
+    }
+
+    // Fail closed if secret is unset
+    const unsetSecretVerifier = new GitReceiptVerifier({
+      now: () => fixedDate,
+      attestationSecret: '',
+    });
+    const missingSecretRes = await unsetSecretVerifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: [sha],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(missingSecretRes.valid).toBe(false);
+    expect(missingSecretRes.verification_mode).toBe('client_attested');
+    expect(missingSecretRes.verified_at).toBeNull();
+
+    // Fail closed on signature mismatch
+    const badSigRes = await verifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: [sha],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation: {
+          ...attestation,
+          signature: 'f'.repeat(64),
+        },
+      },
+    });
+    expect(badSigRes.valid).toBe(false);
+    expect(badSigRes.verification_mode).toBe('client_attested');
+
+    // Fail closed when branch, commit_shas, or diffstat mismatch submission
+    const branchMismatch = await verifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch: 'feat/other-branch',
+        commit_shas: [sha],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(branchMismatch.valid).toBe(false);
+    expect(branchMismatch.verification_details.reason).toBe(
+      'attestation_branch_mismatch',
+    );
+
+    const shaMismatch = await verifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: ['abcdef0123456789abcdef0123456789abcdef01'],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(shaMismatch.valid).toBe(false);
+    expect(shaMismatch.verification_details.reason).toBe(
+      'attestation_commit_shas_mismatch',
+    );
+
+    const diffstatMismatch = await verifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: [sha],
+        diffstat: '99 files changed',
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(diffstatMismatch.valid).toBe(false);
+    expect(diffstatMismatch.verification_details.reason).toBe(
+      'attestation_diffstat_mismatch',
+    );
+
+    // Fail closed when timestamp is outside skew window
+    const staleVerifier = new GitReceiptVerifier({
+      now: () => new Date('2026-12-15T12:30:00.000Z'),
+      attestationSecret: secret,
+    });
+    const staleRes = await staleVerifier.verify({
+      card: makeCard({ worktree_path: null }),
+      submission: {
+        branch,
+        commit_shas: [sha],
+        diffstat,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(staleRes.valid).toBe(false);
+    expect(staleRes.verification_details.reason).toBe('timestamp_skew_exceeded');
   });
 });
