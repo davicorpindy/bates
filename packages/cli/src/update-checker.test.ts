@@ -538,7 +538,12 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(linkFailStderr.join('\n')).toContain(
       'Warning: npm link --workspace=@bureauhaus/cli exited 13',
     );
-    expect(linkFailStdout.join('\n')).toContain('Restarted Bureauhaus background OS service.');
+    expect(linkFailStdout.join('\n')).toContain(
+      'Restarted Bureauhaus server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
+    );
+    expect(linkFailStdout.join('\n')).toContain(
+      'Updated to v0.9.0-dev. Restart any open MCP stdio sessions if needed.',
+    );
 
     // noLink + noRestart skip both npm link and restartServiceFn
     const skipCalls: string[] = [];
@@ -967,5 +972,191 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(noLinkResult.stderr).toBe('');
     const noLinkLines = noLinkResult.stdout.trim().split(/\r?\n/);
     expect(noLinkLines).toHaveLength(3);
+  });
+
+  it('invokes built CLI service restart --if-running --json in git-clone mode and falls back to restartRuntimeFn when missing or non-JSON', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-git-restart-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.10.0' }),
+      'utf8',
+    );
+    const builtCliEntry = path.join(gitCloneDir, 'packages', 'cli', 'dist', 'index.js');
+    await fs.mkdir(path.dirname(builtCliEntry), { recursive: true });
+    await fs.writeFile(builtCliEntry, '// built cli entry\n', 'utf8');
+
+    // 1. Built CLI entry exists and returns JSON { restarted: true, strategy: 'standalone', warnings: [] }
+    const calls: Array<{ cmd: string; args: string[]; cwd: string }> = [];
+    const out: string[] = [];
+    const err: string[] = [];
+    const res = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      nodeExecPath: '/custom/node',
+      runCmd: async (cmd, args, cwd) => {
+        calls.push({ cmd, args, cwd });
+        if (
+          cmd === '/custom/node' &&
+          args[0] === builtCliEntry &&
+          args[1] === 'service' &&
+          args[2] === 'restart'
+        ) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              restarted: true,
+              strategy: 'standalone',
+              warnings: [],
+            }),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: (line) => out.push(line),
+      stderr: (line) => err.push(line),
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.updated).toBe(true);
+    expect(res.restarted).toBe(true);
+    expect(err).toEqual([]);
+    expect(calls).toContainEqual({
+      cmd: '/custom/node',
+      args: [builtCliEntry, 'service', 'restart', '--if-running', '--json'],
+      cwd: gitCloneDir,
+    });
+    const outText = out.join('\n');
+    expect(outText).toContain(
+      'Restarted Bureauhaus server & UI (v0.10.0) — open browser tabs will auto-refresh.',
+    );
+    expect(outText).toContain(
+      'Updated to v0.10.0. Restart any open MCP stdio sessions if needed.',
+    );
+
+    // 2. When built CLI entry is missing (or restartRuntimeFn is provided), calls fallback runtime restart with ifRunning: true
+    await fs.rm(builtCliEntry);
+    const runtimeCalls: Array<{ cwd?: string | undefined; cliEntryPath?: string | undefined; ifRunning?: boolean | undefined }> = [];
+    const fallbackOut: string[] = [];
+    const fallbackRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      runCmd: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+      restartRuntimeFn: async (opts) => {
+        runtimeCalls.push({
+          cwd: opts.cwd,
+          cliEntryPath: opts.cliEntryPath,
+          ifRunning: opts.ifRunning,
+        });
+        return {
+          restarted: false,
+          strategy: 'none',
+          platform: 'darwin',
+          installed: false,
+          healthy: false,
+          healthUrl: 'http://127.0.0.1:8767/api/health',
+          host: '127.0.0.1',
+          port: 8767,
+          warnings: [],
+        };
+      },
+      stdout: (line) => fallbackOut.push(line),
+      stderr: () => undefined,
+    });
+    expect(fallbackRes.exitCode).toBe(0);
+    expect(fallbackRes.restarted).toBe(false);
+    expect(runtimeCalls).toEqual([
+      {
+        cwd: gitCloneDir,
+        cliEntryPath: builtCliEntry,
+        ifRunning: true,
+      },
+    ]);
+    expect(fallbackOut.join('\n')).toContain(
+      'Updated to v0.10.0. Restart any open MCP or serve sessions to load the new build.',
+    );
+
+    // 3. When built CLI entry exists but returns non-JSON stdout, falls back to restartRuntimeFn
+    await fs.mkdir(path.dirname(builtCliEntry), { recursive: true });
+    await fs.writeFile(builtCliEntry, '// built cli entry\n', 'utf8');
+    const nonJsonFallbackCalls: number[] = [];
+    const nonJsonRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      runCmd: async (_cmd, args) => {
+        if (args[1] === 'service' && args[2] === 'restart') {
+          return { exitCode: 0, stdout: 'not-json\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      restartRuntimeFn: async () => {
+        nonJsonFallbackCalls.push(1);
+        return {
+          restarted: true,
+          strategy: 'standalone',
+          platform: 'darwin',
+          installed: false,
+          healthy: true,
+          healthUrl: 'http://127.0.0.1:8767/api/health',
+          host: '127.0.0.1',
+          port: 8767,
+          warnings: [],
+        };
+      },
+      stdout: () => undefined,
+      stderr: () => undefined,
+    });
+    expect(nonJsonRes.exitCode).toBe(0);
+    expect(nonJsonRes.restarted).toBe(true);
+    expect(nonJsonFallbackCalls).toEqual([1]);
+  });
+
+  it('invokes service restart --if-running --json in npm mode and falls back cleanly', async () => {
+    const npmDir = await makeTempDir('bureauhaus-npm-restart-');
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const out: string[] = [];
+    const expectedBin = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
+
+    const res = await runSelfUpdate({
+      cwd: npmDir,
+      currentVersion: '0.9.0-dev',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      runCmd: async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === expectedBin) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              restarted: true,
+              strategy: 'service',
+              warnings: [],
+            }),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: (line) => out.push(line),
+      stderr: () => undefined,
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.mode).toBe('npm');
+    expect(res.restarted).toBe(true);
+    expect(calls).toEqual([
+      { cmd: 'npm', args: ['install', '-g', '@bureauhaus/cli@latest'] },
+      { cmd: expectedBin, args: ['service', 'restart', '--if-running', '--json'] },
+    ]);
+    expect(out.join('\n')).toContain(
+      'Restarted Bureauhaus server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
+    );
   });
 });
