@@ -1,4 +1,4 @@
-import { assignCrewNames, IDENTITY_CHANGED, resolveDisplayName } from './studio/identity.js';
+import { IDENTITY_CHANGED, resolveAgentNames } from './studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DecisionScope,
@@ -872,12 +872,10 @@ export function App() {
     window.addEventListener(IDENTITY_CHANGED, refresh);
     return () => window.removeEventListener(IDENTITY_CHANGED, refresh);
   }, []);
-  const agentNames = useMemo(() => {
-    const assigned = assignCrewNames(boardState.agents.map(agent => agent.id));
-    return new Map(boardState.agents.map(agent => [
-      agent.id, resolveDisplayName(agent.id, agent.display_name, assigned),
-    ]));
-  }, [boardState.agents, identityVersion]);
+  const agentNames = useMemo(
+    () => resolveAgentNames(boardState.agents),
+    [boardState.agents, identityVersion],
+  );
 
   const filteredCards = useMemo(
     () =>

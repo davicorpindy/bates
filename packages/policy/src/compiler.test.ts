@@ -299,6 +299,9 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('_update');
     expect(md).toContain('update_available');
     expect(md).toContain('b8s update');
+    expect(md).toContain(
+      'On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
+    );
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
     expect(
       Buffer.byteLength(compileHarnessContractMarkdown({ harness: 'antigravity' }), 'utf8'),

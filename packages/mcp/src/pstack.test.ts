@@ -29,6 +29,9 @@ it.each(['0','1'])('serves offline pstack with default guidance set to %s', asyn
     expect(JSON.stringify(brief.messages)).toContain('operator');
     expect(JSON.stringify(brief.messages)).toContain('post_progress');
     expect(JSON.stringify(brief.messages)).toContain('~90 s');
+    expect(JSON.stringify(brief.messages)).toContain(
+      'On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
+    );
     const invalid = await client.callTool({name:'pstack_skill',arguments:{name:'../bad'}});
     expect(invalid.isError).toBe(true);
   } finally {

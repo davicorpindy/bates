@@ -168,15 +168,18 @@ function defaultName(id: string, label: string, assignedName?: string): string {
   const slug = normalizeSlug(name);
   const alias = callsigns.get(slug);
   if (alias) return alias;
-  if (/^[a-z]+-(researcher|designer|writer|artist|engineer|reviewer)$/i.test(name)) {
+  if (/^[a-z]+[-\s](researcher|designer|writer|artist|engineer|reviewer)$/i.test(name)) {
     return name.replace('-', ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase());
   }
+  const idSlug = normalizeSlug(id);
   const hasTrailingNumber = /\s\d+$/.test(name);
-  const looksMachineId = /[-_:/.]|^(agent|subagent|worker|pm)\d*$/i.test(name);
-  if (!hasTrailingNumber && (name !== id || !looksMachineId)) {
+  const isGenericRoleLabel =
+    /^(agent|subagent|worker|pm)[-_:\s]*\d*$/i.test(name) || ROLE_LABELS.has(slug);
+  const looksLikeRawId = slug === idSlug || /[_:]/.test(name);
+  if (!hasTrailingNumber && !isGenericRoleLabel && !looksLikeRawId) {
     return name;
   }
-  return assignedName ?? callsigns.get(normalizeSlug(id)) ?? poolNameForId(id);
+  return assignedName ?? callsigns.get(idSlug) ?? poolNameForId(id);
 }
 
 export const wardrobe = {
@@ -226,6 +229,18 @@ export function resolveDisplayName(
   assignedNames?: ReadonlyMap<string, string>,
 ): string {
   return readProfile(id)?.displayName ?? defaultName(id, displayName, assignedNames?.get(id));
+}
+
+export function resolveAgentNames(
+  agents: ReadonlyArray<{ id: string; display_name: string }>,
+): Map<string, string> {
+  const assigned = assignCrewNames(agents.map(agent => agent.id));
+  return new Map(
+    agents.map(agent => [
+      agent.id,
+      resolveDisplayName(agent.id, agent.display_name, assigned),
+    ]),
+  );
 }
 
 export function resolveStudioIdentity(

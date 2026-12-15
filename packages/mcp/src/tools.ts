@@ -129,6 +129,7 @@ interface ActorFields {
   agent_model?: string | undefined;
   role?: AgentRole | undefined;
   harness?: string | undefined;
+  display_name?: string | undefined;
 }
 
 interface MutationOutcome<T> {
@@ -223,6 +224,12 @@ const ProjectSelectorField = z
   .describe(
     'Optional registered project id or repo_path to target for this call without changing the session default.',
   );
+
+function extractInputShape<T extends z.ZodRawShape>(
+  schema: z.ZodObject<T> | z.ZodEffects<z.ZodObject<T>>,
+): T {
+  return schema instanceof z.ZodEffects ? schema.innerType().shape : schema.shape;
+}
 
 function withProjectSelector<T extends z.ZodRawShape>(
   shape: T,
@@ -994,6 +1001,7 @@ function buildAgentActor(
     ...(args.agent_model !== undefined ? { agent_model: args.agent_model } : {}),
     ...(args.role !== undefined ? { role: args.role } : {}),
     ...(resolvedHarness !== undefined ? { harness: resolvedHarness } : {}),
+    ...(args.display_name !== undefined ? { display_name: args.display_name } : {}),
   };
 }
 
@@ -1174,7 +1182,7 @@ export function registerBureauhausTools(
     {
       description:
         'Atomically claim a ready/backlog card with CAS version checking and receive a monotonic fencing lease token; rejects with DECISION_APPROVAL_REQUIRED when pending governance decisions require approval.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.claim_task.input.shape),
+      inputSchema: withProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.claim_task.input)),
       outputSchema: MCP_TOOL_SCHEMAS.claim_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1186,9 +1194,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.claim_task.output,
         onEvent,
         async (targetStore) => {
+          const parsedInput = MCP_TOOL_SCHEMAS.claim_task.input.parse(toolArgs);
           const output = await targetStore.claimCard(
-            toolArgs,
-            buildAgentActor(toolArgs, getDetectedHarness),
+            parsedInput,
+            buildAgentActor(parsedInput, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },
@@ -1201,7 +1210,7 @@ export function registerBureauhausTools(
     {
       description:
         'Renew an active claim lease, update work_state (working | waiting_for_input), check inbox for operator edits or unread human comments (using last_seen_seq), and acknowledge card edits via ack_card_version.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.heartbeat.input.shape),
+      inputSchema: withProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.heartbeat.input)),
       outputSchema: MCP_TOOL_SCHEMAS.heartbeat.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1213,9 +1222,10 @@ export function registerBureauhausTools(
         MCP_TOOL_SCHEMAS.heartbeat.output,
         onEvent,
         async (targetStore) => {
+          const parsedInput = MCP_TOOL_SCHEMAS.heartbeat.input.parse(toolArgs);
           const output = await targetStore.heartbeatLease(
-            toolArgs,
-            buildAgentActor(toolArgs, getDetectedHarness),
+            parsedInput,
+            buildAgentActor(parsedInput, getDetectedHarness),
           );
           return { output, event_seq: output.event_seq };
         },

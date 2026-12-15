@@ -21,6 +21,7 @@ import {
 } from './errors.js';
 import { applyMigrations } from './migrations.js';
 import {
+  AgentDisplayNameSchema,
   CommentKindSchema,
   EVENT_TYPES,
   RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
@@ -29,6 +30,7 @@ import {
   RemoteGitBoardConfigSchema,
   ReviewDecisionSchema,
   VERIFICATION_MODES,
+  isInvalidAgentDisplayNameForAgentId,
 } from './schemas.js';
 import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
@@ -506,6 +508,41 @@ function cardMetadata(input: CreateCardInput | UpdateCardInput, existing?: Card,
 
 function inferAgentRole(agentId: string): AgentRole {
   return /^pm\b|pm-|overlord|coordinator/i.test(agentId) ? 'pm' : 'subagent';
+}
+
+function parseAvatarConfigObject(avatarConfigJson: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(avatarConfigJson);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) };
+    }
+  } catch {
+    // Ignore malformed JSON and treat as empty config.
+  }
+  return {};
+}
+
+function validateAgentDisplayNameSync(
+  displayName: string | undefined,
+  agentId: string,
+): string | undefined {
+  if (displayName === undefined) {
+    return undefined;
+  }
+  const parsed = AgentDisplayNameSchema.safeParse(displayName);
+  if (!parsed.success) {
+    throw validationError(
+      parsed.error.issues[0]?.message ?? 'Invalid agent display_name',
+      { display_name: displayName },
+    );
+  }
+  if (isInvalidAgentDisplayNameForAgentId(parsed.data, agentId)) {
+    throw validationError('display_name must not look like the raw agent_id', {
+      display_name: parsed.data,
+      agent_id: agentId,
+    });
+  }
+  return parsed.data;
 }
 
 function rowToAgentIdentitySync(row: AgentRow): AgentIdentity {
@@ -1673,6 +1710,9 @@ export class SqliteStore implements Store {
     return row.count;
   }
 
+  // Track display_name provenance in avatar_config_json.display_name_source ('agent' | 'operator').
+  // Agent-supplied names persist only when unclaimed by an operator (source !== 'operator',
+  // and existing display_name is either agent-sourced or still the raw agent_id default).
   private upsertAgentActivitySync(
     actor: ActorContext,
     options: {
@@ -1680,12 +1720,18 @@ export class SqliteStore implements Store {
       current_card_id?: string | null | undefined;
       department_id?: string | null | undefined;
       latest_artifact_id?: string | null | undefined;
+      display_name?: string | undefined;
       nowIso: string;
     },
   ): void {
     if (actor.actor_type !== 'agent') {
       return;
     }
+
+    const suppliedDisplayName = validateAgentDisplayNameSync(
+      options.display_name ?? actor.display_name,
+      actor.actor_id,
+    );
 
     const existing = this.db
       .prepare('SELECT * FROM agents WHERE id = ?')
@@ -1709,10 +1755,26 @@ export class SqliteStore implements Store {
         : (existing?.current_card_id ?? null);
 
     if (existing) {
+      const avatarConfig = parseAvatarConfigObject(existing.avatar_config_json);
+      const nameSource = avatarConfig.display_name_source;
+      const isOperatorOwned =
+        nameSource === 'operator' ||
+        (nameSource !== 'agent' && existing.display_name !== existing.id);
+      const shouldUpdateDisplayName =
+        suppliedDisplayName !== undefined && !isOperatorOwned;
+      const nextDisplayName = shouldUpdateDisplayName
+        ? suppliedDisplayName
+        : existing.display_name;
+      const nextAvatarConfigJson = shouldUpdateDisplayName
+        ? JSON.stringify({ ...avatarConfig, display_name_source: 'agent' })
+        : existing.avatar_config_json;
+
       this.db
         .prepare(
           `UPDATE agents
-           SET status = ?,
+           SET display_name = ?,
+               avatar_config_json = ?,
+               status = ?,
                current_card_id = ?,
                department_id = COALESCE(department_id, ?),
                latest_artifact_id = COALESCE(?, latest_artifact_id),
@@ -1722,6 +1784,8 @@ export class SqliteStore implements Store {
            WHERE id = ?`,
         )
         .run(
+          nextDisplayName,
+          nextAvatarConfigJson,
           resolvedStatus,
           resolvedCurrentCardId,
           options.department_id ?? null,
@@ -1732,19 +1796,26 @@ export class SqliteStore implements Store {
           actor.actor_id,
         );
     } else {
+      const initialDisplayName = suppliedDisplayName ?? actor.actor_id;
+      const initialAvatarConfigJson =
+        suppliedDisplayName !== undefined
+          ? JSON.stringify({ display_name_source: 'agent' })
+          : '{}';
+
       this.db
         .prepare(
           `INSERT INTO agents (
              id, display_name, department_id, seat_id, avatar_seed,
              avatar_config_json, status, current_card_id, latest_artifact_id,
              role, harness, last_seen_at
-           ) VALUES (?, ?, ?, NULL, ?, '{}', ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           actor.actor_id,
-          actor.actor_id,
+          initialDisplayName,
           options.department_id ?? null,
           actor.actor_id,
+          initialAvatarConfigJson,
           resolvedStatus,
           resolvedCurrentCardId,
           options.latest_artifact_id ?? null,
@@ -2832,6 +2903,11 @@ export class SqliteStore implements Store {
     input: ClaimTaskInput,
     actor: ActorContext,
   ): Promise<ClaimTaskOutput> {
+    const validatedDisplayName = validateAgentDisplayNameSync(
+      input.display_name,
+      input.agent_id,
+    );
+
     const cached = this.getIdempotencyHit<ClaimTaskOutput>(
       input.idempotency_key,
       'claim_task',
@@ -2969,6 +3045,7 @@ export class SqliteStore implements Store {
           status: 'working',
           current_card_id: card.id,
           department_id: card.department ?? input.department ?? null,
+          display_name: validatedDisplayName,
           nowIso,
         },
       );
@@ -3048,6 +3125,11 @@ export class SqliteStore implements Store {
     input: HeartbeatInput,
     actor: ActorContext,
   ): Promise<HeartbeatOutput> {
+    const validatedDisplayName = validateAgentDisplayNameSync(
+      input.display_name,
+      input.agent_id,
+    );
+
     const cached = this.getIdempotencyHit<HeartbeatOutput>(
       input.idempotency_key,
       'heartbeat',
@@ -3124,6 +3206,7 @@ export class SqliteStore implements Store {
           status: 'working',
           current_card_id: input.card_id,
           latest_artifact_id: input.latest_artifact_id ?? null,
+          display_name: validatedDisplayName,
           nowIso,
         },
       );
@@ -5725,6 +5808,16 @@ export class SqliteStore implements Store {
       const resolvedHarness: string | null =
         input.harness !== undefined ? input.harness : (existing?.harness ?? null);
 
+      const baseAvatarConfigJson =
+        input.avatar_config_json ?? existing?.avatar_config_json ?? '{}';
+      const avatarConfig = parseAvatarConfigObject(baseAvatarConfigJson);
+      const isOperatorSet =
+        actor?.actor_type === 'user' ||
+        (actor?.actor_type !== 'agent' && input.display_name !== input.id);
+      const nextAvatarConfigJson = isOperatorSet
+        ? JSON.stringify({ ...avatarConfig, display_name_source: 'operator' })
+        : baseAvatarConfigJson;
+
       const row = this.db
         .prepare(
           `INSERT INTO agents (
@@ -5754,7 +5847,7 @@ export class SqliteStore implements Store {
             : (existing?.department_id ?? null),
           input.seat_id !== undefined ? input.seat_id : (existing?.seat_id ?? null),
           input.avatar_seed,
-          input.avatar_config_json ?? existing?.avatar_config_json ?? '{}',
+          nextAvatarConfigJson,
           input.status ?? existing?.status ?? 'idle',
           input.current_card_id !== undefined
             ? input.current_card_id
