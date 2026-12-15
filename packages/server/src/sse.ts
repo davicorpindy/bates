@@ -7,6 +7,7 @@ export interface SseHubOptions {
   store: Store;
   keepaliveIntervalMs?: number | undefined;
   serverVersion?: string | undefined;
+  uiBuildId?: string | undefined;
   onBroadcast?: ((event: EventRecord) => void) | undefined;
 }
 
@@ -36,10 +37,17 @@ export function formatSseCustomEvent(eventType: string, payload: unknown): strin
 }
 
 /**
- * Formats the initial SSE `hello` frame advertising the running server version.
+ * Formats the initial SSE `hello` frame advertising the running server version
+ * and optional UI bundle build identifier.
  */
-export function formatSseHelloEvent(serverVersion: string): string {
-  return `event: hello\ndata: ${JSON.stringify({ server_version: serverVersion })}\n\n`;
+export function formatSseHelloEvent(
+  serverVersion: string,
+  uiBuildId?: string,
+): string {
+  return `event: hello\ndata: ${JSON.stringify({
+    server_version: serverVersion,
+    ...(uiBuildId ? { ui_build_id: uiBuildId } : {}),
+  })}\n\n`;
 }
 
 function parseNonNegativeSeq(raw: string | string[] | undefined, source: string): number | null {
@@ -75,6 +83,7 @@ export class SseHub {
   private readonly store: Store;
   private readonly keepaliveIntervalMs: number;
   private readonly serverVersion: string | undefined;
+  private readonly uiBuildId: string | undefined;
   private readonly onBroadcast: ((event: EventRecord) => void) | undefined;
   private readonly clients = new Set<SseClient>();
   private keepaliveTimer: NodeJS.Timeout | null = null;
@@ -86,6 +95,7 @@ export class SseHub {
     this.store = options.store;
     this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_MS;
     this.serverVersion = options.serverVersion;
+    this.uiBuildId = options.uiBuildId;
     this.onBroadcast = options.onBroadcast;
   }
 
@@ -251,7 +261,12 @@ export class SseHub {
 
     const effectiveVersion = serverVersionOverride ?? this.serverVersion;
     if (effectiveVersion !== undefined && effectiveVersion.length > 0) {
-      if (!this.writeFrame(client, formatSseHelloEvent(effectiveVersion))) {
+      if (
+        !this.writeFrame(
+          client,
+          formatSseHelloEvent(effectiveVersion, this.uiBuildId),
+        )
+      ) {
         return;
       }
     }

@@ -85,4 +85,30 @@ describe('@bureauhaus/server SseHub hello & server_version', () => {
 
     hub.close();
   });
+
+  it('includes ui_build_id in SSE hello frame when uiBuildId is configured', async () => {
+    expect(formatSseHelloEvent('0.6.0', 'abc123def4567890')).toBe(
+      'event: hello\ndata: {"server_version":"0.6.0","ui_build_id":"abc123def4567890"}\n\n',
+    );
+    expect(formatSseHelloEvent('0.6.0', '')).toBe(
+      'event: hello\ndata: {"server_version":"0.6.0"}\n\n',
+    );
+
+    const hub = new SseHub({
+      store: dummyStore,
+      keepaliveIntervalMs: 0,
+      serverVersion: '0.6.0',
+      uiBuildId: 'deadbeef00112233',
+    });
+
+    const conn = createMockReqRes();
+    await hub.handleConnection(conn.req, conn.res);
+    expect(conn.chunks).toEqual([
+      ': connected\n\n',
+      'event: hello\ndata: {"server_version":"0.6.0","ui_build_id":"deadbeef00112233"}\n\n',
+    ]);
+    conn.req.emit('close');
+
+    hub.close();
+  });
 });
