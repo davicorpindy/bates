@@ -1,3 +1,5 @@
+import { CrewEditor, CrewPortrait } from './CrewEditor.js';
+import { IDENTITY_CHANGED } from '../studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentIdentity,
@@ -20,7 +22,7 @@ import {
   Pause,
   Play,
   Plus,
-  Shuffle,
+  Pencil,
   Sparkles,
   Sun,
   Sunrise,
@@ -32,7 +34,6 @@ import {
   type BoardCardView,
   buildProjectScopedUrl,
   computeLeaseCountdown,
-  getDepartmentHue,
 } from '../api/client.js';
 import {
   ISO_AVATAR_HEIGHT,
@@ -91,6 +92,7 @@ const EMPTY_SNAPSHOT: BoardSnapshotOutput = {
   truncated: false,
 };
 
+const NO_CARDS: readonly Card[] = [];
 const ZOOM_PRESET_LEVELS: readonly (1 | 1.5 | 2 | 3)[] = [1, 1.5, 2, 3];
 const MIN_MANUAL_ZOOM = 0.6;
 const MAX_MANUAL_ZOOM = 4;
@@ -160,10 +162,24 @@ function renderPresetIcon(id: TimeOfDayPreset) {
   }
 }
 
+const activity = {
+  type: 'Building', read: 'Reviewing', walk: 'On the move',
+  blocked: 'Blocked', idle: 'Available', celebrate: 'Completed',
+};
+
+const landmarks = new Map([
+  ['sculpture', 'Foxfire · Guardian sculpture'], ['project-table', 'Worldbuilding table'],
+  ['mural-1', 'Concept art · Ember Peaks'], ['mural-2', 'Concept art · Lunar Vale'],
+]);
+
+function crewRole(actor: StudioActorState): string {
+  return actor.role === 'pm' ? 'Project lead' : actor.role === 'subagent' ? 'Subagent' : 'Agent';
+}
+
 export function PixelStudio({
   snapshot = EMPTY_SNAPSHOT,
   agents,
-  cards = [],
+  cards = NO_CARDS,
   leases,
   artifacts,
   artifactsByCard,
@@ -317,6 +333,18 @@ export function PixelStudio({
     return () => observer.disconnect();
   }, []);
 
+  const [editing, setEditing] = useState<StudioActorState | null>(null);
+  const [identityVersion, setIdentityVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setIdentityVersion(v => v + 1);
+    window.addEventListener(IDENTITY_CHANGED, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(IDENTITY_CHANGED, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+
   // Sync simulation state whenever live board inputs or Demo Crew toggle change
   useEffect(() => {
     simulation.setShowDemoCrew(showDemoCrew);
@@ -329,7 +357,7 @@ export function PixelStudio({
       events,
     });
     setRenderVersion((v) => v + 1);
-  }, [simulation, snapshot, agents, cards, derivedLeases, derivedArtifacts, events, showDemoCrew]);
+  }, [simulation, snapshot, agents, cards, derivedLeases, derivedArtifacts, events, showDemoCrew, identityVersion]);
 
   const activeHour = useMemo(() => {
     if (lightingMode === 'live') {
@@ -682,11 +710,6 @@ export function PixelStudio({
     [effectiveZoom],
   );
 
-  const handleShuffleCrew = useCallback(() => {
-    simulation.randomizeAllAvatars();
-    setRenderVersion((v) => v + 1);
-  }, [simulation]);
-
   const inspectedCardFull = useMemo(() => {
     if (!inspectedActor?.currentCard) {
       return null;
@@ -714,7 +737,6 @@ export function PixelStudio({
       )
     : null;
 
-  const deptHue = inspectedActor ? getDepartmentHue(inspectedActor.departmentId) : '#2bb3a3';
 
   return (
     <section
@@ -722,6 +744,7 @@ export function PixelStudio({
       data-demo-crew={showDemoCrew ? 'true' : 'false'}
       className="flex min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]"
     >
+      {editing && <CrewEditor actor={editing} close={() => setEditing(null)} />}
       {/* Studio HUD Controls Bar */}
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-2 text-xs"
@@ -896,11 +919,12 @@ export function PixelStudio({
 
           <button
             type="button"
-            onClick={handleShuffleCrew}
+            disabled={!inspectedActor}
+            onClick={() => setEditing(inspectedActor)}
             className="inline-flex items-center gap-1.5 rounded border border-[rgba(163,148,232,0.45)] bg-[rgba(163,148,232,0.14)] px-2.5 py-1 text-[11px] text-[#cac0f7] transition-colors hover:bg-[rgba(163,148,232,0.24)]"
           >
-            <Shuffle className="h-3.5 w-3.5" />
-            Shuffle Crew Look
+            <Pencil className="h-3.5 w-3.5" />
+            Edit character
           </button>
 
           {onReturnToBoard && (
@@ -965,40 +989,22 @@ export function PixelStudio({
             </div>
           </div>
 
-          {/* Quick Crew Roster Pills */}
-          <div
-            className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 text-[11px]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
-          >
-            {actors.map((actor) => {
-              const hue = getDepartmentHue(actor.departmentId);
-              const selected = inspectedActor?.agentId === actor.agentId;
-              return (
-                <button
-                  key={actor.agentId}
-                  type="button"
-                  onClick={() => setPinnedTarget({ type: 'agent', agentId: actor.agentId })}
-                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 transition-colors"
-                  style={{
-                    borderColor: selected ? hue : 'var(--bh-border-hairline)',
-                    backgroundColor: selected ? `${hue}22` : 'var(--bh-bg-canvas)',
-                    color: selected ? 'var(--bh-text-primary)' : 'var(--bh-text-secondary)',
-                  }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: hue }}
-                  />
-                  {actor.role === 'pm' && (
-                    <Crown className="h-3 w-3 text-[#ffd382]" aria-label="PM" />
-                  )}
-                  <span>{actor.displayName}</span>
-                  <span className="text-[10px] uppercase text-[var(--bh-text-muted)]">
-                    {actor.state}
+          <div aria-label="Crew roster" className="flex shrink-0 gap-1.5 overflow-x-auto border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2">
+            {actors.map(actor => (
+              <button key={actor.agentId} type="button" aria-pressed={inspectedActor?.agentId === actor.agentId}
+                onClick={() => setPinnedTarget({ type: 'agent', agentId: actor.agentId })}
+                title={actor.currentCard?.title ?? actor.agentId}
+                className="flex min-w-28 flex-1 items-center gap-1 rounded-md border border-transparent p-1 text-left hover:bg-white/5 aria-pressed:border-teal-500/40 aria-pressed:bg-teal-500/10">
+                <CrewPortrait avatar={actor.avatar} />
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-semibold">
+                    {actor.role === 'pm' && <Crown className="mr-1 inline h-3 w-3 text-[#ffd382]" aria-label="PM" />}
+                    {actor.displayName}
                   </span>
-                </button>
-              );
-            })}
+                  <span className="block truncate text-[10px] text-[var(--bh-text-secondary)]">{activity[actor.state]}</span>
+                </span>
+              </button>
+            ))}
             {actors.length === 0 && (
               <span className="text-[10px] text-[var(--bh-text-muted)]">
                 Office idle — waiting for active PM or subagents (toggle Demo Crew to preview)
@@ -1024,7 +1030,7 @@ export function PixelStudio({
             <div className="flex items-center gap-2">
               <Sparkles className="h-3.5 w-3.5 text-[var(--bh-dept-art)]" />
               <span className="font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]">
-                Seat & Artifact Inspector
+                Crew profile
               </span>
             </div>
             {pinnedTarget && (
@@ -1073,55 +1079,15 @@ export function PixelStudio({
                       </div>
                     </div>
 
-                    <div
-                      className="flex flex-wrap items-center gap-1.5 text-[10px]"
-                      style={{ fontFamily: 'var(--bh-font-mono)' }}
-                    >
-                      <span
-                        className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 uppercase"
-                        style={{
-                          borderColor: `${deptHue}55`,
-                          backgroundColor: `${deptHue}18`,
-                          color: deptHue,
-                        }}
-                      >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: deptHue }}
-                        />
-                        {inspectedActor.departmentId}
-                      </span>
-
-                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 uppercase text-[var(--bh-text-secondary)]">
-                        {inspectedActor.state}
-                      </span>
-
-                      {inspectedActor.role && (
-                        <span
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 uppercase ${
-                            inspectedActor.role === 'pm'
-                              ? 'border-[rgba(255,211,130,0.45)] bg-[rgba(255,211,130,0.14)] text-[#ffd382]'
-                              : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)]'
-                          }`}
-                        >
-                          {inspectedActor.role === 'pm' && <Crown className="h-2.5 w-2.5" />}
-                          {inspectedActor.role}
-                        </span>
-                      )}
-
-                      {inspectedActor.harness && (
-                        <span className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-2 py-0.5 text-[#7de2d6]">
-                          {inspectedActor.harness}
-                        </span>
-                      )}
+                    <div className="text-xs text-[var(--bh-text-secondary)]">
+                      {inspectedActor.role === 'pm' && <Crown size={12} className="mr-1 inline text-[#ffd382]" />}
+                      {crewRole(inspectedActor)}{inspectedActor.harness && ' · ' + inspectedActor.harness}
                     </div>
-
-                    <div
-                      className="text-[11px] text-[var(--bh-text-muted)]"
-                      style={{ fontFamily: 'var(--bh-font-mono)' }}
-                    >
-                      seat: {inspectedActor.seatId}
-                    </div>
+                    <div className="text-xs text-teal-300">{activity[inspectedActor.state]}</div>
+                    <button type="button" onClick={() => setEditing(inspectedActor)}
+                      className="text-xs text-[var(--bh-text-secondary)] hover:underline">
+                      <Pencil size={11} className="mr-1 inline" />Customize
+                    </button>
                   </div>
                 </div>
 
@@ -1180,7 +1146,7 @@ export function PixelStudio({
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       {inspectedActor.isDefaultCrew
-                        ? 'Ambient studio crew (idle/autonomous patrol until live agents claim cards).'
+                        ? 'Demo character · No live assignment.'
                         : 'No card currently claimed.'}
                     </div>
                   )}
@@ -1279,7 +1245,7 @@ export function PixelStudio({
                     </div>
                   ) : (
                     <div className="text-[11px] text-[var(--bh-text-muted)]">
-                      No artifact published on this seat yet.
+                      No artifacts from this agent yet.
                     </div>
                   )}
                 </div>
@@ -1300,7 +1266,7 @@ export function PixelStudio({
               >
                 <div className="text-[10px] uppercase tracking-wider">Station</div>
                 <div className="mt-0.5 text-[var(--bh-text-secondary)]">
-                  {ISO_PROP_CATALOG[inspectedProp.propType].label} ({inspectedProp.id})
+                  {landmarks.get(inspectedProp.id) ?? ISO_PROP_CATALOG[inspectedProp.propType].label}
                 </div>
               </div>
             )}

@@ -1719,6 +1719,7 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
         {
           id: 't_sqlite_ready',
           title: 'Unstarted ready card',
+          requires_approval: true,
           description: 'Still waiting in ready.',
           column: 'ready',
           priority: 'P1',
@@ -1804,6 +1805,7 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
         expect(importRes.drifts).toEqual([]);
         expect(importRes.imported_cards).toBe(2);
 
+        expect((await storeB.getCardOrThrow('t_sqlite_ready')).requires_approval).toBe(true);
         const importedDone = await storeB.getCardOrThrow('t_sqlite_done');
         expect(importedDone.completion_summary).toBe(
           'Implemented export metrics\nPreserved SHA-256 determinism',

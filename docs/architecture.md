@@ -11,7 +11,7 @@ All packages depend strictly acyclically toward `@bureauhaus/core`, which owns t
 ```mermaid
 flowchart LR
   CLI["@bureauhaus/cli\ninit / serve / mcp / config / projects / service / update"] --> SERVER["@bureauhaus/server\nHTTP + SSE + Auth + /workspaces"]
-  CLI --> MCP["@bureauhaus/mcp\n15 Tools + 4 Resources (stdio / HTTP / bridge)"]
+  CLI --> MCP["@bureauhaus/mcp\n16 Tools + 8 Resources (stdio / HTTP / bridge)"]
   CLI --> EXPORT["@bureauhaus/export\nMD / TOML / JSON + Drift Importer"]
   CLI --> POLICY["@bureauhaus/policy\nDecisions + Instruction Compiler"]
   CLI --> RELEASE["@bureauhaus/release\nSmart SemVer + Changelog"]
@@ -34,7 +34,7 @@ flowchart LR
 | `@bureauhaus/export` | Deterministic per-card Markdown+frontmatter, `board.toml`, and `board.json` exporter; SHA-256 3-way drift importer; legacy `board.json` migrator |
 | `@bureauhaus/policy` | Decision lifecycle, scope/rule conflict detector, admission hooks, `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `CODEX.md` / `.cursor/rules/bureauhaus.mdc` compiler, 32 KiB Codex budget gate, SHA-256 drift reconciler |
 | `@bureauhaus/release` | Release train entities, per-card bump intent, Smart SemVer proposer, receipt-grounded changelog generator, dry-run/tag/release helpers |
-| `@bureauhaus/mcp` | 15 MCP tools (12 task/policy + 3 project-routing) and 4 resources (`board://`, `policy://`, `ui://`) over `stdio`, stateless Streamable HTTP, and `b8s mcp --remote` attestation bridge |
+| `@bureauhaus/mcp` | 16 MCP tools (12 task/policy + 3 project-routing + pstack_skill) and 8 resources (`board://`, `policy://`, `ui://`, `pstack://`) over `stdio`, stateless Streamable HTTP, and `b8s mcp --remote` attestation bridge |
 | `@bureauhaus/server` | HTTP/SSE server (`/api/events` with `Last-Event-ID` replay), loopback and non-loopback `Host`/`Origin` guards, bearer + `HttpOnly` cookie auth, `/workspaces` repo discovery, content-addressed local artifact store |
 | `@bureauhaus/web` | React + Tailwind + shadcn/ui dark-matte Ops Board, Decisions & Release Train views, owned Bayer `<DitherTransition>`, and Open-Loft 2:1 Isometric Pixel Studio |
 | `@bureauhaus/cli` | `bureauhaus` / `b8s` binary (`init`, `serve`, `mcp`, `export`, `import`, `policy`, `release`, `status`, `config`, `projects`, `token`, `service`, `update`) |

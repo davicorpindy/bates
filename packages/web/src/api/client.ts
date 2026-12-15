@@ -31,16 +31,10 @@ import type {
   WorkMetricsOutput,
 } from '@bureauhaus/core';
 
-export const OPS_BOARD_COLUMNS = [
-  'backlog',
-  'ready',
-  'in_progress',
-  'review',
-  'blocked',
-  'done',
-] as const;
+export const OPS_BOARD_COLUMNS = ['backlog', 'ready', 'in_progress', 'done'] as const;
+export const CARD_STATES = [...OPS_BOARD_COLUMNS, 'review', 'blocked'] as const;
 
-export type OpsBoardColumn = (typeof OPS_BOARD_COLUMNS)[number];
+export type OpsBoardColumn = (typeof CARD_STATES)[number];
 
 export const SSE_EVENT_TYPES = [
   'card.created',
@@ -180,6 +174,7 @@ export interface OpsBoardState {
 
 export interface CardFilterCriteria {
   query: string;
+  agentNames?: ReadonlyMap<string, string>;
   department: string | null;
   priority?: Priority | null | undefined;
 }
@@ -216,6 +211,7 @@ export interface OccMovePayload {
   pr_url?: string | null | undefined;
   target_release?: string | null | undefined;
   semver_bump?: SemverBump | undefined;
+  requires_approval?: boolean | undefined;
   tags?: string[] | undefined;
   actor?: ActorContext | undefined;
   idempotency_key?: string | undefined;
@@ -230,6 +226,7 @@ export interface CreateCardPayload {
   repo?: string | null | undefined;
   target_release?: string | null | undefined;
   semver_bump?: SemverBump | undefined;
+  requires_approval?: boolean | undefined;
   tags?: string[] | undefined;
   depends_on?: string[] | undefined;
   idempotency_key?: string | undefined;
@@ -423,7 +420,7 @@ export function getDepartmentHue(departmentId: string | null): string {
 }
 
 export function isOpsBoardColumn(column: CardColumn): column is OpsBoardColumn {
-  return (OPS_BOARD_COLUMNS as readonly string[]).includes(column);
+  return (CARD_STATES as readonly string[]).includes(column);
 }
 
 export function isCardReadyAndUnclaimed(card: BoardCardView): boolean {
@@ -462,6 +459,7 @@ export function filterCards(
       card.branch ?? '',
       card.target_release ?? '',
       card.active_lease_agent_id ?? '',
+      criteria.agentNames?.get(card.active_lease_agent_id ?? '') ?? '',
       ...card.tags,
       ...card.blocked_by,
     ]
@@ -490,7 +488,7 @@ export function groupCardsByColumn(
     }
   }
 
-  for (const col of OPS_BOARD_COLUMNS) {
+  for (const col of CARD_STATES) {
     grouped[col].sort((a, b) => a.rank.localeCompare(b.rank) || a.id.localeCompare(b.id));
   }
 
@@ -781,6 +779,44 @@ export function extractCardReviewDecision(
   };
 }
 
+export interface AgentProgress {
+  summary: string;
+  percent: number | null;
+  at: string;
+}
+
+// One pass, newest first. A new claim by the same agent starts a fresh stream.
+export function latestAgentProgress(cards: readonly BoardCardView[], events: readonly EventRecord[]) {
+  const active = new Map(cards.filter(card => card.active_lease_agent_id).map(card => [card.id, card]));
+  const result = new Map<string, AgentProgress>();
+  for (const event of [...events].sort((a, b) => b.seq - a.seq)) {
+    const card = active.get(event.entity_id);
+    if (!card || event.entity_type !== 'card') continue;
+    if (['card.claimed', 'card.released', 'card.lease_expired', 'card.completed'].includes(event.event_type)) {
+      active.delete(card.id);
+      continue;
+    }
+    if (event.actor_id !== card.active_lease_agent_id ||
+        (event.event_type !== 'card.progress' && event.event_type !== 'card.heartbeat')) continue;
+    const payload = safeParseRecord(event.payload_json);
+    if (!payload) continue;
+    if (card.lease) {
+      if (Date.parse(event.created_at) < Date.parse(card.lease.created_at)) continue;
+      if (payload.lease_token != null && payload.lease_token !== card.lease.lease_token) continue;
+    }
+    const summary = payload.summary ?? payload.progress_note;
+    if (typeof summary !== 'string' || !summary.trim()) continue;
+    const percent = payload.percent_complete;
+    result.set(card.id, {
+      summary: summary.trim(),
+      percent: typeof percent === 'number' && percent >= 0 && percent <= 100 ? percent : null,
+      at: event.created_at,
+    });
+    active.delete(card.id);
+  }
+  return result;
+}
+
 export function summarizeEventTransition(event: EventRecord): {
   summary: string;
   transition: string | null;
@@ -920,6 +956,7 @@ function toCardSummary(card: BoardCardView): BoardSnapshotCardSummary {
     repo: card.repo,
     target_release: card.target_release,
     semver_bump: card.semver_bump,
+    requires_approval: card.requires_approval === true,
     version: card.version,
     blocked_by: card.blocked_by,
     active_lease_agent_id: card.active_lease_agent_id,
@@ -939,6 +976,7 @@ function parseCardRecord(obj: Record<string, unknown>): Card | null {
   }
   return {
     id: obj.id,
+    requires_approval: obj.requires_approval === true,
     title: obj.title,
     description: typeof obj.description === 'string' ? obj.description : '',
     column: obj.column as CardColumn,
@@ -983,6 +1021,7 @@ export function cardToView(
     repo: card.repo,
     target_release: card.target_release,
     semver_bump: card.semver_bump,
+    requires_approval: card.requires_approval === true,
     version: card.version,
     blocked_by: extras?.blocked_by ?? [],
     active_lease_agent_id: extras?.active_lease_agent_id ?? null,
@@ -1089,8 +1128,8 @@ export function applySseEventToSnapshot(
         ) {
           nextNeedsAgentSync = false;
           nextReviewVerdict = undefined;
-        } else if (parsedCard.column === 'review' && parsedReviewDecision) {
-          nextReviewVerdict = parsedReviewDecision.verdict;
+        } else if (parsedCard.column === 'review') {
+          nextReviewVerdict = parsedReviewDecision?.verdict;
         } else if (
           (parsedCard.column === 'in_progress' || parsedCard.column === 'ready') &&
           parsedReviewDecision?.verdict === 'denied' &&

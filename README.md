@@ -13,7 +13,7 @@ Local-first and self-hosted control plane for multi-vendor coding agents (**Anti
 ## What Bureauhaus Does
 
 - **Event-Sourced SQLite Control Plane:** SQLite WAL (`STRICT` tables via Node `node:sqlite`) with atomic CAS claim leases, monotonic fencing tokens, idempotency keys, and DAG topological frontier scheduling.
-- **15-Tool Dual-Transport MCP Server:** Token-frugal task and workspace MCP served over `stdio` and stateless Streamable HTTP, with dynamic project routing (`list_projects`, `register_project`, `select_project`, `roots/list`) alongside `board://`, `policy://`, and `ui://` resources.
+- **16-Tool Dual-Transport MCP Server:** Token-frugal task and workspace MCP served over `stdio` and stateless Streamable HTTP, with dynamic project routing (`list_projects`, `register_project`, `select_project`, `roots/list`) alongside `board://`, `policy://`, and `ui://` resources.
 - **4-Tier Git Proof-of-Work Receipts:** Verifies agent work with `verified` (local/mounted Git), `verified_remote` (bare mirrors or GitHub Commits API), `client_attested` (HMAC-SHA256 workstation bridge), and `agent_asserted` tiers enforced by per-project `receipt_policy` rules.
 - **Fail-Closed Governance & Policy Compiler:** Blocks claiming when global/repo decisions are pending, and compiles approved Decision cards into `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.cursor/rules/bureauhaus.mdc` with SHA-256 drift detection.
 - **Dark-Matte Ops Board & 2:1 Pixel Studio:** Live SSE board (`Backlog` -> `Done`), active work-hours tracking, Bayer `<DitherTransition>`, and an Open-Loft 2:1 Isometric Cutaway Pixel Studio with live time-of-day lighting and modular animated avatars.
@@ -141,8 +141,20 @@ For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.e
 - [docs/zero-touch-setup.md](docs/zero-touch-setup.md) — Harness-managed `stdio` MCP, OS background services (`launchd` / `systemd --user` / Task Scheduler), multi-project switching, and two-way Markdown feedback loop
 - [docs/windows-setup.md](docs/windows-setup.md) — Windows PowerShell 5.1 & PowerShell 7 installation, `node.exe` MCP launcher, UTF-8 BOM safety, and non-admin Task Scheduler service
 - [docs/docker-hosting.md](docs/docker-hosting.md) — BuildKit layer-cached Docker builds, `/workspaces` multi-project hosting, Caddy HTTPS VPS overlay, `verified_remote` / `client_attested` receipts, and SQLite WAL backups
-- [docs/architecture.md](docs/architecture.md) — Monorepo package DAG, SQLite WAL `STRICT` control plane, 15-tool dual-transport MCP server, 4-tier Git receipts, security model, policy compiler, and 2:1 Isometric Pixel Studio
+- [docs/architecture.md](docs/architecture.md) — Monorepo package DAG, SQLite WAL `STRICT` control plane, 16-tool dual-transport MCP server, 4-tier Git receipts, security model, policy compiler, and 2:1 Isometric Pixel Studio
 
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
+
+### Offline pstack skills
+
+Bureauhaus asks the host to use `poteto-mode` at MCP initialization and in synced instructions. Hosts control whether they follow this guidance or spawn workers. Set `BUREAUHAUS_POTETO_MODE=0` on the server and local instruction writer, restart the session and re-sync previously generated instructions to opt out. Existing project decisions and hand-written rules remain in place.
+
+- Call `pstack_skill` with `{}` to list names, or `{"name":"poteto-mode"}` to read the guide, worker brief and license. To install via MCP, the client can save the returned `files` under `.agents/skills/<name>/` after inspecting them. The server never writes to the client filesystem.
+- Open `pstack://skills/how` for a walkthrough or request the `poteto-agent` MCP prompt with a `task` string for a worker brief.
+- Run `b8s skills list` and `b8s skills install` from the project root, or `b8s skills install unslop` for one skill. The installer refuses to replace modified files. Compare and move aside previous versions before reinstalling.
+
+The [pinned subset](vendor/pstack/lock.json) includes poteto-mode, how, unslop and principle-prove-it-works from [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack), under its [MIT license](vendor/pstack/LICENSE). Other playbooks and plugins mentioned upstream require separate installation. Native slash-command metadata is preserved.
+
+CI runs `node scripts/pstack.mjs` offline. A weekly workflow runs `node scripts/pstack.mjs --update` to stage upstream changes at one commit and propose a review PR when the files change. Enable GitHub Actions pull request creation for the workflow. Review the text and license and run the checks before merging. Startup never fetches upstream instructions.

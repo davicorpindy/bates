@@ -231,6 +231,7 @@ export interface CreateCardInput {
   semver_bump?: SemverBump | undefined;
   max_reclaims?: number | undefined;
   tags?: string[] | undefined;
+  requires_approval?: boolean | undefined;
   metadata_json?: string | undefined;
   depends_on?: string[] | undefined;
   idempotency_key?: string | undefined;
@@ -273,6 +274,7 @@ export interface UpdateCardInput {
   semver_bump?: SemverBump | undefined;
   max_reclaims?: number | undefined;
   tags?: string[] | undefined;
+  requires_approval?: boolean | undefined;
   metadata_json?: string | undefined;
   idempotency_key?: string | undefined;
 }

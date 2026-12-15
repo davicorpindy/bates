@@ -169,6 +169,7 @@ export const ActorContextSchema = z.object({
 });
 
 export const CardSchema = z.object({
+  requires_approval: z.boolean().optional(),
   id: NonEmptyStringSchema,
   title: NonEmptyStringSchema,
   description: z.string(),
@@ -514,6 +515,7 @@ export const BoardSnapshotInputSchema = z.object({
 });
 
 export const BoardSnapshotCardSummarySchema = z.object({
+  requires_approval: z.boolean().optional(),
   id: NonEmptyStringSchema,
   title: NonEmptyStringSchema,
   column: CardColumnSchema,
@@ -601,6 +603,7 @@ export const NextTaskInputSchema = z.object({
 });
 
 export const NextTaskCandidateSchema = z.object({
+  requires_approval: z.boolean().optional(),
   id: NonEmptyStringSchema,
   title: NonEmptyStringSchema,
   description: z.string(),
@@ -645,6 +648,7 @@ export const ClaimTaskInputSchema = z.object({
 });
 
 export const ClaimTaskOutputSchema = z.object({
+  requires_approval: z.boolean().optional(),
   card_id: NonEmptyStringSchema,
   lease_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
@@ -818,6 +822,7 @@ export const ReleaseTaskOutputSchema = z.object({
 
 // 10. create_task
 export const CreateTaskInputSchema = z.object({
+  requires_approval: z.boolean().optional(),
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   agent_model: NonEmptyStringSchema.optional(),

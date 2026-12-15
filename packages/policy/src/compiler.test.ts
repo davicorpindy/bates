@@ -7,7 +7,7 @@ import {
   type ActorContext,
   type Decision,
 } from '@bureauhaus/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUREAUHAUS_BLOCK_BEGIN,
   BUREAUHAUS_BLOCK_END,
@@ -257,6 +257,22 @@ describe('compilePolicyFiles', () => {
 });
 
 describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
+  it('removes automatic pstack guidance when a workspace is synced with opt-out', async () => {
+    const dir = await makeTempDir();
+    try {
+      vi.stubEnv('BUREAUHAUS_POTETO_MODE', undefined);
+      syncHarnessInstructionFiles(dir, []);
+      const instructions = () => fs.readFile(path.join(dir, 'AGENTS.md'), 'utf8');
+      expect(await instructions()).toContain('pstack_skill');
+      vi.stubEnv('BUREAUHAUS_POTETO_MODE', '0');
+      syncHarnessInstructionFiles(dir, []);
+      expect(await instructions()).not.toContain('poteto');
+      expect(await instructions()).toContain('claim_task');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('compiles concise universal PM + cheap-tier poteto-mode + MCP telemetry contract', () => {
     const md = compileHarnessContractMarkdown({ harness: 'claude' });
     expect(md).toContain('Active Harness:** `claude`');
@@ -273,6 +289,10 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('next_task');
     expect(md).toContain('completion_summary');
     expect(md).toContain('request_review');
+    expect(md).toContain('Call `complete_task` directly unless `requires_approval`');
+    expect(md).toContain('keep sending heartbeats');
+    expect(md).toContain('On denial revise and resubmit');
+    expect(md).toContain('On approval call `complete_task` with receipt');
     expect(md).toContain('work_state: "waiting_for_input"');
     expect(md).toContain('work_state: "working"');
     expect(md).toContain('_update');

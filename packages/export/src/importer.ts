@@ -191,7 +191,8 @@ function preserveSqliteCardSummaryAndTiming(
       store.db
         .prepare(
           `UPDATE cards
-           SET completion_summary = ?,
+           SET metadata_json = CASE WHEN "column" = 'done' THEN ? ELSE metadata_json END,
+               completion_summary = ?,
                started_at = ?,
                completed_at = ?,
                version = ?,
@@ -201,6 +202,7 @@ function preserveSqliteCardSummaryAndTiming(
            WHERE id = ?`,
         )
         .run(
+          card.metadata_json,
           card.completion_summary ?? '',
           card.started_at ?? null,
           card.completed_at ?? null,
@@ -546,6 +548,7 @@ export async function importBoard(
           max_reclaims: card.max_reclaims,
           tags: card.tags,
           metadata_json: card.metadata_json,
+          ...(card.requires_approval && card.column !== 'done' ? { requires_approval: true } : {}),
         },
         actor,
       );
@@ -573,6 +576,7 @@ export async function importBoard(
           max_reclaims: card.max_reclaims,
           tags: card.tags,
           metadata_json: card.metadata_json,
+          ...(card.requires_approval ? { requires_approval: true } : {}),
         },
         actor,
       );

@@ -1,3 +1,4 @@
+import { IDENTITY_CHANGED, resolveDisplayName } from './studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DecisionScope,
@@ -47,6 +48,7 @@ import {
   fetchOpsBoardState,
   fetchProjects,
   fetchRecentEvents,
+  extractCardReviewDecision,
   fetchWorkHoursMetrics,
   filterCards,
   getDepartmentHue,
@@ -557,24 +559,19 @@ export function App() {
           return next;
         });
 
-        setBoardState((prev) => ({
-          ...live,
-          receiptsByCard: {
-            ...prev.receiptsByCard,
-            ...live.receiptsByCard,
-          },
-          artifactsByCard: {
-            ...prev.artifactsByCard,
-            ...live.artifactsByCard,
-          },
-          events:
-            !options?.resetEvents &&
-            prev.events.length > 0 &&
-            connectionMode !== 'preview' &&
-            loadedProjectKey === targetKey
-              ? prev.events
-              : resolvedEvents,
-        }));
+        setBoardState((prev) => {
+          const sameBoard = !options?.resetEvents && connectionMode !== 'preview' && loadedProjectKey === targetKey;
+          // Loading receipts takes time. Never rewind a more recent SSE update.
+          if (sameBoard && prev.snapshot.latest_event_seq > live.snapshot.latest_event_seq) return prev;
+          if (!sameBoard) return { ...live, events: resolvedEvents };
+          const bySeq = new Map([...prev.events, ...resolvedEvents].map(event => [event.seq, event]));
+          return {
+            ...live,
+            receiptsByCard: { ...prev.receiptsByCard, ...live.receiptsByCard },
+            artifactsByCard: { ...prev.artifactsByCard, ...live.artifactsByCard },
+            events: [...bySeq.values()].sort((a, b) => b.seq - a.seq).slice(0, 200),
+          };
+        });
         setLoadedProjectKey(targetKey);
         setConnectionMode('live');
       } catch {
@@ -868,13 +865,24 @@ export function App() {
     };
   }, [autoReloadScheduled]);
 
+  const [identityVersion, setIdentityVersion] = useState(0);
+  useEffect(() => {
+    const refresh = () => setIdentityVersion(version => version + 1);
+    window.addEventListener(IDENTITY_CHANGED, refresh);
+    return () => window.removeEventListener(IDENTITY_CHANGED, refresh);
+  }, []);
+  const agentNames = useMemo(() => new Map(boardState.agents.map(agent => [
+    agent.id, resolveDisplayName(agent.id, agent.display_name),
+  ])), [boardState.agents, identityVersion]);
+
   const filteredCards = useMemo(
     () =>
       filterCards(boardState.cards, {
         query: searchQuery,
+        agentNames,
         department: departmentFilter,
       }),
-    [boardState.cards, searchQuery, departmentFilter],
+    [boardState.cards, searchQuery, departmentFilter, agentNames],
   );
 
   const selectedCard = useMemo(
@@ -991,6 +999,16 @@ export function App() {
       targetColumn: OpsBoardColumn;
       targetRank: string;
     }) => {
+      if (card.requires_approval && targetColumn === 'done' && card.column !== 'done') {
+        if (card.column !== 'review' || (extractCardReviewDecision(card)?.verdict ?? card.review_verdict) !== 'approved') {
+          showToast('info', 'Move the card to Review and approve it before marking it done.');
+          return;
+        }
+        if (card.active_lease_agent_id) {
+          showToast('info', 'The assigned agent must submit its work receipt to finish this card.');
+          return;
+        }
+      }
       const payload = buildOccMovePayload({
         expectedVersion: card.version,
         targetColumn,
@@ -1090,7 +1108,8 @@ export function App() {
           id: newId,
           title: payload.title,
           description: payload.description ?? '',
-          column: payload.column ?? 'ready',
+          column: payload.column ?? 'backlog',
+          requires_approval: payload.requires_approval === true,
           priority: payload.priority ?? 'P1',
           rank: '000090',
           department: payload.department ?? null,
@@ -1392,7 +1411,7 @@ export function App() {
             if (c.id !== card.id) {
               return c;
             }
-            const keepLease = result.card.column === 'in_progress';
+            const keepLease = result.card.column === 'in_progress' || result.card.column === 'review';
             return {
               ...result.card,
               blocked_by: c.blocked_by,
@@ -1908,6 +1927,8 @@ export function App() {
         {activeView === 'board' ? (
           <>
             <OpsBoard
+              events={boardState.events}
+              agentNames={agentNames}
               cards={filteredCards}
               agents={boardState.agents}
               nowMs={nowMs}
@@ -1927,6 +1948,7 @@ export function App() {
             />
 
             <ActivityLog
+              agentNames={agentNames}
               events={boardState.events}
               connectionMode={connectionMode}
               latestEventSeq={boardState.snapshot.latest_event_seq}
@@ -1986,6 +2008,7 @@ export function App() {
 
       {selectedCard && (
         <CardModal
+          agentNames={agentNames}
           card={selectedCard}
           receipts={
             boardState.receiptsByCard[selectedCard.id] ??
@@ -2020,6 +2043,7 @@ export function App() {
           }
           onSelectCardId={handleSelectCardId}
           onCardUpdated={handleCardUpdatedFromModal}
+          onPreviewReview={handleReviewCard}
           onReviewSubmitted={(result) => {
             showToast(
               'info',

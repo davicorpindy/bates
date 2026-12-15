@@ -8,6 +8,7 @@
  * isometric lighting.
  */
 
+import { resolveStudioIdentity } from './identity.js';
 import type {
   AgentIdentity,
   AgentRole,
@@ -52,6 +53,7 @@ import {
   renderIsoPropShadow,
 } from './iso-props.js';
 import {
+  STUDIO_DESKS,
   type IsoPartitionSegment,
   type IsoRoomMetrics,
   type IsoRoomRenderOptions,
@@ -222,344 +224,100 @@ const DEFAULT_CREW_ROSTER: readonly {
 }[] = [
   {
     id: 'crew-core-ada',
-    displayName: 'Ada · Core',
+    displayName: 'Ada',
     departmentId: 'core',
-    seatId: 'core-desk-1',
+    seatId: 'desk-1',
     status: 'working',
     seed: 'bureauhaus-crew-ada-core',
   },
   {
     id: 'crew-qa-lin',
-    displayName: 'Lin · QA',
+    displayName: 'Lin',
     departmentId: 'qa',
-    seatId: 'qa-desk-1',
+    seatId: 'desk-2',
     status: 'working',
     seed: 'bureauhaus-crew-lin-qa',
   },
   {
     id: 'crew-art-mira',
-    displayName: 'Mira · Art',
+    displayName: 'Mira',
     departmentId: 'art',
-    seatId: 'art-desk-1',
+    seatId: 'desk-3',
     status: 'working',
     seed: 'bureauhaus-crew-mira-art',
   },
   {
     id: 'crew-sound-kai',
-    displayName: 'Kai · Sound',
+    displayName: 'Kai',
     departmentId: 'sound',
-    seatId: 'sound-desk-1',
+    seatId: 'desk-4',
     status: 'idle',
     seed: 'bureauhaus-crew-kai-sound',
   },
   {
     id: 'crew-ops-rex',
-    displayName: 'Rex · Ops',
+    displayName: 'Rex',
     departmentId: 'release',
-    seatId: 'ops-desk-1',
+    seatId: 'desk-5',
     status: 'working',
     seed: 'bureauhaus-crew-rex-ops',
+  },
+  {
+    id: 'crew-noa',
+    displayName: 'Noa',
+    departmentId: 'art',
+    seatId: 'desk-6',
+    status: 'working',
+    seed: 'bureauhaus-crew-noa',
+  },
+  {
+    id: 'crew-ivy',
+    displayName: 'Ivy',
+    departmentId: 'core',
+    seatId: 'desk-7',
+    status: 'working',
+    seed: 'bureauhaus-crew-ivy',
   },
 ];
 
 export function createDefaultIsoStudioProps(): readonly StudioPropPlacement[] {
-  const coreRamp = getDepartmentRamp('core');
-  const qaRamp = getDepartmentRamp('qa');
-  const artRamp = getDepartmentRamp('art');
-  const soundRamp = getDepartmentRamp('sound');
-  const releaseRamp = getDepartmentRamp('release');
+  function place(
+    id: string,
+    propType: StudioPropPlacement['propType'],
+    tileX: number,
+    tileY: number,
+    variant = 0,
+  ): StudioPropPlacement {
+    return {
+      id, propType, tileX, tileY, roomId: 'studio',
+      interactive: !propType.startsWith('plant_') && propType !== 'pendant_lamp',
+      options: { variant },
+    };
+  }
 
   return [
-    // CORE suite (x=1..6, y=1..6)
-    {
-      id: 'core-desk-1',
-      propType: 'workstation_dual',
-      tileX: 1,
-      tileY: 2,
-      roomId: 'core',
-      interactive: true,
-      options: { accentColor: coreRamp.base, variant: 0 },
-    },
-    {
-      id: 'core-desk-2',
-      propType: 'workstation_dual',
-      tileX: 3,
-      tileY: 2,
-      roomId: 'core',
-      interactive: true,
-      options: { accentColor: coreRamp.light, variant: 1 },
-    },
-    {
-      id: 'core-bookshelf',
-      propType: 'bookshelf',
-      tileX: 1,
-      tileY: 1,
-      roomId: 'core',
-      interactive: true,
-      options: { variant: 0 },
-    },
-    {
-      id: 'core-server',
-      propType: 'server_rack',
-      tileX: 6,
-      tileY: 1,
-      roomId: 'core',
-      interactive: true,
-      options: { accentColor: coreRamp.base },
-    },
-    {
-      id: 'core-plant',
-      propType: 'plant_monstera',
-      tileX: 1,
-      tileY: 6,
-      roomId: 'core',
-      interactive: false,
-    },
-    {
-      id: 'core-lamp',
-      propType: 'pendant_lamp',
-      tileX: 5,
-      tileY: 4,
-      roomId: 'core',
-      interactive: false,
-      options: { accentColor: '#ffd382' },
-    },
-
-    // QA suite (x=7..11, y=1..6)
-    {
-      id: 'qa-desk-1',
-      propType: 'workstation_dual',
-      tileX: 7,
-      tileY: 3,
-      roomId: 'qa',
-      interactive: true,
-      options: { accentColor: qaRamp.base, variant: 2 },
-    },
-    {
-      id: 'qa-scope',
-      propType: 'qa_oscilloscope',
-      tileX: 10,
-      tileY: 2,
-      roomId: 'qa',
-      interactive: true,
-      options: { accentColor: qaRamp.base },
-    },
-    {
-      id: 'qa-plant',
-      propType: 'plant_fiddle',
-      tileX: 11,
-      tileY: 1,
-      roomId: 'qa',
-      interactive: false,
-    },
-    {
-      id: 'qa-lamp',
-      propType: 'pendant_lamp',
-      tileX: 10,
-      tileY: 4,
-      roomId: 'qa',
-      interactive: false,
-      options: { accentColor: '#ffd382' },
-    },
-
-    // ART suite (x=12..16, y=1..6)
-    {
-      id: 'art-desk-1',
-      propType: 'workstation_dual',
-      tileX: 14,
-      tileY: 3,
-      roomId: 'art',
-      interactive: true,
-      options: { accentColor: artRamp.base, variant: 3 },
-    },
-    {
-      id: 'art-bookshelf',
-      propType: 'bookshelf',
-      tileX: 14,
-      tileY: 1,
-      roomId: 'art',
-      interactive: true,
-      options: { variant: 1 },
-    },
-    {
-      id: 'art-easel',
-      propType: 'art_easel',
-      tileX: 12,
-      tileY: 3,
-      roomId: 'art',
-      interactive: true,
-      options: { accentColor: artRamp.base },
-    },
-    {
-      id: 'art-plant',
-      propType: 'plant_monstera',
-      tileX: 16,
-      tileY: 1,
-      roomId: 'art',
-      interactive: false,
-    },
-    {
-      id: 'art-lamp',
-      propType: 'pendant_lamp',
-      tileX: 13,
-      tileY: 5,
-      roomId: 'art',
-      interactive: false,
-      options: { accentColor: '#ffd382' },
-    },
-
-    // SOUND suite (x=1..5, y=8..12)
-    {
-      id: 'sound-turntable',
-      propType: 'sound_turntable',
-      tileX: 1,
-      tileY: 8,
-      roomId: 'sound',
-      interactive: true,
-      options: { accentColor: soundRamp.base },
-    },
-    {
-      id: 'sound-desk-1',
-      propType: 'workstation_dual',
-      tileX: 2,
-      tileY: 9,
-      roomId: 'sound',
-      interactive: true,
-      options: { accentColor: soundRamp.base, variant: 1 },
-    },
-    {
-      id: 'sound-plant',
-      propType: 'plant_fiddle',
-      tileX: 1,
-      tileY: 12,
-      roomId: 'sound',
-      interactive: false,
-    },
-    {
-      id: 'sound-lamp',
-      propType: 'pendant_lamp',
-      tileX: 4,
-      tileY: 11,
-      roomId: 'sound',
-      interactive: false,
-      options: { accentColor: '#ffd382' },
-    },
-
-    // CAFE & LOUNGE suite (x=6..11, y=8..12)
-    {
-      id: 'cafe-fridge',
-      propType: 'refrigerator',
-      tileX: 6,
-      tileY: 8,
-      roomId: 'cafe',
-      interactive: true,
-    },
-    {
-      id: 'cafe-espresso',
-      propType: 'espresso_machine',
-      tileX: 6,
-      tileY: 11,
-      roomId: 'cafe',
-      interactive: true,
-      options: { accentColor: '#f2a85b' },
-    },
-    {
-      id: 'cafe-cooler',
-      propType: 'water_cooler',
-      tileX: 11,
-      tileY: 9,
-      roomId: 'cafe',
-      interactive: true,
-    },
-    {
-      id: 'cafe-couch',
-      propType: 'lounge_couch',
-      tileX: 9,
-      tileY: 11,
-      roomId: 'cafe',
-      interactive: true,
-      options: { accentColor: '#e89c4a' },
-    },
-    {
-      id: 'cafe-snack',
-      propType: 'snack_shelf',
-      tileX: 7,
-      tileY: 8,
-      roomId: 'cafe',
-      interactive: true,
-    },
-    {
-      id: 'cafe-plant',
-      propType: 'plant_monstera',
-      tileX: 11,
-      tileY: 11,
-      roomId: 'cafe',
-      interactive: false,
-    },
-    {
-      id: 'cafe-lamp-1',
-      propType: 'pendant_lamp',
-      tileX: 8,
-      tileY: 10,
-      roomId: 'cafe',
-      interactive: false,
-      options: { accentColor: '#ffc973' },
-    },
-    {
-      id: 'cafe-lamp-2',
-      propType: 'pendant_lamp',
-      tileX: 10,
-      tileY: 10,
-      roomId: 'cafe',
-      interactive: false,
-      options: { accentColor: '#ffd68c' },
-    },
-
-    // OPS / RELEASE suite (x=12..16, y=8..12)
-    {
-      id: 'ops-desk-1',
-      propType: 'workstation_dual',
-      tileX: 12,
-      tileY: 9,
-      roomId: 'ops',
-      interactive: true,
-      options: { accentColor: releaseRamp.base, variant: 0 },
-    },
-    {
-      id: 'ops-whiteboard',
-      propType: 'whiteboard_release',
-      tileX: 15,
-      tileY: 8,
-      roomId: 'ops',
-      interactive: true,
-      options: { accentColor: releaseRamp.base },
-    },
-    {
-      id: 'ops-server',
-      propType: 'server_rack',
-      tileX: 16,
-      tileY: 10,
-      roomId: 'ops',
-      interactive: true,
-      options: { accentColor: releaseRamp.base },
-    },
-    {
-      id: 'ops-plant',
-      propType: 'plant_fiddle',
-      tileX: 14,
-      tileY: 12,
-      roomId: 'ops',
-      interactive: false,
-    },
-    {
-      id: 'ops-lamp',
-      propType: 'pendant_lamp',
-      tileX: 14,
-      tileY: 11,
-      roomId: 'ops',
-      interactive: false,
-      options: { accentColor: '#ffd382' },
-    },
+    ...STUDIO_DESKS.map(([x, y], i) => place(`desk-${i + 1}`, 'workstation_dual', x, y, i % 2)),
+    place('mural-1', 'art_easel', 1, 4, 10),
+    place('mural-2', 'art_easel', 1, 9, 11),
+    place('sculpture', 'qa_oscilloscope', 8, 5, 10),
+    place('project-table', 'sound_turntable', 8, 7, 10),
+    place('table-light', 'pendant_lamp', 8, 8),
+    place('library', 'bookshelf', 7, 1),
+    place('sketches', 'whiteboard_release', 15, 2),
+    place('render-farm', 'server_rack', 16, 10),
+    place('cafe-fridge', 'refrigerator', 6, 10),
+    place('cafe-espresso', 'espresso_machine', 3, 10),
+    place('snacks', 'snack_shelf', 4, 10),
+    place('water', 'water_cooler', 7, 10),
+    place('sofa', 'lounge_couch', 10, 10),
+    place('loveseat', 'lounge_couch', 12, 10, 1),
+    place('cafe-book', 'bookshelf', 2, 12),
+    place('lounge-plant', 'plant_monstera', 14, 12),
+    place('fern', 'plant_monstera', 9, 10),
+    place('fig', 'plant_fiddle', 14, 10),
+    place('corner-fig', 'plant_fiddle', 1, 12),
+    place('window-fern', 'plant_monstera', 9, 1),
+    place('studio-fig', 'plant_fiddle', 16, 5),
   ];
 }
 
@@ -582,16 +340,6 @@ function normalizeDepartmentId(raw: string | null | undefined): StudioDepartment
     return clean;
   }
   return 'core';
-}
-
-function departmentToRoomId(dept: StudioDepartmentId): string {
-  if (dept === 'release') {
-    return 'ops';
-  }
-  if (dept === 'lounge') {
-    return 'cafe';
-  }
-  return dept;
 }
 
 function safeParseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
@@ -785,8 +533,7 @@ function matchKnownPersonaLabel(raw: string): string | null {
  * readable words for custom agent names instead of mid-word slicing.
  */
 export function formatAgentNameplateLabel(displayName: string, agentId = ''): string {
-  const personaMatch =
-    matchKnownPersonaLabel(displayName) ?? matchKnownPersonaLabel(agentId);
+  const personaMatch = matchKnownPersonaLabel(displayName.trim() || agentId);
   if (personaMatch) {
     return personaMatch;
   }
@@ -1175,39 +922,32 @@ export class StudioSimulation {
           activeLease: null,
           latestArtifact: null,
           isDefaultCrew: true,
-          role: undefined,
+          role: member.id === 'crew-core-ada' ? 'pm' : 'subagent',
           harness: undefined,
         });
       }
     } else if (mergedIdentities.size > 0) {
-      const identities = Array.from(mergedIdentities.values()).sort((a, b) => {
-        const aRank = a.role === 'pm' ? 0 : 1;
-        const bRank = b.role === 'pm' ? 0 : 1;
-        return aRank - bRank;
-      });
+      const identities = Array.from(mergedIdentities.values());
+      // Explicit workstation reservations survive roster changes, regardless of role.
+      const reserved = new Map<string, string>();
       for (const identity of identities) {
-        if (identity.seat_id && this.propsById.has(identity.seat_id)) {
-          claimedSeatIds.add(identity.seat_id);
+        const seat = identity.seat_id;
+        if (seat && this.propsById.get(seat)?.propType === 'workstation_dual' && !claimedSeatIds.has(seat)) {
+          claimedSeatIds.add(seat);
+          reserved.set(identity.id, seat);
         }
       }
-
+      for (const identity of identities) {
+        const seat = this.actors.get(identity.id)?.seatId;
+        if (seat && !reserved.has(identity.id) && !claimedSeatIds.has(seat)) {
+          claimedSeatIds.add(seat);
+          reserved.set(identity.id, seat);
+        }
+      }
       for (const identity of identities) {
         activeIds.add(identity.id);
         const dept = normalizeDepartmentId(identity.department_id);
-        const requestedOrPmSeat =
-          identity.seat_id && this.propsById.has(identity.seat_id)
-            ? identity.seat_id
-            : identity.role === 'pm' &&
-                this.propsById.has('core-desk-1') &&
-                !claimedSeatIds.has('core-desk-1')
-              ? 'core-desk-1'
-              : null;
-        const seatId = this.allocateSeatId(
-          requestedOrPmSeat,
-          dept,
-          claimedSeatIds,
-          seatOccupancy,
-        );
+        const seatId = reserved.get(identity.id) ?? this.allocateSeatId(claimedSeatIds, seatOccupancy);
         claimedSeatIds.add(seatId);
         seatOccupancy.set(seatId, (seatOccupancy.get(seatId) ?? 0) + 1);
 
@@ -1310,33 +1050,18 @@ export class StudioSimulation {
   }
 
   private allocateSeatId(
-    requestedSeatId: string | null,
-    departmentId: StudioDepartmentId,
     claimedSeatIds: ReadonlySet<string>,
     seatOccupancy: ReadonlyMap<string, number>,
   ): string {
-    if (requestedSeatId && this.propsById.has(requestedSeatId)) {
-      return requestedSeatId;
-    }
-
-    const roomId = departmentToRoomId(departmentId);
-    const sameRoomWorkstations = this.workstationProps.filter((p) => p.roomId === roomId);
-    const unclaimedInRoom = sameRoomWorkstations.find((p) => !claimedSeatIds.has(p.id));
-    if (unclaimedInRoom) {
-      return unclaimedInRoom.id;
-    }
-
     const unclaimedAny = this.workstationProps.find((p) => !claimedSeatIds.has(p.id));
     if (unclaimedAny) {
       return unclaimedAny.id;
     }
 
     // Scale smoothly beyond workstation count by choosing the least-occupied desk
-    const candidates =
-      this.workstationProps.length > 0 ? this.workstationProps : sameRoomWorkstations;
     let bestProp: StudioPropPlacement | undefined;
     let bestCount = Number.POSITIVE_INFINITY;
-    for (const candidate of candidates) {
+    for (const candidate of this.workstationProps) {
       const count = seatOccupancy.get(candidate.id) ?? 0;
       if (count < bestCount) {
         bestCount = count;
@@ -1347,7 +1072,7 @@ export class StudioSimulation {
       return bestProp.id;
     }
 
-    return 'core-desk-1';
+    return 'unseated';
   }
 
   private upsertActor(params: {
@@ -1364,10 +1089,11 @@ export class StudioSimulation {
     role: AgentRole | undefined;
     harness: string | undefined;
   }): void {
+    const identity = resolveStudioIdentity(params.agentId, params.displayName, params.avatar);
     const existing = this.actors.get(params.agentId);
     if (!existing) {
       const seatProp = this.propsById.get(params.seatId);
-      const roomId = seatProp?.roomId ?? departmentToRoomId(params.departmentId);
+      const roomId = seatProp?.roomId ?? 'studio';
       const spawnTile =
         getRoomDoorSpawnTile(this.layout, this.grid, roomId) ??
         (seatProp ? resolveIsoPropApproachTile(this.grid, seatProp) : null) ??
@@ -1376,10 +1102,10 @@ export class StudioSimulation {
       const actorIndex = this.actors.size;
       const created: MutableActorRecord = {
         agentId: params.agentId,
-        displayName: params.displayName,
+        displayName: identity.displayName,
         departmentId: params.departmentId,
         seatId: params.seatId,
-        avatar: params.avatar,
+        avatar: identity.avatar,
         status: params.status,
         state: params.status === 'blocked' ? 'blocked' : 'idle',
         direction: 'down',
@@ -1412,10 +1138,10 @@ export class StudioSimulation {
     const seatChanged = existing.seatId !== params.seatId;
     const statusChanged = existing.status !== params.status;
 
-    existing.displayName = params.displayName;
+    existing.displayName = identity.displayName;
     existing.departmentId = params.departmentId;
     existing.seatId = params.seatId;
-    existing.avatar = params.avatar;
+    existing.avatar = identity.avatar;
     existing.status = params.status;
     existing.currentCard = params.currentCard;
     existing.activeLease = params.activeLease;

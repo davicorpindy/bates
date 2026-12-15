@@ -1,5 +1,5 @@
 import { useMemo, useState, type DragEvent } from 'react';
-import type { AgentIdentity } from '@bureauhaus/core';
+import type { AgentIdentity, EventRecord } from '@bureauhaus/core';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -17,6 +17,8 @@ import {
 import {
   type BoardCardView,
   OPS_BOARD_COLUMNS,
+  type AgentProgress,
+  latestAgentProgress,
   type OpsBoardColumn,
   computeLeaseCountdown,
   computeNextRankForColumn,
@@ -37,6 +39,8 @@ import {
 export interface OpsBoardProps {
   cards: ReadonlyArray<BoardCardView & WorkMetricsCardInput>;
   agents: ReadonlyArray<AgentIdentity>;
+  agentNames?: ReadonlyMap<string, string>;
+  events?: readonly EventRecord[];
   nowMs: number;
   movingCardId: string | null;
   reviewingCardId?: string | null | undefined;
@@ -74,7 +78,7 @@ const COLUMN_META: Record<
   },
   in_progress: {
     title: 'In Progress',
-    subtitle: 'Active leases',
+    subtitle: 'Assigned work',
     accent: '#6fa8dc',
   },
   review: {
@@ -89,7 +93,7 @@ const COLUMN_META: Record<
   },
   done: {
     title: 'Done',
-    subtitle: 'Verified & landed',
+    subtitle: 'Completed work',
     accent: '#9aa3b2',
   },
 };
@@ -108,6 +112,8 @@ export function shouldCelebrateCardDone(
 export function OpsBoard({
   cards,
   agents,
+  agentNames,
+  events = [],
   nowMs,
   movingCardId,
   reviewingCardId = null,
@@ -141,6 +147,10 @@ export function OpsBoard({
     () => new Map<string, AgentIdentity>(agents.map((a) => [a.id, a])),
     [agents],
   );
+  const progress = useMemo(() => latestAgentProgress(cards, events), [cards, events]);
+  const assignments = [...grouped.in_progress, ...grouped.review, ...grouped.blocked]
+    .filter(card => card.active_lease_agent_id && (!card.lease || Date.parse(card.lease.lease_expires_at) > nowMs));
+  const nameOf = (id: string) => agentNames?.get(id) ?? agentById.get(id)?.display_name ?? id;
   const cardById = useMemo(
     () => new Map<string, BoardCardView>(cards.map((c) => [c.id, c])),
     [cards],
@@ -207,11 +217,39 @@ export function OpsBoard({
   };
 
   return (
-    <div className="flex-1 overflow-x-auto overflow-y-hidden p-4">
-      <div className="grid h-full min-w-[1500px] grid-cols-6 gap-3">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <nav aria-label="Current assignments" className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-[var(--bh-border-hairline)] px-4 py-2">
+        <span className="shrink-0 text-[11px] font-semibold text-[var(--bh-text-secondary)]">
+          Assignments · {assignments.length}
+        </span>
+        {assignments.length === 0 && (
+          <span className="text-xs text-[var(--bh-text-muted)]">No active claims</span>
+        )}
+        {assignments.map(card => {
+          const id = card.active_lease_agent_id;
+          if (!id) return null;
+          const update = progress.get(card.id);
+          return (
+            <button key={card.id} type="button" onClick={() => onSelectCard(card)}
+              title={id + ' · ' + card.title + (update ? ' — ' + update.summary : '')}
+              className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)]">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: getDepartmentHue(card.department) }} />
+              <span className="min-w-0 text-left">
+                <span className="block truncate font-medium">{nameOf(id)} · {card.id}</span>
+                <span className="block truncate text-[11px] text-[var(--bh-text-secondary)]">{card.title}</span>
+              </span>
+              {update?.percent != null && <span className="text-[var(--bh-dept-core)]">{update.percent}%</span>}
+            </button>
+          );
+        })}
+      </nav>
+      <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-3">
+      <div className="grid h-full min-w-[996px] grid-cols-4 gap-3">
         {OPS_BOARD_COLUMNS.map((col) => {
           const meta = COLUMN_META[col];
-          const columnCards = grouped[col];
+          const columnCards = col === 'in_progress'
+            ? [...grouped.in_progress, ...grouped.review, ...grouped.blocked]
+            : grouped[col];
           const isDropActive = dropColumn === col;
           const unblockedReadyCount =
             col === 'ready'
@@ -268,11 +306,13 @@ export function OpsBoard({
                     className="mt-0.5 text-[10px] text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
-                    {meta.subtitle}
+                    {col === 'in_progress'
+                      ? `${grouped.in_progress.length} active · ${grouped.review.length} in review · ${grouped.blocked.length} blocked`
+                      : meta.subtitle}
                   </p>
                 </div>
 
-                {col === 'ready' && (
+                {col === 'backlog' && (
                   <button
                     type="button"
                     onClick={onOpenNewCard}
@@ -304,12 +344,9 @@ export function OpsBoard({
                       <OpsCardSurface
                         key={card.id}
                         card={card}
-                        column={col}
-                        agent={
-                          card.active_lease_agent_id
-                            ? agentById.get(card.active_lease_agent_id) ?? null
-                            : null
-                        }
+                        column={card.column === 'review' || card.column === 'blocked' ? card.column : col}
+                        agentName={card.active_lease_agent_id ? nameOf(card.active_lease_agent_id) : null}
+                        progress={progress.get(card.id)}
                         nowMs={nowMs}
                         rgbFringe={rgbFringe}
                         animateDoneOnMount={animateDoneOnMount}
@@ -331,7 +368,7 @@ export function OpsBoard({
                           }
                         }}
                         onDragEnd={handleDragEnd}
-                        onDrop={(e) => handleCardDrop(e, col, index)}
+                        onDrop={(e) => handleCardDrop(e, col, Math.min(index, grouped[col].length))}
                       />
                     );
                   })
@@ -341,6 +378,7 @@ export function OpsBoard({
           );
         })}
       </div>
+      </div>
     </div>
   );
 }
@@ -348,7 +386,8 @@ export function OpsBoard({
 function OpsCardSurface({
   card,
   column,
-  agent,
+  agentName,
+  progress,
   nowMs,
   rgbFringe,
   animateDoneOnMount,
@@ -367,7 +406,8 @@ function OpsCardSurface({
 }: {
   card: BoardCardView & WorkMetricsCardInput;
   column: OpsBoardColumn;
-  agent: AgentIdentity | null;
+  agentName: string | null;
+  progress: AgentProgress | undefined;
   nowMs: number;
   rgbFringe: boolean;
   animateDoneOnMount: boolean;
@@ -504,6 +544,14 @@ function OpsCardSurface({
         </span>
       </div>
 
+      {(column === 'review' || column === 'blocked' || card.requires_approval) && (
+        <div className="mt-2 flex items-center gap-1 text-[11px] font-semibold"
+          style={{ color: column === 'blocked' ? COLUMN_META.blocked.accent : COLUMN_META.review.accent }}>
+          {column === 'blocked' ? <Lock size={12} /> : <ShieldCheck size={12} />}
+          {column === 'blocked' ? 'Blocked' : column === 'review' ? 'In review'
+            : column === 'done' ? 'Human approval recorded' : 'Human approval required'}
+        </div>
+      )}
       <h3 className="mt-2 line-clamp-2 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)]">
         {card.title}
       </h3>
@@ -560,7 +608,7 @@ function OpsCardSurface({
         </div>
       )}
 
-      {column === 'in_progress' && (
+      {(column === 'in_progress' || ((column === 'review' || column === 'blocked') && agentName)) && (
         <div
           className="mt-2.5 space-y-1.5 text-[10px]"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
@@ -568,8 +616,8 @@ function OpsCardSurface({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
               <Bot className="h-3 w-3 shrink-0 text-[var(--bh-dept-core)]" />
-              <span className="truncate">
-                {agent?.display_name ?? card.active_lease_agent_id ?? 'unassigned'}
+              <span className="truncate" title={card.active_lease_agent_id ?? undefined}>
+                {countdown?.expired ? `Expired · ${agentName ?? 'unassigned'}` : agentName ?? 'unassigned'}
               </span>
             </span>
 
@@ -592,6 +640,21 @@ function OpsCardSurface({
             )}
           </div>
 
+          {progress && !countdown?.expired && (
+            <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
+              <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>{progress.summary}</p>
+              {progress.percent !== null && (
+                <div className="flex items-center gap-2">
+                  <progress aria-label={`Progress on ${card.id}`} value={progress.percent} max={100}
+                    className="h-1 min-w-0 flex-1 accent-[#2bb3a3]" />
+                  <span>{progress.percent}%</span>
+                </div>
+              )}
+              <time dateTime={progress.at} title={progress.at}>
+                Updated {new Date(progress.at).toLocaleTimeString()}
+              </time>
+            </div>
+          )}
           {card.latest_artifact && (
             <div className="flex items-center gap-1.5 truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-1 text-[var(--bh-text-secondary)]">
               <FileCode2 className="h-3 w-3 shrink-0 text-[var(--bh-dept-release)]" />
@@ -601,7 +664,7 @@ function OpsCardSurface({
             </div>
           )}
 
-          <WorkMetricsBadge card={metricsCard} compact />
+          {column === 'in_progress' && <WorkMetricsBadge card={metricsCard} compact />}
         </div>
       )}
 

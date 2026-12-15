@@ -346,6 +346,21 @@ describe('3-plane 2:1 isometric office props (iso-props)', () => {
     }
   });
 
+  it('animates each HQ exhibit while retaining the original equipment variants', () => {
+    for (const [type, variant] of [
+      ['qa_oscilloscope', 10], ['art_easel', 10], ['art_easel', 11], ['sound_turntable', 10],
+    ] as const) {
+      const frame = (style: number, tick: number) => {
+        const canvas = createAuditedIsoCanvas(260, 220);
+        renderIsoProp(canvas.ctx, type, 1, 1, 130, 90, tick, { variant: style });
+        canvas.assertAllInBounds();
+        return canvas.snapshot();
+      };
+      expect(frame(variant, 0)).not.toBe(frame(variant, 9));
+      expect(frame(variant, 0)).not.toBe(frame(0, 0));
+    }
+  });
+
   it('splits workstation_dual and lounge_couch into back/front passes with ordered IsoSeatAnchor', () => {
     const deskAnchor = getIsoSeatAnchor('workstation_dual', 4, 2);
     expect(deskAnchor).not.toBeNull();

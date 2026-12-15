@@ -231,7 +231,7 @@ function createEmptySnapshot(): BoardSnapshotOutput {
 }
 
 describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability, BFS routing & interpolation', () => {
-  it('builds IsoStudioLayout walkability grid blocking perimeter, solid props, and non-doorway partition edges', () => {
+  it('builds IsoStudioLayout walkability grid with a clear shared aisle', () => {
     const isoScene = createDefaultIsoStudioSceneLayout();
     const grid = buildIsoWalkableGrid(isoScene);
 
@@ -245,34 +245,24 @@ describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability,
     expect(isTileWalkable(grid, 8, 0)).toBe(false);
     expect(isTileWalkable(grid, 8, 13)).toBe(false);
 
-    // Central corridor (y=7) is open across interior width
-    for (let tx = 1; tx <= 16; tx += 1) {
-      expect(isTileWalkable(grid, tx, 7)).toBe(true);
+    for (let tx = 2; tx < 16; tx += 1) {
+      expect(canTraverseStep(grid, { x: tx, y: 9 }, { x: tx + 1, y: 9 })).toBe(true);
     }
 
-    // Low glass partitions block stepping across non-doorway edges while keeping doorways open
-    expect(canTraverseStep(grid, { x: 2, y: 6 }, { x: 2, y: 7 })).toBe(false);
-    expect(canTraverseStep(grid, { x: 3, y: 6 }, { x: 3, y: 7 })).toBe(true);
-    expect(canTraverseStep(grid, { x: 4, y: 6 }, { x: 4, y: 7 })).toBe(true);
-    expect(canTraverseStep(grid, { x: 6, y: 5 }, { x: 7, y: 5 })).toBe(false);
-    expect(canTraverseStep(grid, { x: 9, y: 6 }, { x: 9, y: 7 })).toBe(true);
-    expect(canTraverseStep(grid, { x: 6, y: 7 }, { x: 6, y: 8 })).toBe(false);
-    expect(canTraverseStep(grid, { x: 9, y: 7 }, { x: 9, y: 8 })).toBe(true);
-
     // Solid props from ISO_PROP_CATALOG block their footprint, while walkable pendant lamps stay open
-    const coreDesk = isoScene.props.find((p) => p.id === 'core-desk-1')!;
+    const firstDesk = isoScene.props.find((p) => p.id === 'desk-1')!;
     expect(ISO_PROP_CATALOG.workstation_dual.walkable).toBe(false);
-    expect(isTileWalkable(grid, coreDesk.tileX, coreDesk.tileY)).toBe(false);
-    expect(isTileWalkable(grid, coreDesk.tileX + 1, coreDesk.tileY + 1)).toBe(false);
+    expect(isTileWalkable(grid, firstDesk.tileX, firstDesk.tileY)).toBe(false);
+    expect(isTileWalkable(grid, firstDesk.tileX + 1, firstDesk.tileY + 1)).toBe(false);
 
     const fridge = isoScene.props.find((p) => p.id === 'cafe-fridge')!;
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY)).toBe(false);
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY + 1)).toBe(false);
     expect(isTileWalkable(grid, fridge.tileX, fridge.tileY + 2)).toBe(true);
 
-    const coreLamp = isoScene.props.find((p) => p.id === 'core-lamp')!;
+    const tableLamp = isoScene.props.find((p) => p.id === 'table-light')!;
     expect(ISO_PROP_CATALOG.pendant_lamp.walkable).toBe(true);
-    expect(isTileWalkable(grid, coreLamp.tileX, coreLamp.tileY)).toBe(true);
+    expect(isTileWalkable(grid, tableLamp.tileX, tableLamp.tileY)).toBe(true);
 
     // Standalone IsoStudioLayout without props builds cleanly too
     const bareIso = createDefaultIsoStudioLayout();
@@ -281,39 +271,38 @@ describe('studio pathfinding: IsoStudioLayout & legacy StudioLayout walkability,
     expect(isTileWalkable(bareGrid, 0, 2)).toBe(false);
   });
 
-  it('finds shortest BFS paths through IsoStudioLayout doorways and resolves prop approach tiles', () => {
+  it('finds shortest BFS paths across the shared floor and resolves prop approach tiles', () => {
     const isoScene = createDefaultIsoStudioSceneLayout();
     const grid = buildIsoWalkableGrid(isoScene);
 
-    // Route from Core (2,5) to QA (10,4): must exit Core door (3..4,6->7) -> corridor y=7 -> QA opening (7..11,7->6)
-    const coreToQa = findGridPath(grid, { x: 2, y: 5 }, { x: 10, y: 4 });
-    expect(coreToQa.length).toBeGreaterThan(8);
-    expect(coreToQa[0]).toEqual({ x: 2, y: 5 });
-    expect(coreToQa[coreToQa.length - 1]).toEqual({ x: 10, y: 4 });
-    expect(coreToQa.some((pt) => pt.y === 7)).toBe(true);
+    // The aisle connects both desk banks directly, without detouring to a door.
+    const acrossStudio = findGridPath(grid, { x: 2, y: 4 }, { x: 10, y: 4 });
+    expect(acrossStudio).toHaveLength(9);
+    expect(acrossStudio[0]).toEqual({ x: 2, y: 4 });
+    expect(acrossStudio.at(-1)).toEqual({ x: 10, y: 4 });
 
-    for (let i = 1; i < coreToQa.length; i += 1) {
-      const prev = coreToQa[i - 1]!;
-      const step = coreToQa[i]!;
+    for (let i = 1; i < acrossStudio.length; i += 1) {
+      const prev = acrossStudio[i - 1]!;
+      const step = acrossStudio[i]!;
       expect(isTileWalkable(grid, step.x, step.y)).toBe(true);
       expect(Math.abs(step.x - prev.x) + Math.abs(step.y - prev.y)).toBe(1);
       expect(canTraverseStep(grid, prev, step)).toBe(true);
     }
 
-    // Approach cafe-fridge (6,8) -> front tile (6,10)
+    // Approach cafe-fridge (6,10) -> front tile (6,12)
     const fridge = isoScene.props.find((p) => p.id === 'cafe-fridge')!;
     const fridgeApproach = resolveIsoPropApproachTile(grid, fridge);
-    expect(fridgeApproach).toEqual({ x: 6, y: 10 });
-    const coreToFridge = findGridPath(grid, { x: 2, y: 5 }, fridgeApproach!);
-    expect(coreToFridge.length).toBeGreaterThan(8);
-    expect(coreToFridge[coreToFridge.length - 1]).toEqual({ x: 6, y: 10 });
+    expect(fridgeApproach).toEqual({ x: 6, y: 12 });
+    const toFridge = findGridPath(grid, { x: 12, y: 9 }, fridgeApproach!);
+    expect(toFridge.length).toBeGreaterThan(8);
+    expect(toFridge[toFridge.length - 1]).toEqual({ x: 6, y: 12 });
 
-    // Approach workstation_dual core-desk-1 (1,2) -> front chair tile (2,4)
-    const coreDesk = isoScene.props.find((p) => p.id === 'core-desk-1')!;
-    expect(resolveIsoPropApproachTile(grid, coreDesk)).toEqual({ x: 2, y: 4 });
+    // Approach workstation_dual desk-1 (2,2) -> front chair tile (3,4)
+    const firstDesk = isoScene.props.find((p) => p.id === 'desk-1')!;
+    expect(resolveIsoPropApproachTile(grid, firstDesk)).toEqual({ x: 3, y: 4 });
 
     // Blocked goal safely routes to nearest reachable neighbor
-    const toBlockedDesk = findGridPath(grid, { x: 3, y: 5 }, { x: 1, y: 2 });
+    const toBlockedDesk = findGridPath(grid, { x: 3, y: 5 }, { x: 2, y: 2 });
     expect(toBlockedDesk.length).toBeGreaterThan(1);
     const arrival = toBlockedDesk[toBlockedDesk.length - 1]!;
     expect(isTileWalkable(grid, arrival.x, arrival.y)).toBe(true);
@@ -365,7 +354,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
 
     sim.setShowDemoCrew(true);
     expect(sim.getShowDemoCrew()).toBe(true);
-    expect(sim.getActors()).toHaveLength(5);
+    expect(sim.getActors()).toHaveLength(7);
 
     sim.setShowDemoCrew(false);
     expect(sim.getShowDemoCrew()).toBe(false);
@@ -377,7 +366,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
 
     const actors = sim.getActors();
-    expect(actors.length).toBeGreaterThanOrEqual(5);
+    expect(actors).toHaveLength(7);
     const depts = new Set(actors.map((a) => a.departmentId));
     expect(depts.has('core')).toBe(true);
     expect(depts.has('qa')).toBe(true);
@@ -399,21 +388,21 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     }
   });
 
-  it('executes back-to-front Painter Sort ordering across partitions, props, and avatars', () => {
+  it('executes back-to-front Painter Sort ordering across desks, props, and avatars', () => {
     const sim = new StudioSimulation({ walkTilesPerTick: 1, showDemoCrew: true });
     sim.sync({ snapshot: createEmptySnapshot(), agents: [], cards: [] });
     sim.step(30);
 
     // Verify depth keys strictly enforce back-to-front ordering along (gx + gy)
-    const backPartition = sim.layout.partitions.find((p) => p.id === 'part-core-front-left')!;
-    const frontProp = sim.layout.props.find((p) => p.id === 'ops-desk-1')!;
+    const backDesk = sim.layout.props.find((p) => p.id === 'desk-1')!;
+    const frontProp = sim.layout.props.find((p) => p.id === 'desk-8')!;
     const frontPropKey = computeIsoDepthKey(
       frontProp.tileX,
       frontProp.tileY,
       ISO_PROP_CATALOG[frontProp.propType].footprintW,
       ISO_PROP_CATALOG[frontProp.propType].footprintD,
     );
-    expect(frontPropKey).toBeGreaterThan(backPartition.depthKey);
+    expect(frontPropKey).toBeGreaterThan(computeIsoDepthKey(backDesk.tileX, backDesk.tileY, 2, 2));
 
     // Track draw-order across Pass 1..4 without breaking getter/setter descriptors
     const drawOrder: string[] = [];
@@ -527,7 +516,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
         id: 'agent-idle',
         display_name: 'Kai · Cafe',
         department_id: 'sound',
-        seat_id: 'sound-desk-1',
+        seat_id: 'desk-5',
         avatar_seed: 'kai-idle',
         avatar_config_json: '{}',
         status: 'idle',
@@ -539,7 +528,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
         id: 'agent-worker',
         display_name: 'Ada · Core',
         department_id: 'core',
-        seat_id: 'core-desk-1',
+        seat_id: 'desk-1',
         avatar_seed: 'ada-worker',
         avatar_config_json: '{}',
         status: 'working',
@@ -551,7 +540,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
         id: 'agent-blocked',
         display_name: 'Lin · QA',
         department_id: 'qa',
-        seat_id: 'qa-desk-1',
+        seat_id: 'desk-3',
         avatar_seed: 'lin-blocked',
         avatar_config_json: '{}',
         status: 'blocked',
@@ -627,13 +616,13 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(sim.getActor('agent-worker')?.latestArtifact?.id).toBe('art_101');
     expect(sim.getActor('agent-worker')?.activeLease?.lease_token).toBe(3);
 
-    // Step until worker sits at core-desk-1 and idle agent reaches cafe-fridge
-    sim.step(28);
+    // Step until worker sits at desk-1 and idle agent reaches cafe-fridge
+    sim.step(18);
 
     const workerAtDesk = sim.getActor('agent-worker')!;
     expect(['type', 'read']).toContain(workerAtDesk.state);
     expect(workerAtDesk.direction).toBe('up');
-    expect(sim.getActivePropIds().has('core-desk-1')).toBe(true);
+    expect(sim.getActivePropIds().has('desk-1')).toBe(true);
 
     const idleAtFridge = sim.getActor('agent-idle')!;
     expect(idleAtFridge.targetPropId).toBe('cafe-fridge');
@@ -730,7 +719,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
         agentId: firstActor.agentId,
       });
 
-      const whiteboard = sim.layout.props.find((p) => p.id === 'ops-whiteboard')!;
+      const whiteboard = sim.layout.props.find((p) => p.id === 'sketches')!;
       const wbCenter = gridToIso(
         (whiteboard.tileX + 1.0) * scale,
         (whiteboard.tileY + 0.5) * scale,
@@ -748,7 +737,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       expect(Math.floor(backCheck.gx / scale)).toBe(whiteboard.tileX + 1);
       expect(sim.hitTestAtPoint(wbCenter.sx, wbCenter.sy, { scale })).toEqual({
         type: 'prop',
-        propId: 'ops-whiteboard',
+        propId: 'sketches',
       });
 
       // Empty outer void returns null
@@ -760,7 +749,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     const sim = new StudioSimulation({ walkTilesPerTick: 1 });
     const emptySnapshot = createEmptySnapshot();
 
-    // 1 active PM from snapshot.active_agents -> 1 actor, prioritized onto core-desk-1
+    // 1 active PM from snapshot.active_agents -> 1 actor, at desk-1
     sim.sync({
       snapshot: {
         ...emptySnapshot,
@@ -781,7 +770,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     const pmOnly = sim.getActor('pm-coord')!;
     expect(pmOnly.role).toBe('pm');
     expect(pmOnly.harness).toBe('antigravity');
-    expect(pmOnly.seatId).toBe('core-desk-1');
+    expect(pmOnly.seatId).toBe('desk-1');
 
     // Scale dynamically to PM + 3 subagents = 4 actors with distinct seats
     sim.sync({
@@ -830,10 +819,10 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
 
     const fourActors = sim.getActors();
     expect(fourActors).toHaveLength(4);
-    expect(sim.getActor('pm-coord')?.seatId).toBe('core-desk-1');
-    expect(sim.getActor('sub-core')?.seatId).toBe('core-desk-2');
-    expect(sim.getActor('sub-qa')?.seatId).toBe('qa-desk-1');
-    expect(sim.getActor('sub-art')?.seatId).toBe('art-desk-1');
+    expect(sim.getActor('pm-coord')?.seatId).toBe('desk-1');
+    expect(sim.getActor('sub-core')?.seatId).toBe('desk-2');
+    expect(sim.getActor('sub-qa')?.seatId).toBe('desk-3');
+    expect(sim.getActor('sub-art')?.seatId).toBe('desk-4');
     expect(sim.getActor('sub-core')?.role).toBe('subagent');
     expect(sim.getActor('sub-core')?.harness).toBe('claude');
     expect(sim.getActor('sub-qa')?.harness).toBe('codex');
@@ -848,11 +837,35 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(audited.fillRectCalls.some((c) => c.fillStyle === '#ffd382')).toBe(true);
   });
 
+  it('shares all eight workstations regardless of role and keeps seats stable on roster reorder', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 1 });
+    const roster: BoardSnapshotOutput['active_agents'] = Array.from({ length: 8 }, (_, i) => ({
+      id: `member-${i}`,
+      display_name: `Member ${i}`,
+      department_id: 'art',
+      status: 'working',
+      current_card_id: null,
+      role: i === 7 ? 'pm' : 'subagent',
+      harness: 'codex',
+    }));
+    sim.sync({ snapshot: { ...createEmptySnapshot(), active_agents: roster } });
+    sim.step(40);
+    const seats = sim.getActors().map((actor) => actor.seatId);
+    expect(new Set(seats).size).toBe(8);
+    expect(sim.getActors().every((actor) => actor.seated)).toBe(true);
+    expect(sim.getActor('member-7')?.seatId).toBe('desk-8');
+
+    sim.sync({ snapshot: { ...createEmptySnapshot(), active_agents: [...roster].reverse() } });
+    for (const [index, member] of roster.entries()) {
+      expect(sim.getActor(member.id)?.seatId).toBe(`desk-${index + 1}`);
+    }
+  });
+
   it('sandwiches seated working avatar between workstation_dual back and front in Painter Sort order', () => {
     const sim = new StudioSimulation({ walkTilesPerTick: 1 });
-    const coreDesk = sim.layout.props.find((p) => p.id === 'core-desk-1')!;
-    const expectedAnchor = getIsoSeatAnchor('workstation_dual', coreDesk.tileX, coreDesk.tileY)!;
-    const keys = getIsoPropDepthKeys('workstation_dual', coreDesk.tileX, coreDesk.tileY);
+    const firstDesk = sim.layout.props.find((p) => p.id === 'desk-1')!;
+    const expectedAnchor = getIsoSeatAnchor('workstation_dual', firstDesk.tileX, firstDesk.tileY)!;
+    const keys = getIsoPropDepthKeys('workstation_dual', firstDesk.tileX, firstDesk.tileY);
 
     sim.sync({
       snapshot: {
@@ -880,7 +893,7 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(seatedActor.depthKey).toBeGreaterThan(keys.backDepth);
     expect(seatedActor.depthKey).toBeLessThan(keys.frontDepth);
 
-    // Verify exact Canvas 2D draw sequence at core-desk-1: back -> avatar -> front
+    // Verify exact Canvas 2D draw sequence at desk-1: back -> avatar -> front
     const metrics = sim.getMetrics({ scale: 1 });
     const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
     const baseCtx = audited.ctx;
@@ -894,15 +907,15 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       metrics.originY,
     );
     const deskMonitorPt = gridToIso(
-      coreDesk.tileX + 0.5,
-      coreDesk.tileY + 0.25,
+      firstDesk.tileX + 0.5,
+      firstDesk.tileY + 0.25,
       20,
       metrics.originX,
       metrics.originY,
     );
     const chairBackRimPt = gridToIso(
-      coreDesk.tileX + 0.9,
-      coreDesk.tileY + 1.53,
+      firstDesk.tileX + 0.9,
+      firstDesk.tileY + 1.53,
       12,
       metrics.originX,
       metrics.originY,
@@ -1102,9 +1115,12 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     const qaWidth = measurePillWidthForAgent('qa-verifier');
     const customWidth = measurePillWidthForAgent('alex-researcher');
 
-    // PM crown + PM (no duplicate 'PM PM') is compact; dynamic width scales with full word length
-    expect(pmWidth).toBe(17);
-    expect(qaWidth).toBe(11);
+    expect(sim.getActor('pm-overlord')?.displayName).toBe('Atlas');
+    expect(sim.getActor('qa-verifier')?.displayName).toBe('Lin');
+    expect(formatAgentNameplateLabel('Raven', 'qa-verifier')).toBe('RAVEN');
+    // Crown + PM + ATLAS, and LIN without the PM prefix.
+    expect(pmWidth).toBe(41);
+    expect(qaWidth).toBe(15);
     expect(customWidth).toBeGreaterThan(qaWidth);
     expect(customWidth).toBe(63);
 

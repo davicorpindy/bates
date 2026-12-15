@@ -38,7 +38,7 @@ import {
   type BoardCardView,
   type CreateCardPayload,
   DEFAULT_OPERATOR_ACTOR,
-  OPS_BOARD_COLUMNS,
+  CARD_STATES,
   type OpsBoardColumn,
   type ReviewCardResponse,
   buildProjectScopedUrl,
@@ -63,6 +63,7 @@ import {
 
 export interface CardModalProps {
   card: BoardCardView & WorkMetricsCardInput;
+  agentNames?: ReadonlyMap<string, string>;
   receipts: ReadonlyArray<Receipt>;
   artifacts: ReadonlyArray<Artifact>;
   receiptsLoading?: boolean | undefined;
@@ -85,6 +86,7 @@ export interface CardModalProps {
   onRefreshReceipts?: ((cardId: string) => void) | undefined;
   onSelectCardId?: ((cardId: string) => void) | undefined;
   onCardUpdated?: ((card: BoardCardView, event?: EventRecord) => void) | undefined;
+  onPreviewReview?: (card: BoardCardView, decision: 'approve' | 'deny', note?: string) => Promise<void>;
   onReviewSubmitted?: ((result: ReviewCardResponse) => void) | undefined;
   onRefreshBoard?: (() => Promise<void> | void) | undefined;
   onAuthRequired?: ((notice: string) => void) | undefined;
@@ -146,8 +148,23 @@ function CommentActorIcon({ actorType }: { actorType: CardComment['author_type']
   }
 }
 
+function ApprovalOption({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2 text-xs text-[var(--bh-text-primary)]">
+      <input type="checkbox" className="mt-0.5 accent-[#2bb3a3]" checked={checked}
+        onChange={event => onChange(event.target.checked)} />
+      <span>Require human approval
+        <span className="mt-1 block text-[11px] text-[var(--bh-text-secondary)]">
+          Pause for review before this card can move to Done.
+        </span>
+      </span>
+    </label>
+  );
+}
+
 export function CardModal({
   card,
+  agentNames,
   receipts,
   artifacts,
   receiptsLoading = false,
@@ -165,12 +182,14 @@ export function CardModal({
   onRefreshReceipts,
   onSelectCardId,
   onCardUpdated,
+  onPreviewReview,
   onReviewSubmitted,
   onRefreshBoard,
   onAuthRequired,
 }: CardModalProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [descriptionTab, setDescriptionTab] = useState<'write' | 'preview'>('write');
+  const [requiresApproval, setRequiresApproval] = useState(card.requires_approval === true);
   const [draftTitle, setDraftTitle] = useState(card.title);
   const [draftDescription, setDraftDescription] = useState(card.description);
   const [draftPriority, setDraftPriority] = useState<Priority>(card.priority);
@@ -204,6 +223,7 @@ export function CardModal({
   const [leaseConflict, setLeaseConflict] = useState(false);
 
   const syncDraftFromCard = useCallback((source: BoardCardView) => {
+    setRequiresApproval(source.requires_approval === true);
     setDraftTitle(source.title);
     setDraftDescription(source.description);
     setDraftPriority(source.priority);
@@ -297,7 +317,7 @@ export function CardModal({
   }, [card.department, departments, draftDepartment]);
 
   const editableColumns = useMemo<CardColumn[]>(() => {
-    const cols: CardColumn[] = [...OPS_BOARD_COLUMNS];
+    const cols: CardColumn[] = [...CARD_STATES];
     if (!cols.includes(card.column)) {
       cols.unshift(card.column);
     }
@@ -338,6 +358,11 @@ export function CardModal({
     setEditError(null);
     setEditConflict(false);
 
+    if (draftColumn === 'done' && card.column !== 'done' && (requiresApproval || card.requires_approval)) {
+      setEditError('Save your changes, then use Review and approve the card before moving it to Done.');
+      setSavingEdit(false);
+      return;
+    }
     if (isPreviewMode) {
       const updatedPreview: BoardCardView = {
         ...card,
@@ -349,6 +374,7 @@ export function CardModal({
         semver_bump: draftSemverBump,
         tags: parsedTags,
         column: draftColumn,
+        requires_approval: requiresApproval,
         version: card.version + 1,
         updated_at: new Date().toISOString(),
       };
@@ -374,6 +400,7 @@ export function CardModal({
               semver_bump: draftSemverBump,
               tags: parsedTags,
               column: draftColumn,
+              ...(requiresApproval !== (card.requires_approval === true) ? { requires_approval: requiresApproval } : {}),
             },
             projectId,
           ),
@@ -422,7 +449,12 @@ export function CardModal({
   };
 
   const handleSubmitReview = async (decision: 'approve' | 'deny') => {
-    if (isPreviewMode || submittingReview !== null) {
+    if (isPreviewMode) {
+      await onPreviewReview?.(card, decision, reviewNote.trim());
+      setReviewNote('');
+      return;
+    }
+    if (submittingReview !== null) {
       return;
     }
     const trimmedNote = reviewNote.trim();
@@ -452,7 +484,7 @@ export function CardModal({
           : [...prev, result.comment],
       );
       setReviewNote('');
-      const keepLease = result.card.column === 'in_progress';
+      const keepLease = result.card.column === 'in_progress' || result.card.column === 'review';
       const updatedView: BoardCardView = {
         ...result.card,
         blocked_by: card.blocked_by,
@@ -1048,6 +1080,7 @@ export function CardModal({
                 </label>
               </div>
 
+              <ApprovalOption checked={requiresApproval} onChange={setRequiresApproval} />
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -1160,7 +1193,7 @@ export function CardModal({
                   <textarea
                     rows={2}
                     value={reviewNote}
-                    disabled={isPreviewMode || submittingReview !== null}
+                    disabled={(isPreviewMode && !onPreviewReview) || submittingReview !== null}
                     onChange={(e) => setReviewNote(e.target.value)}
                     placeholder="Optional approval note or reason for denial (sent directly to agent inbox)..."
                     aria-label="Human review note"
@@ -1170,7 +1203,7 @@ export function CardModal({
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
-                      disabled={isPreviewMode || submittingReview !== null}
+                      disabled={(isPreviewMode && !onPreviewReview) || submittingReview !== null}
                       onClick={() => void handleSubmitReview('deny')}
                       className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-1.5 text-xs font-medium text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.24)] disabled:opacity-50"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
@@ -1181,7 +1214,7 @@ export function CardModal({
 
                     <button
                       type="button"
-                      disabled={isPreviewMode || submittingReview !== null}
+                      disabled={(isPreviewMode && !onPreviewReview) || submittingReview !== null}
                       onClick={() => void handleSubmitReview('approve')}
                       className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
@@ -1229,7 +1262,7 @@ export function CardModal({
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {OPS_BOARD_COLUMNS.map((col) => {
+                  {CARD_STATES.map((col) => {
                     const active = card.column === col;
                     return (
                       <button
@@ -1322,7 +1355,7 @@ export function CardModal({
                   <div className="flex items-center gap-2">
                     <KeyRound className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                     <span className="text-[var(--bh-text-primary)]">
-                      {card.lease.agent_id}
+                      <span title={card.lease.agent_id}>{agentNames?.get(card.lease.agent_id) ?? card.lease.agent_id}</span>
                     </span>
                     <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums">
                       fence #{String(card.lease.lease_token)}
@@ -1345,7 +1378,7 @@ export function CardModal({
               ) : (
                 <div className="text-[11px] text-[var(--bh-text-muted)]">
                   {card.active_lease_agent_id
-                    ? `Claimed by ${card.active_lease_agent_id}`
+                    ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? card.active_lease_agent_id}`
                     : 'No active lease'}
                 </div>
               )}
@@ -1696,7 +1729,8 @@ export function NewCardModal({
 }: NewCardModalProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [column, setColumn] = useState<CardColumn>('ready');
+  const [column, setColumn] = useState<CardColumn>('backlog');
+  const [requiresApproval, setRequiresApproval] = useState(false);
   const [priority, setPriority] = useState<Priority>('P1');
   const [department, setDepartment] = useState<string>('core');
   const [repo, setRepo] = useState('bureauhaus');
@@ -1733,6 +1767,7 @@ export function NewCardModal({
       title: title.trim(),
       description: description.trim(),
       column,
+      requires_approval: requiresApproval,
       priority,
       department: department.trim().length > 0 ? department.trim() : null,
       repo: repo.trim().length > 0 ? repo.trim() : null,
@@ -1828,7 +1863,7 @@ export function NewCardModal({
                 className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                {OPS_BOARD_COLUMNS.map((c) => (
+                {CARD_STATES.map((c) => (
                   <option key={c} value={c}>
                     {COLUMN_LABELS[c]}
                   </option>
@@ -1946,6 +1981,10 @@ export function NewCardModal({
               />
             </label>
           </div>
+          <ApprovalOption checked={requiresApproval} onChange={setRequiresApproval} />
+          {column === 'done' && requiresApproval && (
+            <p role="alert" className="text-xs text-[#e0a63e]">Choose an open state for a card requiring approval.</p>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-3">
@@ -1958,7 +1997,7 @@ export function NewCardModal({
           </button>
           <button
             type="submit"
-            disabled={submitting || title.trim().length === 0}
+            disabled={submitting || title.trim().length === 0 || (column === 'done' && requiresApproval)}
             className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />

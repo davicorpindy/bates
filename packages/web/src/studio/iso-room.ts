@@ -11,7 +11,6 @@ import type { RoomZone } from '@bureauhaus/core';
 import {
   ISO_HALF_H,
   ISO_HALF_W,
-  ISO_HALF_WALL_HEIGHT_PX,
   ISO_SLAB_DEPTH_PX,
   ISO_TILE_H,
   ISO_TILE_W,
@@ -19,7 +18,6 @@ import {
   ISO_WALL_THICKNESS_PX,
   type IsoBoxShade,
   type IsoCanvasContext,
-  computeIsoDepthKey,
   drawIsoDiamond,
   drawIsoExtrudedBox,
   drawIsoFloorLightPool,
@@ -36,12 +34,10 @@ import {
 import {
   type PixelBounds,
   STUDIO_PALETTE,
-  type StudioDepartmentId,
   type TimeOfDayLighting,
   clamp01,
   deriveThreePlaneShade,
   drawPixelRect,
-  getDepartmentRamp,
   hexWithAlpha,
   sampleBayer4x4,
 } from './palette.js';
@@ -126,7 +122,6 @@ export interface IsoPartitionSegment {
 
 export interface IsoSuiteSpec {
   readonly id: string;
-  readonly departmentId: StudioDepartmentId;
   readonly label: string;
   readonly zone: RoomZone;
   readonly floorStyle: StudioFloorStyle;
@@ -135,6 +130,7 @@ export interface IsoSuiteSpec {
     readonly style: StudioFloorStyle;
   } | undefined;
   readonly accentColor: string;
+  readonly additionalRugs?: readonly IsoRugSpec[];
   readonly rug?: IsoRugSpec | undefined;
   readonly doorways: readonly IsoDoorwaySpec[];
   readonly lightSources: readonly IsoLightSource[];
@@ -181,339 +177,63 @@ export interface IsoRoomRenderOptions {
   readonly paintBackdrop?: boolean | undefined;
 }
 
-interface PartitionBuildInput {
-  readonly id: string;
-  readonly roomId: string;
-  readonly orientation: IsoWallSide;
-  readonly gx: number;
-  readonly gy: number;
-  readonly lengthTiles: number;
-  readonly accentColor: string;
-  readonly neonBadge?: {
-    readonly text: string;
-    readonly offsetTile: number;
-    readonly color: string;
-  } | undefined;
-}
-
-function makePartitionSegment(input: PartitionBuildInput): IsoPartitionSegment {
-  const wTiles = input.orientation === 'NW' ? input.lengthTiles : 0.25;
-  const dTiles = input.orientation === 'NE' ? input.lengthTiles : 0.25;
-  return {
-    id: input.id,
-    roomId: input.roomId,
-    orientation: input.orientation,
-    gx: input.gx,
-    gy: input.gy,
-    lengthTiles: input.lengthTiles,
-    heightPx: ISO_HALF_WALL_HEIGHT_PX,
-    thicknessPx: 4,
-    accentColor: input.accentColor,
-    neonBadge: input.neonBadge,
-    depthKey: computeIsoDepthKey(input.gx, input.gy, wTiles, dTiles, ISO_HALF_WALL_HEIGHT_PX),
-  };
-}
+// Shared by the furniture and light passes so monitors never drift from desks.
+export const STUDIO_DESKS: readonly (readonly [number, number])[] = [
+  [2, 2], [10, 2], [2, 6], [12, 6],
+  [4, 2], [12, 2], [4, 6], [14, 6],
+];
 
 export function createDefaultIsoStudioLayout(): IsoStudioLayout {
-  const coreRamp = getDepartmentRamp('core');
-  const qaRamp = getDepartmentRamp('qa');
-  const artRamp = getDepartmentRamp('art');
-  const soundRamp = getDepartmentRamp('sound');
-  const loungeRamp = getDepartmentRamp('lounge');
-  const releaseRamp = getDepartmentRamp('release');
+  const lightSources: IsoLightSource[] = STUDIO_DESKS.map(([x, y], i) => ({
+    id: `monitor-${i + 1}`,
+    kind: 'monitor',
+    roomId: 'studio',
+    gx: x + 1,
+    gy: y + 0.35,
+    rxTiles: 1.15,
+    ryTiles: 1.15,
+    color: STUDIO_PALETTE.screen.cyan,
+    baseAlpha: 0.28,
+  }));
+  lightSources.push(
+    {
+      id: 'table-light', kind: 'pendant', roomId: 'studio',
+      gx: 8.5, gy: 8.5, rxTiles: 2.5, ryTiles: 2.2,
+      color: '#ffd382', baseAlpha: 0.42,
+    },
+    {
+      id: 'cafe-fridge', kind: 'fridge', roomId: 'studio',
+      gx: 6.5, gy: 11.2, rxTiles: 1.15, ryTiles: 1.15,
+      color: STUDIO_PALETTE.fridgeGlow.light, baseAlpha: 0.38,
+    },
+  );
 
-  const coreLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-core',
-      kind: 'pendant',
-      roomId: 'core',
-      gx: 5.5,
-      gy: 4.5,
-      rxTiles: 1.85,
-      ryTiles: 1.85,
-      color: '#ffd382',
-      baseAlpha: 0.34,
+  const rooms: IsoSuiteSpec[] = [{
+    id: 'studio',
+    label: 'Studio',
+    zone: { x: 1, y: 1, width: 16, height: 12, floor_style: 'warm_oak_planks', sign_label: 'Studio' },
+    floorStyle: 'warm_oak_planks',
+    accentColor: '#e8ae70',
+    rug: {
+      gx: 6.5, gy: 4.5, wTiles: 5, dTiles: 5,
+      primaryColor: '#193843', borderColor: '#bf9568',
     },
-    {
-      id: 'iso-mon-core-1',
-      kind: 'monitor',
-      roomId: 'core',
-      gx: 2.0,
-      gy: 2.35,
-      rxTiles: 1.05,
-      ryTiles: 1.05,
-      color: coreRamp.base,
-      baseAlpha: 0.3,
-    },
-    {
-      id: 'iso-mon-core-2',
-      kind: 'monitor',
-      roomId: 'core',
-      gx: 4,
-      gy: 2.35,
-      rxTiles: 1.05,
-      ryTiles: 1.05,
-      color: STUDIO_PALETTE.screen.cyan,
-      baseAlpha: 0.28,
-    },
-  ];
-
-  const qaLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-qa',
-      kind: 'pendant',
-      roomId: 'qa',
-      gx: 10.5,
-      gy: 4.5,
-      rxTiles: 1.65,
-      ryTiles: 1.65,
-      color: '#ffd382',
-      baseAlpha: 0.32,
-    },
-    {
-      id: 'iso-mon-qa',
-      kind: 'monitor',
-      roomId: 'qa',
-      gx: 8,
-      gy: 3.35,
-      rxTiles: 1.05,
-      ryTiles: 1.05,
-      color: qaRamp.base,
-      baseAlpha: 0.3,
-    },
-  ];
-
-  const artLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-art',
-      kind: 'pendant',
-      roomId: 'art',
-      gx: 13.5,
-      gy: 5.5,
-      rxTiles: 1.65,
-      ryTiles: 1.65,
-      color: '#ffd382',
-      baseAlpha: 0.32,
-    },
-    {
-      id: 'iso-mon-art',
-      kind: 'monitor',
-      roomId: 'art',
-      gx: 15,
-      gy: 3.35,
-      rxTiles: 1.05,
-      ryTiles: 1.05,
-      color: artRamp.base,
-      baseAlpha: 0.3,
-    },
-  ];
-
-  const soundLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-sound',
-      kind: 'pendant',
-      roomId: 'sound',
-      gx: 4.5,
-      gy: 11.5,
-      rxTiles: 1.6,
-      ryTiles: 1.6,
-      color: '#ffd382',
-      baseAlpha: 0.32,
-    },
-    {
-      id: 'iso-mon-sound',
-      kind: 'monitor',
-      roomId: 'sound',
-      gx: 3,
-      gy: 9.35,
-      rxTiles: 1.05,
-      ryTiles: 1.05,
-      color: soundRamp.base,
-      baseAlpha: 0.32,
-    },
-  ];
-
-  const cafeLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-cafe-1',
-      kind: 'pendant',
-      roomId: 'cafe',
-      gx: 8.5,
-      gy: 10.5,
-      rxTiles: 1.55,
-      ryTiles: 1.55,
-      color: '#ffc973',
-      baseAlpha: 0.34,
-    },
-    {
-      id: 'iso-lamp-cafe-2',
-      kind: 'pendant',
-      roomId: 'cafe',
-      gx: 10.5,
-      gy: 10.5,
-      rxTiles: 1.6,
-      ryTiles: 1.6,
-      color: '#ffd68c',
-      baseAlpha: 0.34,
-    },
-    {
-      id: 'cafe-fridge',
-      kind: 'fridge',
-      roomId: 'cafe',
-      gx: 6.5,
-      gy: 9.2,
-      rxTiles: 1.15,
-      ryTiles: 1.15,
-      color: STUDIO_PALETTE.fridgeGlow.light,
-      baseAlpha: 0.38,
-    },
-  ];
-
-  const opsLights: IsoLightSource[] = [
-    {
-      id: 'iso-lamp-ops',
-      kind: 'pendant',
-      roomId: 'ops',
-      gx: 14.5,
-      gy: 11.5,
-      rxTiles: 1.65,
-      ryTiles: 1.65,
-      color: '#ffd382',
-      baseAlpha: 0.32,
-    },
-    {
-      id: 'iso-mon-ops',
-      kind: 'monitor',
-      roomId: 'ops',
-      gx: 13,
-      gy: 9.35,
-      rxTiles: 1.1,
-      ryTiles: 1.1,
-      color: releaseRamp.base,
-      baseAlpha: 0.3,
-    },
-  ];
-
-  const rooms: IsoSuiteSpec[] = [
-    {
-      id: 'core',
-      departmentId: 'core',
-      label: 'CORE',
-      zone: { x: 1, y: 1, width: 6, height: 6, floor_style: 'warm_oak_planks', sign_label: 'CORE' },
-      floorStyle: 'warm_oak_planks',
-      accentColor: coreRamp.base,
-      rug: {
-        gx: 1.25,
-        gy: 2.75,
-        wTiles: 4.5,
-        dTiles: 2.75,
-        primaryColor: '#192a2f',
-        borderColor: coreRamp.shadow,
-      },
-      doorways: [{ startTile: 3, widthTiles: 2 }],
-      lightSources: coreLights,
-    },
-    {
-      id: 'qa',
-      departmentId: 'qa',
-      label: 'QA',
-      zone: { x: 7, y: 1, width: 5, height: 6, floor_style: 'terrazzo_slate', sign_label: 'QA' },
-      floorStyle: 'terrazzo_slate',
-      accentColor: qaRamp.base,
-      rug: {
-        gx: 7.25,
-        gy: 3.25,
-        wTiles: 3.5,
-        dTiles: 2.5,
-        primaryColor: '#29241b',
-        borderColor: qaRamp.shadow,
-      },
-      doorways: [{ startTile: 7, widthTiles: 5 }],
-      lightSources: qaLights,
-    },
-    {
-      id: 'art',
-      departmentId: 'art',
-      label: 'ART',
-      zone: { x: 12, y: 1, width: 5, height: 6, floor_style: 'warm_oak_planks', sign_label: 'ART' },
-      floorStyle: 'warm_oak_planks',
-      accentColor: artRamp.base,
-      rug: {
-        gx: 13.25,
-        gy: 3.25,
-        wTiles: 3.5,
-        dTiles: 2.5,
-        primaryColor: '#332022',
-        borderColor: artRamp.shadow,
-      },
-      doorways: [{ startTile: 12, widthTiles: 5 }],
-      lightSources: artLights,
-    },
-    {
-      id: 'sound',
-      departmentId: 'sound',
-      label: 'SND',
-      zone: { x: 1, y: 8, width: 5, height: 5, floor_style: 'studio_concrete', sign_label: 'SND' },
-      floorStyle: 'studio_concrete',
-      accentColor: soundRamp.base,
-      rug: {
-        gx: 1.75,
-        gy: 9.5,
-        wTiles: 3,
-        dTiles: 2.75,
-        primaryColor: '#232038',
-        borderColor: soundRamp.shadow,
-      },
-      doorways: [{ startTile: 3, widthTiles: 3 }],
-      lightSources: soundLights,
-    },
-    {
-      id: 'cafe',
-      departmentId: 'lounge',
-      label: 'CAFE',
-      zone: { x: 6, y: 8, width: 6, height: 5, floor_style: 'checker_kitchen', sign_label: 'CAFE' },
-      floorStyle: 'checker_kitchen',
-      secondaryFloorSplit: { splitGx: 9, style: 'warm_oak_planks' },
-      accentColor: '#f2a85b',
-      rug: {
-        gx: 9,
-        gy: 8.75,
-        wTiles: 2.75,
-        dTiles: 3.5,
-        primaryColor: '#2e221d',
-        borderColor: loungeRamp.shadow,
-      },
-      doorways: [{ startTile: 9, widthTiles: 2 }],
-      lightSources: cafeLights,
-    },
-    {
-      id: 'ops',
-      departmentId: 'release',
-      label: 'OPS',
-      zone: { x: 12, y: 8, width: 5, height: 5, floor_style: 'terrazzo_slate', sign_label: 'OPS' },
-      floorStyle: 'terrazzo_slate',
-      accentColor: releaseRamp.base,
-      rug: {
-        gx: 12.25,
-        gy: 9.25,
-        wTiles: 3.25,
-        dTiles: 2.75,
-        primaryColor: '#1a2433',
-        borderColor: releaseRamp.shadow,
-      },
-      doorways: [{ startTile: 12, widthTiles: 3 }],
-      lightSources: opsLights,
-    },
-  ];
+    additionalRugs: [{
+      gx: 9.25, gy: 9.75, wTiles: 5.5, dTiles: 3,
+      primaryColor: '#683d3b', borderColor: '#e4a35b',
+    }],
+    doorways: [],
+    lightSources,
+  }];
 
   // Exterior-only panoramic windows strictly on NW (gy = 1) and NE (gx = 1) perimeter walls.
   const glazing = { sillPx: 10, heightPx: 32 };
   const windows: IsoWindowSpec[] = [
-    { id: 'win-core-ne', roomId: 'core', wall: 'NE', startTile: 1.5, lengthTiles: 5, ...glazing },
-    { id: 'win-core-nw', roomId: 'core', wall: 'NW', startTile: 1.5, lengthTiles: 3.5, ...glazing },
-    { id: 'win-qa-nw', roomId: 'qa', wall: 'NW', startTile: 7.25, lengthTiles: 3.25, ...glazing },
-    { id: 'win-art-nw', roomId: 'art', wall: 'NW', startTile: 12.25, lengthTiles: 3, ...glazing },
-    { id: 'win-sound-ne', roomId: 'sound', wall: 'NE', startTile: 8, lengthTiles: 3.125, ...glazing },
+    { id: 'win-core-ne', roomId: 'studio', wall: 'NE', startTile: 1.5, lengthTiles: 5, ...glazing },
+    { id: 'win-core-nw', roomId: 'studio', wall: 'NW', startTile: 1.5, lengthTiles: 3.5, ...glazing },
+    { id: 'win-qa-nw', roomId: 'studio', wall: 'NW', startTile: 7.25, lengthTiles: 3.25, ...glazing },
+    { id: 'win-art-nw', roomId: 'studio', wall: 'NW', startTile: 12.25, lengthTiles: 3, ...glazing },
+    { id: 'win-sound-ne', roomId: 'studio', wall: 'NE', startTile: 8, lengthTiles: 3.125, ...glazing },
   ];
 
   const acousticSlats: IsoAcousticSlatStrip[] = [
@@ -524,127 +244,9 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
     { wall: 'NE', startTile: 11.325, lengthTiles: 1.55 },
   ];
 
-  const wallSigns: IsoWallNeonSign[] = [
-    { wall: 'NW', startTile: 5.4, zBottomPx: 29, text: 'CORE', color: coreRamp.base },
-    { wall: 'NW', startTile: 11.04, zBottomPx: 29, text: 'QA', color: qaRamp.base },
-    { wall: 'NW', startTile: 15.66, zBottomPx: 29, text: 'ART', color: artRamp.base },
-    { wall: 'NE', startTile: 11.58, zBottomPx: 29, text: 'SND', color: soundRamp.base },
-  ];
-
-  const partitions: IsoPartitionSegment[] = [
-    // Upper suite cross-dividers
-    makePartitionSegment({
-      id: 'part-core-qa',
-      roomId: 'core',
-      orientation: 'NE',
-      gx: 7,
-      gy: 1.0,
-      lengthTiles: 4.25,
-      accentColor: coreRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-qa-art',
-      roomId: 'qa',
-      orientation: 'NE',
-      gx: 12,
-      gy: 1.0,
-      lengthTiles: 4.25,
-      accentColor: qaRamp.base,
-    }),
-
-    // Only the paired workbench has a front screen. QA and art open onto the hall.
-    makePartitionSegment({
-      id: 'part-core-front-left',
-      roomId: 'core',
-      orientation: 'NW',
-      gx: 1.0,
-      gy: 7.0,
-      lengthTiles: 2.0,
-      accentColor: coreRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-core-front-right',
-      roomId: 'core',
-      orientation: 'NW',
-      gx: 5.0,
-      gy: 7.0,
-      lengthTiles: 2.0,
-      accentColor: coreRamp.base,
-    }),
-
-    // Lower suite corridor-facing low glass edges (with open doorways)
-    makePartitionSegment({
-      id: 'part-sound-corridor-left',
-      roomId: 'sound',
-      orientation: 'NW',
-      gx: 1.0,
-      gy: 8.0,
-      lengthTiles: 2.0,
-      accentColor: soundRamp.base,
-    }),
-    makePartitionSegment({
-      id: 'part-cafe-corridor-left',
-      roomId: 'cafe',
-      orientation: 'NW',
-      gx: 6.0,
-      gy: 8.0,
-      lengthTiles: 3.0,
-      accentColor: '#f2a85b',
-    }),
-    makePartitionSegment({
-      id: 'part-cafe-corridor-right',
-      roomId: 'cafe',
-      orientation: 'NW',
-      gx: 11.0,
-      gy: 8.0,
-      lengthTiles: 1.0,
-      accentColor: '#f2a85b',
-    }),
-    makePartitionSegment({
-      id: 'part-ops-corridor-right',
-      roomId: 'ops',
-      orientation: 'NW',
-      gx: 15.0,
-      gy: 8.0,
-      lengthTiles: 2.0,
-      accentColor: releaseRamp.base,
-    }),
-
-    // Lower suite cross-dividers (with CAFE and OPS neon badges facing the viewer)
-    makePartitionSegment({
-      id: 'part-sound-cafe',
-      roomId: 'cafe',
-      orientation: 'NE',
-      gx: 6.0,
-      gy: 8.15,
-      lengthTiles: 3.25,
-      accentColor: '#f2a85b',
-      neonBadge: { text: 'CAFE', offsetTile: 1.0, color: '#f2a85b' },
-    }),
-    makePartitionSegment({
-      id: 'part-cafe-ops',
-      roomId: 'ops',
-      orientation: 'NE',
-      gx: 12.0,
-      gy: 8.15,
-      lengthTiles: 2.6,
-      accentColor: releaseRamp.base,
-      neonBadge: { text: 'OPS', offsetTile: 0.6, color: releaseRamp.base },
-    }),
-  ].sort((a, b) => a.depthKey - b.depthKey);
-
-  const lightSources = [
-    ...coreLights,
-    ...qaLights,
-    ...artLights,
-    ...soundLights,
-    ...cafeLights,
-    ...opsLights,
-  ];
-
   return {
     id: 'bureauhaus-iso-studio',
-    name: 'Bureauhaus Isometric Studio HQ',
+    name: 'Bureauhaus Creative HQ',
     widthTiles: ISO_STUDIO_WIDTH_TILES,
     heightTiles: ISO_STUDIO_HEIGHT_TILES,
     tileW: ISO_TILE_W,
@@ -653,19 +255,16 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
     interiorMaxGx: 17,
     interiorMinGy: 1,
     interiorMaxGy: 13,
+    // The entrance is part of the continuous floor, with no separate corridor.
     corridorZone: {
-      x: 1,
-      y: 7,
-      width: 16,
-      height: 1,
-      floor_style: 'terrazzo_slate',
-      sign_label: 'HALL',
+      x: 7, y: 9, width: 4, height: 1,
+      floor_style: 'warm_oak_planks', sign_label: 'Studio',
     },
     rooms,
     windows,
     acousticSlats,
-    wallSigns,
-    partitions,
+    wallSigns: [],
+    partitions: [],
     lightSources,
   };
 }
@@ -1358,7 +957,7 @@ export function renderIsoFloorAndShell(
     }
   }
 
-  // 4. Suite floors, department rugs, and doorway threshold indicators
+  // 4. Room floors, rugs, and doorway threshold indicators
   for (const room of layout.rooms) {
     const floorTop = gridToIso(room.zone.x * scale, room.zone.y * scale, 0, originX, originY);
     drawIsoDiamond(
@@ -1381,6 +980,9 @@ export function renderIsoFloorAndShell(
 
     if (room.rug) {
       renderIsoRug(ctx, room.rug, originX, originY, scale, bounds);
+    }
+    for (const rug of room.additionalRugs ?? []) {
+      renderIsoRug(ctx, rug, originX, originY, scale, bounds);
     }
 
     // Subtle doorway threshold glow strip on the corridor edge

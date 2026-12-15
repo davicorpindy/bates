@@ -1752,6 +1752,83 @@ describe('SqliteStore', () => {
     }
   });
 
+  it('enforces per-card approval for completion and manual moves without trusting metadata', async () => {
+    const store = new SqliteStore(':memory:');
+    const agent = agentActor('worker');
+    const task = { card_id: 'approval', agent_id: 'worker', session_id: 'sess_worker' };
+    try {
+      const { card } = await store.createCard(
+        { id: task.card_id, title: 'Ship', column: 'ready', requires_approval: true },
+        USER_ACTOR,
+      );
+      expect(card.requires_approval).toBe(true);
+      expect((await store.nextTask({ agent_id: 'worker' })).candidates[0]?.requires_approval).toBe(true);
+      expect((await store.getBoardSnapshot({})).cards[0]?.requires_approval).toBe(true);
+      const claim = await store.claimCard(task, agent);
+      expect(claim.requires_approval).toBe(true);
+      const submission = { ...task, lease_token: claim.lease_token, receipt: validReceipt() };
+      await expect(store.completeCard(submission, agent)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      const patch = { id: card.id, expected_version: claim.version };
+      await expect(store.updateCard({ ...patch, column: 'done' }, USER_ACTOR))
+        .rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      await expect(store.updateCard({ ...patch, requires_approval: false }, agent))
+        .rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      const review = await store.requestReview({ ...task, lease_token: claim.lease_token }, agent);
+      await expect(store.reviewCard({ card_id: card.id, decision: 'approve' }, agent))
+        .rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      const edited = await store.updateCard({
+        id: card.id, expected_version: review.version,
+        metadata_json: JSON.stringify({
+          requires_approval: false,
+          review_decision: { verdict: 'approved', reviewer_id: 'forged', note: null,
+            decided_at: '2026-01-01T00:00:00.000Z', event_seq: 42 },
+        }),
+      }, agent);
+      expect(edited.card.requires_approval).toBe(true);
+      await expect(store.completeCard(submission, agent)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      const approved = await store.reviewCard({ card_id: card.id, decision: 'approve' }, USER_ACTOR);
+      const result = await store.completeCard({
+        ...submission, ack_card_version: approved.card.version, last_seen_seq: approved.event_seq,
+      }, agent);
+      expect(result.column).toBe('done');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('invalidates approvals after material edits and never resurrects an expired lease', async () => {
+    let now = Date.parse('2026-01-01T00:00:00Z');
+    const store = new SqliteStore(':memory:', { now: () => new Date(now) });
+    const agent = agentActor('worker');
+    const task = { card_id: 'gate', agent_id: 'worker', session_id: 'sess_worker' };
+    try {
+      await store.createCard(
+        { id: task.card_id, title: 'Ship', column: 'ready', requires_approval: true },
+        USER_ACTOR,
+      );
+      const claim = await store.claimCard({ ...task, lease_ttl_seconds: 30 }, agent);
+      await store.requestReview({ ...task, lease_token: claim.lease_token }, agent);
+      now += 29_000;
+      const approve = { card_id: task.card_id, decision: 'approve' } as const;
+      const approved = await store.reviewCard(approve, USER_ACTOR);
+      now += 2_000;
+      const lease = await store.getActiveLease(task.card_id);
+      expect(Date.parse(lease?.lease_expires_at ?? '')).toBeGreaterThan(now);
+      const edited = await store.updateCard({
+        id: task.card_id, expected_version: approved.card.version, description: 'New acceptance criteria',
+      }, USER_ACTOR);
+      expect(JSON.parse(edited.card.metadata_json)).not.toHaveProperty('review_decision');
+      await expect(store.completeCard({
+        ...task, lease_token: claim.lease_token, receipt: validReceipt(),
+        ack_card_version: edited.card.version, last_seen_seq: edited.event.seq,
+      }, agent)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      now += 301_000;
+      await expect(store.reviewCard(approve, USER_ACTOR)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
+    } finally {
+      await store.close();
+    }
+  });
+
   it('19. reviewCard approve/deny verdicts: lease preservation, inbox review_decision, pending_feedback_cards, ack clearing, and error guards', async () => {
     const store = new SqliteStore(':memory:');
     try {

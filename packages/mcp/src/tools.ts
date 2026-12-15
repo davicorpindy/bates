@@ -40,6 +40,7 @@ export const PROJECT_MCP_TOOL_NAMES = [
 export const BUREAUHAUS_MCP_TOOL_NAMES = [
   ...MCP_TOOL_NAMES,
   ...PROJECT_MCP_TOOL_NAMES,
+  'pstack_skill',
 ] as const;
 
 export type McpProjectIdentity = {
@@ -1410,6 +1411,8 @@ export function registerBureauhausTools(
             ...(toolArgs.depends_on !== undefined
               ? { depends_on: toolArgs.depends_on }
               : {}),
+            ...(toolArgs.requires_approval !== undefined
+              ? { requires_approval: toolArgs.requires_approval } : {}),
             ...(toolArgs.tags !== undefined ? { tags: toolArgs.tags } : {}),
             ...(toolArgs.max_reclaims !== undefined
               ? { max_reclaims: toolArgs.max_reclaims }

@@ -95,6 +95,7 @@ COPY --from=build-backend --chown=node:node /app/packages/server/dist ./packages
 COPY --from=build-backend --chown=node:node /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build-web --chown=node:node /app/packages/web/dist-web ./packages/web/dist-web
 
+COPY --chown=node:node vendor/pstack ./vendor/pstack
 USER node
 VOLUME ["/data"]
 EXPOSE 8767

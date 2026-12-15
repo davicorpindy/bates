@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { runSkills } from './skills.js';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -122,6 +123,7 @@ const HELP_TEXT = [
   '  projects  Manage globally registered Bureauhaus projects',
   '  token     Print or rotate the local Bureauhaus bearer auth token',
   '  service   Manage the Bureauhaus OS background service (install, uninstall, restart, status)',
+  '  skills    list | install [name]  Local pstack skills',
   '  update    Check for or install Bureauhaus CLI/UI updates',
   '',
   'Options:',
@@ -1315,6 +1317,8 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
           cliEntryPath: resolveCliEntryPath(),
           staticDir: resolveAutoStaticDir(cwd),
         });
+      case 'skills':
+        return await runSkills(rest, cwd, stdout);
       case 'update':
         return await runUpdateCommand(rest, cwd, stdout, stderr);
       default:

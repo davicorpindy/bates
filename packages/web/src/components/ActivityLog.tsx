@@ -16,6 +16,7 @@ import {
 
 export interface ActivityLogProps {
   events: ReadonlyArray<EventRecord>;
+  agentNames?: ReadonlyMap<string, string>;
   connectionMode: ConnectionMode;
   latestEventSeq: number;
   collapsed: boolean;
@@ -70,6 +71,7 @@ function ActorIcon({ actorType }: { actorType: ActorType }) {
 
 export function ActivityLog({
   events,
+  agentNames,
   connectionMode,
   latestEventSeq,
   collapsed,
@@ -112,7 +114,7 @@ export function ActivityLog({
   return (
     <aside
       aria-label="Live Activity Log"
-      className="flex w-full shrink-0 flex-col border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-t-0 lg:border-l"
+      className="flex min-h-0 w-full shrink-0 flex-col max-lg:max-h-[28dvh] border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-t-0 lg:border-l"
     >
       <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
         <div className="flex items-center gap-2">
@@ -227,7 +229,9 @@ export function ActivityLog({
                       className="truncate text-[11px] font-medium text-[var(--bh-text-primary)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
-                      {event.actor_id}
+                      <span title={event.actor_id}>
+                        {event.actor_type === 'agent' ? agentNames?.get(event.actor_id) ?? event.actor_id : event.actor_id}
+                      </span>
                     </span>
                   </div>
 
