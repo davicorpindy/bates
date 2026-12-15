@@ -343,6 +343,35 @@ describe('ActivityLog review event rendering', () => {
     expect(markup).toContain('REVIEW DENIED');
     expect(markup).toContain('Denied t_094: Fix edge case');
     expect(markup).toContain('review → in_progress');
+
+    const agentEvent: EventRecord = {
+      seq: 103,
+      id: 'evt_agent_claim',
+      event_type: 'card.claimed',
+      entity_type: 'card',
+      entity_id: 't_095',
+      actor_type: 'agent',
+      actor_id: 'core-engineer',
+      agent_model: 'flash',
+      session_id: 'sess_agent_1',
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: '{}',
+      created_at: '2026-12-15T19:16:00.000Z',
+    };
+    const agentMarkup = renderToStaticMarkup(
+      createElement(ActivityLog, {
+        events: [agentEvent],
+        agentNames: new Map([['core-engineer', 'Ada']]),
+        connectionMode: 'live',
+        latestEventSeq: 103,
+        collapsed: false,
+        onToggleCollapse: () => undefined,
+        onSelectCardId: () => undefined,
+      }),
+    );
+    expect(agentMarkup).toContain('title="Ada · Core Engineer"');
   });
 });
 

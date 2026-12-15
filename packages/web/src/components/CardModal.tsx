@@ -57,6 +57,7 @@ import {
   sendCardFeedback,
   submitCardReview,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
 import {
@@ -1368,7 +1369,11 @@ export function CardModal({
                   <div className="flex items-center gap-2">
                     <KeyRound className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                     <span className="text-[var(--bh-text-primary)]">
-                      <span title={card.lease.agent_id}>{agentNames?.get(card.lease.agent_id) ?? card.lease.agent_id}</span>
+                      <span
+                        title={`${agentNames?.get(card.lease.agent_id) ?? resolveDisplayName(card.lease.agent_id, card.lease.agent_id)} · ${resolveRoleLabel(card.lease.agent_id)}`}
+                      >
+                        {agentNames?.get(card.lease.agent_id) ?? resolveDisplayName(card.lease.agent_id, card.lease.agent_id)}
+                      </span>
                     </span>
                     <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums">
                       fence #{String(card.lease.lease_token)}
@@ -1391,7 +1396,7 @@ export function CardModal({
               ) : (
                 <div className="text-[11px] text-[var(--bh-text-muted)]">
                   {card.active_lease_agent_id
-                    ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? card.active_lease_agent_id}`
+                    ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? resolveDisplayName(card.active_lease_agent_id, card.active_lease_agent_id)}`
                     : 'No active lease'}
                 </div>
               )}

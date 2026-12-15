@@ -8,7 +8,7 @@
  * isometric lighting.
  */
 
-import { resolveStudioIdentity } from './identity.js';
+import { assignCrewNames, resolveDisplayName, resolveStudioIdentity } from './identity.js';
 import type {
   AgentIdentity,
   AgentRole,
@@ -511,20 +511,7 @@ function matchKnownPersonaLabel(raw: string): string | null {
   if (!key) {
     return null;
   }
-  const direct = ROLE_PERSONA_NAMEPLATES[key];
-  if (direct) {
-    return direct;
-  }
-  const numberedMatch = /^(.+)-(\d+)$/.exec(key);
-  if (numberedMatch) {
-    const base = numberedMatch[1];
-    const suffix = numberedMatch[2];
-    const mapped = base ? ROLE_PERSONA_NAMEPLATES[base] : undefined;
-    if (mapped && suffix) {
-      return `${mapped} ${suffix}`;
-    }
-  }
-  return null;
+  return ROLE_PERSONA_NAMEPLATES[key] ?? null;
 }
 
 /**
@@ -539,10 +526,14 @@ export function formatAgentNameplateLabel(displayName: string, agentId = ''): st
   }
 
   const primarySegment = (displayName.split('·')[0] ?? '').trim();
-  const source = primarySegment || displayName.trim() || agentId.trim();
-  if (!source) {
+  const rawSource = primarySegment || displayName.trim() || agentId.trim();
+  if (!rawSource) {
     return 'AGENT';
   }
+  const source =
+    agentId && rawSource === agentId
+      ? resolveDisplayName(agentId, rawSource)
+      : rawSource;
 
   const words = source
     .toUpperCase()
@@ -932,6 +923,7 @@ export class StudioSimulation {
       }
     } else if (mergedIdentities.size > 0) {
       const identities = Array.from(mergedIdentities.values());
+      const assignedCrewNames = assignCrewNames(identities.map((identity) => identity.id));
       // Explicit workstation reservations survive roster changes, regardless of role.
       const reserved = new Map<string, string>();
       for (const identity of identities) {
@@ -998,6 +990,7 @@ export class StudioSimulation {
         this.upsertActor({
           agentId: identity.id,
           displayName: identity.display_name,
+          assignedNames: assignedCrewNames,
           departmentId: dept,
           seatId,
           avatar,
@@ -1092,6 +1085,7 @@ export class StudioSimulation {
   private upsertActor(params: {
     agentId: string;
     displayName: string;
+    assignedNames?: ReadonlyMap<string, string>;
     departmentId: StudioDepartmentId;
     seatId: string;
     avatar: ResolvedAvatarConfig;
@@ -1105,7 +1099,12 @@ export class StudioSimulation {
     isInitialSync: boolean;
     hasAssignedSeat: boolean;
   }): void {
-    const identity = resolveStudioIdentity(params.agentId, params.displayName, params.avatar);
+    const identity = resolveStudioIdentity(
+      params.agentId,
+      params.displayName,
+      params.avatar,
+      params.assignedNames,
+    );
     const existing = this.actors.get(params.agentId);
     if (!existing) {
       const seatProp = this.propsById.get(params.seatId);

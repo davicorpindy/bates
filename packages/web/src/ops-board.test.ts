@@ -51,9 +51,53 @@ describe('Ops Board pure state & projection helpers', () => {
       onSelectCard: () => undefined, onMoveCard: () => undefined, onOpenNewCard: () => undefined,
     }));
     expect(markup).toContain('Juno · t_007');
+    expect(markup).toContain('Juno · Agent');
     expect(markup).toContain('85%');
     expect(markup).toContain('Mounted monospace ReceiptInspector');
     expect(filterCards(cards, { query: 'juno', department: null, agentNames }).map(c => c.id)).toEqual(['t_007']);
+  });
+
+  it('renders role subtitles in Studio inspector and ActivityLog tooltips without numeric suffixes', () => {
+    const nowMs = 1_700_000_000_000;
+    const demo = createDemoBoardData(nowMs);
+    const coreSnapshot = {
+      ...demo.snapshot,
+      active_agents: [
+        {
+          id: 'core-engineer',
+          display_name: 'core-engineer',
+          department_id: 'core',
+          status: 'working' as const,
+          current_card_id: null,
+          role: 'subagent' as const,
+          harness: 'antigravity',
+        },
+      ],
+    };
+    const studioMarkup = renderToStaticMarkup(
+      createElement(PixelStudio, {
+        snapshot: coreSnapshot,
+        agents: [
+          {
+            id: 'core-engineer',
+            display_name: 'core-engineer',
+            department_id: 'core',
+            seat_id: null,
+            avatar_seed: 'ada-core',
+            avatar_config_json: '{}',
+            status: 'working',
+            current_card_id: null,
+            latest_artifact_id: null,
+            last_seen_at: new Date(nowMs).toISOString(),
+            role: 'subagent',
+            harness: 'antigravity',
+          },
+        ],
+        cards: [],
+        nowMs,
+      }),
+    );
+    expect(studioMarkup).toContain('Ada · Core Engineer');
   });
 
   it('rejects updates from another agent or prior lease and accepts heartbeat notes', () => {

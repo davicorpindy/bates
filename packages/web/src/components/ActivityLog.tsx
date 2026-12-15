@@ -13,6 +13,7 @@ import {
   getActorBadgeColor,
   summarizeEventTransition,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 
 export interface ActivityLogProps {
   events: ReadonlyArray<EventRecord>;
@@ -300,9 +301,18 @@ export function ActivityLog({
                       className="truncate text-[11px] font-medium text-[var(--bh-text-primary)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
-                      <span title={event.actor_id}>
-                        {event.actor_type === 'agent' ? agentNames?.get(event.actor_id) ?? event.actor_id : event.actor_id}
-                      </span>
+                      {event.actor_type === 'agent' ? (() => {
+                        const displayName =
+                          agentNames?.get(event.actor_id) ??
+                          resolveDisplayName(event.actor_id, event.actor_id);
+                        return (
+                          <span title={`${displayName} · ${resolveRoleLabel(event.actor_id)}`}>
+                            {displayName}
+                          </span>
+                        );
+                      })() : (
+                        <span title={event.actor_id}>{event.actor_id}</span>
+                      )}
                     </span>
                   </div>
 
