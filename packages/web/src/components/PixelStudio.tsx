@@ -52,8 +52,18 @@ import {
 import {
   type StudioActorState,
   type StudioHitTarget,
-  StudioSimulation,
+  type StudioSimulation,
 } from '../studio/renderer.js';
+import {
+  STUDIO_TICK_MS,
+  attachStudioSimulation,
+  detachStudioSimulation,
+  getOrCreateStudioSimulation,
+  getStudioViewState,
+  resolveStudioViewKey,
+  setStudioViewState,
+  touchStudioSimulation,
+} from '../studio/simulation-registry.js';
 
 export type StudioZoomLevel = 'fit' | 1 | 1.5 | 2 | 3;
 
@@ -188,36 +198,47 @@ export function PixelStudio({
   projectId,
   isPreviewMode = false,
   nowMs: externalNowMs,
-  initialZoom = 'fit',
+  initialZoom,
   initialHour,
   onSelectCardId,
   onReturnToBoard,
 }: PixelStudioProps) {
-  const [showDemoCrew, setShowDemoCrew] = useState<boolean>(false);
-  const simulationRef = useRef<StudioSimulation | null>(null);
-  if (simulationRef.current === null) {
-    simulationRef.current = new StudioSimulation({ showDemoCrew });
-  }
-  const simulation = simulationRef.current;
+  const viewKey = resolveStudioViewKey(projectId, { isPreviewMode });
+  const savedView = getStudioViewState(viewKey);
+
+  const [showDemoCrew, setShowDemoCrew] = useState<boolean>(
+    () => savedView?.showDemoCrew ?? false,
+  );
+  const simulation: StudioSimulation = getOrCreateStudioSimulation(projectId, {
+    showDemoCrew,
+    isPreviewMode,
+  });
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sceneCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const portraitCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const resolvedInitialZoom: StudioZoomLevel =
+    initialZoom ??
+    (savedView
+      ? savedView.zoomMode === 'fit'
+        ? 'fit'
+        : (clampManualZoom(savedView.manualZoom) as StudioZoomLevel)
+      : 'fit');
+
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>(
-    initialZoom === 'fit' ? 'fit' : 'manual',
+    resolvedInitialZoom === 'fit' ? 'fit' : 'manual',
   );
   const [manualZoom, setManualZoom] = useState<number>(
-    initialZoom === 'fit' ? 1 : clampManualZoom(initialZoom),
+    resolvedInitialZoom === 'fit' ? 1 : clampManualZoom(resolvedInitialZoom),
   );
   const [viewportSize, setViewportSize] = useState<{
     readonly width: number;
     readonly height: number;
   }>(DEFAULT_VIEWPORT_SIZE);
-  const [panOffset, setPanOffset] = useState<{ readonly x: number; readonly y: number }>({
-    x: 0,
-    y: 0,
-  });
+  const [panOffset, setPanOffset] = useState<{ readonly x: number; readonly y: number }>(
+    () => savedView?.panOffset ?? { x: 0, y: 0 },
+  );
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const dragStateRef = useRef<{
     startX: number;
@@ -228,25 +249,81 @@ export function PixelStudio({
   } | null>(null);
   const suppressNextClickRef = useRef<boolean>(false);
 
-  const [lightingMode, setLightingMode] = useState<'manual' | 'live'>(
-    initialHour !== undefined ? 'manual' : 'live',
+  const [lightingMode, setLightingMode] = useState<'manual' | 'live'>(() =>
+    initialHour !== undefined ? 'manual' : (savedView?.lightingMode ?? 'live'),
   );
   const [manualHour, setManualHour] = useState<number>(
-    initialHour ?? TIME_OF_DAY_PRESET_HOURS.golden_hour,
+    () => initialHour ?? savedView?.manualHour ?? TIME_OF_DAY_PRESET_HOURS.golden_hour,
   );
   const [internalNowMs, setInternalNowMs] = useState<number>(() => Date.now());
   const effectiveNowMs = externalNowMs ?? internalNowMs;
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => detectReducedMotion());
-  const [userPaused, setUserPaused] = useState<boolean | null>(null);
+  const [userPaused, setUserPaused] = useState<boolean | null>(
+    () => savedView?.userPaused ?? null,
+  );
   const isPaused = userPaused ?? reducedMotion;
 
-  const [pinnedTarget, setPinnedTarget] = useState<StudioHitTarget | null>(null);
+  const [pinnedTarget, setPinnedTarget] = useState<StudioHitTarget | null>(
+    () => savedView?.pinnedTarget ?? null,
+  );
   const [hoveredTarget, setHoveredTarget] = useState<StudioHitTarget | null>(null);
   const [renderVersion, setRenderVersion] = useState<number>(0);
   const [brokenArtifactIds, setBrokenArtifactIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const prevViewKeyRef = useRef<string>(viewKey);
+
+  // Restore saved view preferences if projectId/preview changes without unmount, and persist changes.
+  useEffect(() => {
+    if (prevViewKeyRef.current !== viewKey) {
+      prevViewKeyRef.current = viewKey;
+      const nextSaved = getStudioViewState(viewKey);
+      const nextZoom =
+        initialZoom ??
+        (nextSaved
+          ? nextSaved.zoomMode === 'fit'
+            ? 'fit'
+            : clampManualZoom(nextSaved.manualZoom)
+          : 'fit');
+      setShowDemoCrew(nextSaved?.showDemoCrew ?? false);
+      setZoomMode(nextZoom === 'fit' ? 'fit' : 'manual');
+      setManualZoom(nextZoom === 'fit' ? 1 : clampManualZoom(nextZoom));
+      setPanOffset(nextSaved?.panOffset ?? { x: 0, y: 0 });
+      setLightingMode(
+        initialHour !== undefined ? 'manual' : (nextSaved?.lightingMode ?? 'live'),
+      );
+      setManualHour(
+        initialHour ?? nextSaved?.manualHour ?? TIME_OF_DAY_PRESET_HOURS.golden_hour,
+      );
+      setUserPaused(nextSaved?.userPaused ?? null);
+      setPinnedTarget(nextSaved?.pinnedTarget ?? null);
+      return;
+    }
+
+    setStudioViewState(viewKey, {
+      zoomMode,
+      manualZoom,
+      panOffset,
+      lightingMode,
+      manualHour,
+      showDemoCrew,
+      userPaused,
+      pinnedTarget,
+    });
+  }, [
+    viewKey,
+    initialZoom,
+    initialHour,
+    zoomMode,
+    manualZoom,
+    panOffset,
+    lightingMode,
+    manualHour,
+    showDemoCrew,
+    userPaused,
+    pinnedTarget,
+  ]);
 
   // Keep internal clock ticking when external nowMs is not supplied
   useEffect(() => {
@@ -503,15 +580,26 @@ export function PixelStudio({
     drawFrame();
   }, [drawFrame, renderVersion]);
 
-  // Continuous simulation loop (25 ticks/sec) when not paused
+  // Attach to persistent studio simulation on mount, apply capped catch-up, and run loop while mounted
   useEffect(() => {
-    if (isPaused) {
-      return;
+    const { catchUpTicks } = attachStudioSimulation(projectId, {
+      showDemoCrew,
+      isPreviewMode,
+      paused: isPaused,
+    });
+    if (catchUpTicks > 0) {
+      setRenderVersion((v) => v + 1);
     }
+
+    if (isPaused) {
+      return () => {
+        detachStudioSimulation(projectId, { showDemoCrew, isPreviewMode });
+      };
+    }
+
     let rafId = 0;
     let lastTime = 0;
     let accumulatorMs = 0;
-    const TICK_MS = 40;
 
     const frame = (now: number) => {
       if (lastTime === 0) {
@@ -521,10 +609,11 @@ export function PixelStudio({
       lastTime = now;
       accumulatorMs += delta;
 
-      if (accumulatorMs >= TICK_MS) {
-        const steps = Math.floor(accumulatorMs / TICK_MS);
-        accumulatorMs -= steps * TICK_MS;
+      if (accumulatorMs >= STUDIO_TICK_MS) {
+        const steps = Math.floor(accumulatorMs / STUDIO_TICK_MS);
+        accumulatorMs -= steps * STUDIO_TICK_MS;
         simulation.step(steps);
+        touchStudioSimulation(projectId, { showDemoCrew, isPreviewMode });
         setRenderVersion((v) => v + 1);
       }
 
@@ -532,8 +621,11 @@ export function PixelStudio({
     };
 
     rafId = window.requestAnimationFrame(frame);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [isPaused, simulation]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      detachStudioSimulation(projectId, { showDemoCrew, isPreviewMode });
+    };
+  }, [isPaused, simulation, projectId, showDemoCrew, isPreviewMode]);
 
   const clientToCanvasLogical = useCallback(
     (clientX: number, clientY: number): { readonly x: number; readonly y: number } | null => {
