@@ -1,0 +1,31 @@
+# Bureauhaus LAN / Homelab Compose Configuration
+# Copy .env.docker.example to .env before customizing hostnames, origins, or tokens.
+
+services:
+  bureauhaus:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bureauhaus:local
+    container_name: bureauhaus
+    restart: unless-stopped
+    ports:
+      - "${BUREAUHAUS_PORT:-8767}:8767"
+    environment:
+      BUREAUHAUS_HOST: "0.0.0.0"
+      BUREAUHAUS_ALLOW_NON_LOOPBACK: "1"
+      BUREAUHAUS_ALLOWED_HOSTS: "${BUREAUHAUS_ALLOWED_HOSTS:-lan}"
+      BUREAUHAUS_ALLOWED_ORIGINS: "${BUREAUHAUS_ALLOWED_ORIGINS:-same-host}"
+      BUREAUHAUS_TRUST_PROXY: "${BUREAUHAUS_TRUST_PROXY:-0}"
+      BUREAUHAUS_REQUIRE_AUTH_READ: "${BUREAUHAUS_REQUIRE_AUTH_READ:-0}"
+      BUREAUHAUS_TOKEN: "${BUREAUHAUS_TOKEN:-}"
+      BUREAUHAUS_AUTH_TOKEN_DIR: "/data/.bureauhaus"
+      BUREAUHAUS_PROJECTS_FILE: "/data/.bureauhaus/projects.json"
+      BUREAUHAUS_NO_AUTO_UI: "1"
+    volumes:
+      - bureauhaus_data:/data
+      # Optional: mount host Git repositories for receipt verification or board sync
+      # - ${BUREAUHAUS_WORKSPACES_DIR:-./workspaces}:/workspaces
+
+volumes:
+  bureauhaus_data:
