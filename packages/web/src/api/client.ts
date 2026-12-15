@@ -303,12 +303,18 @@ export interface HealthStatusUpdate {
   source?: 'cache' | 'network' | 'disabled' | 'error' | undefined;
 }
 
+export interface HealthHostedInfo {
+  non_loopback: boolean;
+  require_auth_read: boolean;
+}
+
 export interface HealthStatusResponse {
   ok: boolean;
   version: string;
   ui_build_id?: string | null | undefined;
   pid?: number | undefined;
   update?: HealthStatusUpdate | undefined;
+  hosted?: HealthHostedInfo | undefined;
 }
 
 export interface CreateCardCommentPayload {
@@ -1710,6 +1716,7 @@ export async function fetchHealthStatus(
   const raw = await fetchJson<HealthStatusResponse>(
     buildUrl(apiBaseUrl, '/api/health'),
   );
+  const { hosted: rawHostedValue, ...restRaw } = raw;
   const uiBuildId =
     typeof raw.ui_build_id === 'string'
       ? raw.ui_build_id.trim() || null
@@ -1720,11 +1727,53 @@ export async function fetchHealthStatus(
     typeof raw.pid === 'number' && Number.isFinite(raw.pid)
       ? raw.pid
       : undefined;
+  let hosted: HealthHostedInfo | undefined;
+  if (
+    typeof rawHostedValue === 'object' &&
+    rawHostedValue !== null &&
+    !Array.isArray(rawHostedValue)
+  ) {
+    const candidate = rawHostedValue as unknown as Record<string, unknown>;
+    if (
+      typeof candidate.non_loopback === 'boolean' &&
+      typeof candidate.require_auth_read === 'boolean'
+    ) {
+      hosted = {
+        non_loopback: candidate.non_loopback,
+        require_auth_read: candidate.require_auth_read,
+      };
+    }
+  }
   return {
-    ...raw,
+    ...restRaw,
     ...(uiBuildId !== undefined ? { ui_build_id: uiBuildId } : {}),
     ...(pid !== undefined ? { pid } : {}),
+    ...(hosted !== undefined ? { hosted } : {}),
   };
+}
+
+export async function createAuthSessionOnServer(
+  baseUrl: string,
+  token: string,
+): Promise<void> {
+  await fetchJson<{ ok: boolean }>(buildUrl(baseUrl, '/api/auth/session'), {
+    method: 'POST',
+    token,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+}
+
+export async function clearAuthSessionOnServer(
+  baseUrl: string,
+  token?: string,
+): Promise<void> {
+  await fetchJson<{ ok: boolean }>(buildUrl(baseUrl, '/api/auth/session'), {
+    method: 'DELETE',
+    ...(token !== undefined && token.trim().length > 0 ? { token } : {}),
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
 }
 
 export async function fetchLocalAuthToken(baseUrl: string): Promise<string> {
@@ -2067,6 +2116,7 @@ export async function fetchCardComments(
   apiBaseUrl: string,
   cardId: string,
   projectId?: string | null,
+  token?: string,
 ): Promise<CardComment[]> {
   const response = await fetchJson<{ comments: CardComment[] }>(
     buildUrl(
@@ -2074,7 +2124,7 @@ export async function fetchCardComments(
       `/api/cards/${encodeURIComponent(cardId)}/comments`,
       projectId,
     ),
-    { projectId },
+    { token, projectId },
   );
   return Array.isArray(response.comments) ? response.comments : [];
 }
@@ -2365,7 +2415,7 @@ export function subscribeToBoardEvents(params: {
     `/api/events?since_seq=${String(Math.max(0, params.sinceSeq))}`,
     params.projectId,
   );
-  const source = new EventSource(url);
+  const source = new EventSource(url, { withCredentials: true });
 
   const handleMessage = (raw: MessageEvent<string>) => {
     try {

@@ -29,6 +29,7 @@ import {
   type ConnectionMode,
   type CreateCardPayload,
   DEFAULT_OPERATOR_ACTOR,
+  type HealthHostedInfo,
   type HealthStatusResponse,
   type HealthStatusUpdate,
   type OpsBoardColumn,
@@ -36,6 +37,8 @@ import {
   applySseEventToSnapshot,
   approveDecisionOnServer,
   buildOccMovePayload,
+  clearAuthSessionOnServer,
+  createAuthSessionOnServer,
   createCardOnServer,
   createDemoBoardData,
   extractMetaBearerToken,
@@ -314,6 +317,8 @@ export function App() {
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [hostedMode, setHostedMode] = useState<HealthHostedInfo | null>(null);
+  const [workspaceReloadSeq, setWorkspaceReloadSeq] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<{
     kind: 'error' | 'info';
     text: string;
@@ -324,6 +329,12 @@ export function App() {
   const [releasesRefreshSeq, setReleasesRefreshSeq] = useState<number>(0);
   const activeProjectKeyRef = useRef<string>('default');
   const notifiedUpdateVersionRef = useRef<string | null>(null);
+  const hostedModeRef = useRef<HealthHostedInfo | null>(null);
+  const lastSyncedSessionKeyRef = useRef<string | null>(null);
+  const authTokenRef = useRef<string>(authToken);
+  authTokenRef.current = authToken;
+  const apiBaseUrlRef = useRef<string>(apiBaseUrl);
+  apiBaseUrlRef.current = apiBaseUrl;
   const loadBoardRef = useRef<
     (
       targetProjectId?: string | null,
@@ -341,6 +352,7 @@ export function App() {
     apiBaseUrl,
     onNotice: setAuthNotice,
     onOpenAuthModal: () => setShowAuthModal(true),
+    requireAuthRead: () => Boolean(hostedModeRef.current?.require_auth_read),
   });
 
   const {
@@ -586,34 +598,6 @@ export function App() {
 
   loadBoardRef.current = loadBoard;
 
-  const loadWorkspace = useCallback(async () => {
-    const preferredProjectId =
-      typeof window !== 'undefined'
-        ? readProjectIdFromSearch(window.location.search)
-        : activeProjectId;
-    let resolvedProjectId: string | null = preferredProjectId;
-    try {
-      resolvedProjectId = await refreshProjects(preferredProjectId);
-    } catch {
-      // Server may be offline or not expose /api/projects
-    }
-    await loadBoard(resolvedProjectId, { resetEvents: true });
-  }, [activeProjectId, loadBoard, refreshProjects]);
-
-  useEffect(() => {
-    setInitialServerVersion(null);
-    setLatestServerVersion(null);
-    setInitialUiBuildId(null);
-    setLatestUiBuildId(null);
-    setServerRestarting(false);
-    setAutoReloadCancelled(false);
-    setUpdateInfo(null);
-    notifiedUpdateVersionRef.current = null;
-    void loadWorkspace();
-    // Initial load and whenever API base URL changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBaseUrl]);
-
   const applyHealthResponse = useCallback(
     (health: HealthStatusResponse, notifyOnNewUpdate: boolean) => {
       const trimmedVersion =
@@ -628,6 +612,9 @@ export function App() {
         setInitialUiBuildId((prev) => prev ?? trimmedUiBuildId);
         setLatestUiBuildId(trimmedUiBuildId);
       }
+      const nextHosted = health.hosted ?? null;
+      hostedModeRef.current = nextHosted;
+      setHostedMode(nextHosted);
       setServerRestarting(false);
       applyDiscoveredUpdateInfo(health.update ?? null, {
         toast: notifyOnNewUpdate,
@@ -635,6 +622,63 @@ export function App() {
     },
     [applyDiscoveredUpdateInfo],
   );
+
+  const loadWorkspace = useCallback(async () => {
+    const currentBaseUrl = apiBaseUrlRef.current;
+    const health = await fetchHealthStatus(currentBaseUrl).catch(() => null);
+    if (health) {
+      applyHealthResponse(health, false);
+      const trimmedToken = authTokenRef.current.trim();
+      if (health.hosted?.require_auth_read && trimmedToken.length > 0) {
+        const syncKey = `${currentBaseUrl}::${trimmedToken}`;
+        if (lastSyncedSessionKeyRef.current !== syncKey) {
+          lastSyncedSessionKeyRef.current = syncKey;
+          await createAuthSessionOnServer(currentBaseUrl, trimmedToken).catch(
+            () => undefined,
+          );
+        }
+      }
+    }
+
+    const preferredProjectId =
+      typeof window !== 'undefined'
+        ? readProjectIdFromSearch(window.location.search)
+        : activeProjectId;
+    let resolvedProjectId: string | null = preferredProjectId;
+    try {
+      resolvedProjectId = await refreshProjects(preferredProjectId);
+    } catch {
+      // Server may be offline or not expose /api/projects
+    }
+    await loadBoard(resolvedProjectId, { resetEvents: true });
+  }, [activeProjectId, applyHealthResponse, loadBoard, refreshProjects]);
+
+  useEffect(() => {
+    setInitialServerVersion(null);
+    setLatestServerVersion(null);
+    setInitialUiBuildId(null);
+    setLatestUiBuildId(null);
+    setServerRestarting(false);
+    setAutoReloadCancelled(false);
+    setUpdateInfo(null);
+    notifiedUpdateVersionRef.current = null;
+    void loadWorkspace();
+    // Initial load and whenever API base URL or saved auth settings change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBaseUrl, workspaceReloadSeq]);
+
+  useEffect(() => {
+    const trimmedToken = authToken.trim();
+    if (!hostedMode?.require_auth_read || trimmedToken.length === 0) {
+      return;
+    }
+    const syncKey = `${apiBaseUrl}::${trimmedToken}`;
+    if (lastSyncedSessionKeyRef.current === syncKey) {
+      return;
+    }
+    lastSyncedSessionKeyRef.current = syncKey;
+    void createAuthSessionOnServer(apiBaseUrl, trimmedToken).catch(() => undefined);
+  }, [apiBaseUrl, authToken, hostedMode?.require_auth_read]);
 
   useEffect(() => {
     if (connectionMode === 'preview') {
@@ -1496,6 +1540,20 @@ export function App() {
               )}
             </div>
 
+            {hostedMode?.non_loopback && (
+              <span
+                data-testid="hosted-mode-badge"
+                title={
+                  hostedMode.require_auth_read
+                    ? 'Hosted non-loopback server (read + write Bearer auth required)'
+                    : 'Hosted non-loopback / LAN server'
+                }
+                className="inline-flex items-center rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.12)] px-2 py-1 text-[10px] font-semibold tracking-wider text-[#6fa8dc]"
+              >
+                HOSTED
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1837,6 +1895,7 @@ export function App() {
           onClose={() => setShowSetupModal(false)}
           serverUrl={resolvedServerUrl}
           activeProjectPath={activeProject?.repo_path ?? null}
+          isHosted={Boolean(hostedMode?.non_loopback)}
         />
       )}
 
@@ -1847,18 +1906,52 @@ export function App() {
           notice={authNotice}
           onClose={() => setShowAuthModal(false)}
           onSave={(nextToken, nextBaseUrl) => {
-            setAuthToken(nextToken);
-            setApiBaseUrl(nextBaseUrl);
-            writeStorage(STORAGE_AUTH_TOKEN_KEY, nextToken);
-            writeStorage(STORAGE_BASE_URL, nextBaseUrl);
-            setAuthNotice(null);
-            setShowAuthModal(false);
-            showToast('info', 'Saved connection settings.');
-            void loadWorkspace();
+            void (async () => {
+              const prevToken = authToken;
+              const trimmedToken = nextToken.trim();
+              const trimmedBaseUrl = nextBaseUrl.trim();
+              setAuthToken(trimmedToken);
+              writeStorage(STORAGE_AUTH_TOKEN_KEY, trimmedToken);
+              setAuthNotice(null);
+              setShowAuthModal(false);
+
+              const hostedOrRemote =
+                !isLoopbackApiOrigin(trimmedBaseUrl) ||
+                hostedModeRef.current?.require_auth_read === true;
+
+              if (hostedOrRemote) {
+                if (trimmedToken.length > 0) {
+                  lastSyncedSessionKeyRef.current = `${trimmedBaseUrl}::${trimmedToken}`;
+                  await createAuthSessionOnServer(
+                    trimmedBaseUrl,
+                    trimmedToken,
+                  ).catch(() => undefined);
+                } else {
+                  lastSyncedSessionKeyRef.current = null;
+                  await clearAuthSessionOnServer(
+                    trimmedBaseUrl,
+                    prevToken,
+                  ).catch(() => undefined);
+                }
+              }
+
+              if (trimmedBaseUrl !== apiBaseUrl) {
+                hostedModeRef.current = null;
+                setHostedMode(null);
+              }
+              setApiBaseUrl(trimmedBaseUrl);
+              writeStorage(STORAGE_BASE_URL, trimmedBaseUrl);
+              setWorkspaceReloadSeq((seq) => seq + 1);
+              showToast('info', 'Saved connection settings.');
+            })();
           }}
           onResyncLocalToken={recoverLocalToken}
           resyncing={recoveringAuth}
-          isLoopback={isLoopbackApiOrigin(apiBaseUrl)}
+          isLoopback={
+            isLoopbackApiOrigin(apiBaseUrl) &&
+            !hostedMode?.non_loopback &&
+            !hostedMode?.require_auth_read
+          }
         />
       )}
     </div>
