@@ -1,0 +1,28 @@
+# Git & local worktree/state directories
+.git
+.worktrees
+.bureauhaus
+
+# Dependencies & build outputs (rebuilt inside BuildKit stages)
+node_modules
+**/node_modules
+**/dist
+**/dist-web
+coverage
+
+# Documentation, markdown, and non-runtime directories
+docs
+*.md
+docker/
+
+# Tests (excluded by tsconfig.json and unused by vite build)
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+
+# Local environment & OS artifacts
+.env
+.env.*
+!.env.docker.example
+*.log
+.DS_Store
