@@ -606,6 +606,35 @@ describe('@bureauhaus/cli update-checker', () => {
     );
   });
 
+  it('prefers root bureauhaus package.json over workspace @bureauhaus/cli in .git-less monorepo layouts and falls back to @bureauhaus/cli for npm installs', async () => {
+    const monorepoRoot = await makeTempDir('bureauhaus-docker-monorepo-');
+    const cliDistDir = path.join(monorepoRoot, 'packages', 'cli', 'dist');
+    await fs.mkdir(cliDistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(monorepoRoot, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.11.0-dev' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(monorepoRoot, 'packages', 'cli', 'package.json'),
+      JSON.stringify({ name: '@bureauhaus/cli', version: '0.1.0-dev' }),
+      'utf8',
+    );
+
+    expect(resolveInstalledVersion('0.0.0-dev', cliDistDir)).toBe('0.11.0-dev');
+
+    const standalonePkgDir = await makeTempDir('bureauhaus-standalone-npm-');
+    const standaloneDistDir = path.join(standalonePkgDir, 'dist');
+    await fs.mkdir(standaloneDistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(standalonePkgDir, 'package.json'),
+      JSON.stringify({ name: '@bureauhaus/cli', version: '0.11.0' }),
+      'utf8',
+    );
+
+    expect(resolveInstalledVersion('0.0.0-dev', standaloneDistDir)).toBe('0.11.0');
+  });
+
   it('supports `bureauhaus update --check` through CLI using cached release metadata', async () => {
     const workDir = await makeTempDir('bureauhaus-cli-upd-');
     const cachePath = path.join(workDir, '.bureauhaus', 'update-check.json');
