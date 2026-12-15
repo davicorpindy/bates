@@ -11,7 +11,7 @@ import {
   isBureauhausError,
   registerProject,
 } from '@bureauhaus/core';
-import { ProjectStoreManager } from './project-manager.js';
+import { ProjectStoreManager, discoverWorkspaceProjects } from './project-manager.js';
 import { createBureauhausServer } from './server.js';
 
 const tempDirs: string[] = [];
@@ -999,6 +999,136 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(retiredMainAgents).not.toContain('Enforce strict typecheck before merge');
     } finally {
       await srv.stop();
+      await storeMain.close();
+    }
+  });
+
+  it('discovers workspace repos at shallow depth <= 2, skipping node_modules and hidden dirs, and reads BUREAUHAUS_WORKSPACES_ROOTS', async () => {
+    const baseDir = await makeTempDir('bureauhaus-discover-');
+    const wsRoot1 = path.join(baseDir, 'ws1');
+    const wsRoot2 = path.join(baseDir, 'ws2');
+    const registryPath = path.join(baseDir, 'projects.json');
+
+    // Depth 1 git dir with package.json and existing .bureauhaus/bureauhaus.db
+    const repoAlpha = path.join(wsRoot1, 'alpha');
+    await fs.mkdir(path.join(repoAlpha, '.git'), { recursive: true });
+    await fs.mkdir(path.join(repoAlpha, '.bureauhaus'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoAlpha, 'package.json'),
+      JSON.stringify({ name: '@acme/alpha-service' }),
+      'utf8',
+    );
+    await fs.writeFile(path.join(repoAlpha, '.bureauhaus', 'bureauhaus.db'), '', 'utf8');
+
+    // Depth 2 worktree (.git file)
+    const repoBeta = path.join(wsRoot1, 'org', 'beta-wt');
+    await fs.mkdir(repoBeta, { recursive: true });
+    await fs.writeFile(path.join(repoBeta, '.git'), 'gitdir: /somewhere/.git/worktrees/beta\n', 'utf8');
+
+    // Skipped: node_modules, hidden dir, and depth 3
+    await fs.mkdir(path.join(wsRoot1, 'node_modules', 'pkg-repo', '.git'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(wsRoot1, '.hidden-dir', 'secret-repo', '.git'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(wsRoot1, 'a', 'b', 'too-deep', '.git'), {
+      recursive: true,
+    });
+
+    // Second root with one registered repo
+    const repoGamma = path.join(wsRoot2, 'gamma');
+    await fs.mkdir(path.join(repoGamma, '.git'), { recursive: true });
+
+    const { registry } = await registerProject(
+      { repoPath: repoGamma, name: 'Gamma Custom', activate: true },
+      registryPath,
+    );
+
+    const prevEnv = process.env.BUREAUHAUS_WORKSPACES_ROOTS;
+    process.env.BUREAUHAUS_WORKSPACES_ROOTS = `${wsRoot1}${path.delimiter}${wsRoot2},${path.join(baseDir, 'missing-root')}`;
+    try {
+      const discovered = await discoverWorkspaceProjects(undefined, registry);
+      expect(discovered.roots).toEqual([path.resolve(wsRoot1), path.resolve(wsRoot2)]);
+      expect(discovered.candidates).toEqual([
+        {
+          repo_path: path.resolve(repoAlpha),
+          name: 'alpha-service',
+          already_registered: false,
+          existing_project_id: null,
+          has_bureauhaus_db: true,
+        },
+        {
+          repo_path: path.resolve(repoBeta),
+          name: 'beta-wt',
+          already_registered: false,
+          existing_project_id: null,
+          has_bureauhaus_db: false,
+        },
+        {
+          repo_path: path.resolve(repoGamma),
+          name: 'Gamma Custom',
+          already_registered: true,
+          existing_project_id: 'gamma',
+          has_bureauhaus_db: false,
+        },
+      ]);
+
+      const empty = await discoverWorkspaceProjects([path.join(baseDir, 'nope')], registry);
+      expect(empty).toEqual({ roots: [], candidates: [] });
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.BUREAUHAUS_WORKSPACES_ROOTS;
+      } else {
+        process.env.BUREAUHAUS_WORKSPACES_ROOTS = prevEnv;
+      }
+    }
+  });
+
+  it('translates host repo_path via pathMappings inside ProjectStoreManager.addProject', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-map-');
+    const registryPath = path.join(dir, 'projects.json');
+    const mainRepo = path.join(dir, 'main-repo');
+    const containerWorkspaces = path.join(dir, 'workspaces');
+    const containerTargetRepo = path.join(containerWorkspaces, 'mapped-project');
+    await fs.mkdir(mainRepo, { recursive: true });
+    await fs.mkdir(path.join(containerTargetRepo, '.git'), { recursive: true });
+
+    const dbMain = path.join(mainRepo, '.bureauhaus', 'bureauhaus.db');
+    const storeMain = new SqliteStore(dbMain, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+
+    const manager = new ProjectStoreManager({
+      store: storeMain,
+      artifactsDir: path.join(mainRepo, '.bureauhaus', 'artifacts'),
+      maxArtifactBytes: 1024 * 1024,
+      defaultActor: { actor_type: 'user', actor_id: 'operator' },
+      enableProjectRegistry: true,
+      projectsRegistryPath: registryPath,
+      defaultProjectId: 'main-repo',
+      defaultProjectName: 'Main Repo',
+      defaultRepoPath: mainRepo,
+      defaultDbPath: dbMain,
+      pathMappings: [
+        {
+          hostPrefix: 'C:\\HostProjects',
+          containerPrefix: containerWorkspaces,
+        },
+      ],
+    });
+
+    try {
+      const added = await manager.addProject({
+        repo_path: 'c:\\HostProjects\\mapped-project',
+        activate: false,
+      });
+
+      expect(added.project.repo_path).toBe(path.resolve(containerTargetRepo));
+      expect(added.project.id).toBe('mapped-project');
+    } finally {
+      await manager.close();
       await storeMain.close();
     }
   });

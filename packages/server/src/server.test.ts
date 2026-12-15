@@ -3229,5 +3229,61 @@ describe('@bureauhaus/server', () => {
       });
       expect(mismatchedLocalRes.statusCode).toBe(403);
     });
+
+    it('serves GET /api/projects/discover and protects it with requireAuthRead alongside /api/projects', async () => {
+      const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-discover-http-'));
+      tempDirs.push(baseDir);
+      const wsRoot = path.join(baseDir, 'workspaces');
+      const repoOne = path.join(wsRoot, 'repo-one');
+      await fs.mkdir(path.join(repoOne, '.git'), { recursive: true });
+      const artifactsDir = path.join(baseDir, 'artifacts');
+
+      const srv = createBureauhausServer({
+        store: new MemoryServerStore(),
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        requireAuthRead: true,
+        bearerToken: 'discover-secret',
+        workspaceRoots: [wsRoot],
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+
+      const unauthDiscover = await fetch(`${addr.url}/api/projects/discover`);
+      expect(unauthDiscover.status).toBe(401);
+
+      const unauthProjects = await fetch(`${addr.url}/api/projects`);
+      expect(unauthProjects.status).toBe(401);
+
+      const authDiscover = await fetch(`${addr.url}/api/projects/discover`, {
+        headers: { Authorization: 'Bearer discover-secret' },
+      });
+      expect(authDiscover.status).toBe(200);
+      expect(await authDiscover.json()).toEqual({
+        roots: [path.resolve(wsRoot)],
+        candidates: [
+          {
+            repo_path: path.resolve(repoOne),
+            name: 'repo-one',
+            already_registered: false,
+            existing_project_id: null,
+            has_bureauhaus_db: false,
+          },
+        ],
+      });
+
+      // Cookie session also grants read access when requireAuthRead is enabled
+      const sessionRes = await fetch(`${addr.url}/api/auth/session`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer discover-secret' },
+      });
+      expect(sessionRes.status).toBe(200);
+      const cookiePair = (sessionRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const cookieDiscover = await fetch(`${addr.url}/api/projects/discover`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(cookieDiscover.status).toBe(200);
+    });
   });
 });

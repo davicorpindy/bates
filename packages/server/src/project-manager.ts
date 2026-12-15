@@ -8,13 +8,16 @@ import {
   SqliteStore,
   errors,
   inferProjectName,
+  loadPathMappingsFromEnv,
   loadProjectsRegistry,
   registerProject,
   renameProject as renameProjectInRegistry,
   setActiveProject,
+  translateHostToContainerPath,
   unregisterProject,
   type ActorContext,
   type ColumnCounts,
+  type PathMapping,
   type ProjectEntry,
   type ProjectsRegistry,
   type Store,
@@ -111,6 +114,22 @@ export interface SyncProjectInstructionsResult {
   bytes_by_file: Record<string, number>;
 }
 
+export interface DiscoveredWorkspaceCandidate {
+  repo_path: string;
+  name: string;
+  already_registered: boolean;
+  existing_project_id: string | null;
+  has_bureauhaus_db: boolean;
+}
+
+export interface WorkspaceDiscoveryResult {
+  roots: string[];
+  candidates: DiscoveredWorkspaceCandidate[];
+}
+
+export const DEFAULT_WORKSPACES_ROOT = '/workspaces' as const;
+const MAX_WORKSPACE_SCAN_DEPTH = 2;
+
 async function isDirectorySafe(targetPath: string): Promise<boolean> {
   if (targetPath.length === 0) {
     return false;
@@ -121,6 +140,169 @@ async function isDirectorySafe(targetPath: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function isFileSafe(targetPath: string): Promise<boolean> {
+  if (targetPath.length === 0) {
+    return false;
+  }
+  try {
+    const stat = await fs.stat(targetPath);
+    return stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function hasGitMarker(dirPath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(path.join(dirPath, '.git'));
+    return stat.isDirectory() || stat.isFile() || stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function parseWorkspaceRootsEnv(raw: string | undefined): string[] | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const separator = path.delimiter === ':' ? /[,;:]/ : /[,;]/;
+  const parsed: string[] = [];
+  const seen = new Set<string>();
+  for (const part of trimmed.split(separator)) {
+    const cleaned = part.trim();
+    if (cleaned.length === 0) {
+      continue;
+    }
+    const resolved = path.resolve(cleaned);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      parsed.push(resolved);
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Discovers Git repositories under configured workspace roots (`BUREAUHAUS_WORKSPACES_ROOTS`
+ * or `/workspaces` when present) at shallow depth `<= 2`, matching them against `registry`.
+ */
+export async function discoverWorkspaceProjects(
+  roots?: string[],
+  registry?: ProjectsRegistry,
+): Promise<WorkspaceDiscoveryResult> {
+  const configuredRoots =
+    roots !== undefined
+      ? Array.from(
+          new Set(
+            roots
+              .map((root) => root.trim())
+              .filter((root) => root.length > 0)
+              .map((root) => path.resolve(root)),
+          ),
+        )
+      : (parseWorkspaceRootsEnv(process.env.BUREAUHAUS_WORKSPACES_ROOTS) ?? [
+          DEFAULT_WORKSPACES_ROOT,
+        ]);
+
+  const existingRoots: string[] = [];
+  for (const root of configuredRoots) {
+    if (await isDirectorySafe(root)) {
+      existingRoots.push(root);
+    }
+  }
+
+  if (existingRoots.length === 0) {
+    return { roots: [], candidates: [] };
+  }
+
+  const effectiveRegistry = registry ?? (await loadProjectsRegistry());
+  const registeredByPath = new Map<string, ProjectEntry>();
+  for (const entry of effectiveRegistry.projects) {
+    registeredByPath.set(path.resolve(entry.repo_path), entry);
+  }
+
+  const seenCandidates = new Set<string>();
+  const visitedRealDirs = new Set<string>();
+  const discoveredPaths: string[] = [];
+
+  const scanDir = async (dirPath: string, depth: number): Promise<void> => {
+    const resolvedDir = path.resolve(dirPath);
+    let realDir = resolvedDir;
+    try {
+      realDir = await fs.realpath(resolvedDir);
+    } catch {
+      return;
+    }
+    if (visitedRealDirs.has(realDir)) {
+      return;
+    }
+    visitedRealDirs.add(realDir);
+
+    if (await hasGitMarker(resolvedDir)) {
+      if (!seenCandidates.has(resolvedDir)) {
+        seenCandidates.add(resolvedDir);
+        discoveredPaths.push(resolvedDir);
+      }
+      return;
+    }
+
+    if (depth >= MAX_WORKSPACE_SCAN_DEPTH) {
+      return;
+    }
+
+    let entries: fsSync.Dirent[];
+    try {
+      entries = await fs.readdir(resolvedDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) {
+        continue;
+      }
+      const childPath = path.join(resolvedDir, entry.name);
+      const isDir =
+        entry.isDirectory() ||
+        (entry.isSymbolicLink() && (await isDirectorySafe(childPath)));
+      if (!isDir) {
+        continue;
+      }
+      await scanDir(childPath, depth + 1);
+    }
+  };
+
+  for (const root of existingRoots) {
+    await scanDir(root, 0);
+  }
+
+  const candidates: DiscoveredWorkspaceCandidate[] = [];
+  for (const repoPath of discoveredPaths) {
+    const existing = registeredByPath.get(repoPath);
+    const hasBureauhausDb = await isFileSafe(
+      path.join(repoPath, '.bureauhaus', 'bureauhaus.db'),
+    );
+    candidates.push({
+      repo_path: repoPath,
+      name: existing?.name ?? inferProjectName(repoPath),
+      already_registered: existing !== undefined,
+      existing_project_id: existing?.id ?? null,
+      has_bureauhaus_db: hasBureauhausDb,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    const byName = a.name.localeCompare(b.name);
+    return byName !== 0 ? byName : a.repo_path.localeCompare(b.repo_path);
+  });
+
+  return {
+    roots: existingRoots,
+    candidates,
+  };
 }
 
 export interface ProjectStoreManagerOptions {
@@ -140,6 +322,8 @@ export interface ProjectStoreManagerOptions {
   defaultDbPath?: string | undefined;
   mcpHandler?: McpHttpHandler | undefined;
   mcpHandlerFactory?: ProjectMcpHandlerFactory | undefined;
+  pathMappings?: readonly PathMapping[] | undefined;
+  workspaceRoots?: string[] | undefined;
 }
 
 function normalizeOptional(value: string | undefined): string | undefined {
@@ -147,10 +331,15 @@ function normalizeOptional(value: string | undefined): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
-function openSqliteProjectStore(dbPath: string): SqliteStore {
+function openSqliteProjectStore(
+  dbPath: string,
+  pathMappings?: readonly PathMapping[],
+): SqliteStore {
   return new SqliteStore(dbPath, {
     dag_engine: new DefaultDagEngine(),
-    receipt_verifier: new GitReceiptVerifier(),
+    receipt_verifier: new GitReceiptVerifier(
+      pathMappings !== undefined ? { pathMappings } : undefined,
+    ),
     policy_evaluator: new DefaultPolicyEvaluator(),
   });
 }
@@ -217,6 +406,8 @@ export class ProjectStoreManager {
   >();
   private readonly tailers = new Map<ProjectContext, WalTailerState>();
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
+  private readonly pathMappings: readonly PathMapping[] | undefined;
+  private readonly workspaceRoots: string[] | undefined;
   private defaultSeeded = false;
   private lastRegistrySignature: string | null = null;
   private lastRegistryProjectsKey: string | null = null;
@@ -243,6 +434,8 @@ export class ProjectStoreManager {
     this.uiBuildId = options.uiBuildId;
     this.defaultActor = options.defaultActor;
     this.mcpHandlerFactory = options.mcpHandlerFactory;
+    this.pathMappings = options.pathMappings;
+    this.workspaceRoots = options.workspaceRoots;
 
     const explicitRepoPath = normalizeOptional(options.defaultRepoPath);
     this.hasExplicitDefaultRepo = explicitRepoPath !== undefined;
@@ -617,7 +810,7 @@ export class ProjectStoreManager {
 
   private async createChildContext(entry: ProjectEntry): Promise<ProjectContext> {
     await fs.mkdir(entry.artifacts_dir, { recursive: true });
-    const store = openSqliteProjectStore(entry.db_path);
+    const store = openSqliteProjectStore(entry.db_path, this.pathMappings);
     return this.createProjectContext({
       id: entry.id,
       name: entry.name,
@@ -725,6 +918,20 @@ export class ProjectStoreManager {
     };
   }
 
+  async discoverProjects(): Promise<WorkspaceDiscoveryResult> {
+    const registry: ProjectsRegistry = this.useRegistry
+      ? await this.loadSyncedRegistry()
+      : {
+          version: 1,
+          active_project_id: this.defaultContext.id,
+          projects:
+            this.defaultContext.repoPath.length > 0
+              ? [this.defaultProjectEntry()]
+              : [],
+        };
+    return discoverWorkspaceProjects(this.workspaceRoots, registry);
+  }
+
   private async bestEffortSyncDetectedInstructions(
     repoPath: string,
     store: Store,
@@ -754,18 +961,37 @@ export class ProjectStoreManager {
 
     await this.loadSyncedRegistry();
 
-    let resolvedRepoPath = path.resolve(input.repo_path.trim());
+    const rawRepoInput = input.repo_path.trim();
+    let resolvedRepoPath = path.resolve(rawRepoInput);
     let repoStat: fsSync.Stats;
     try {
       repoStat = await fs.stat(resolvedRepoPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        throw errors.validation(
-          `Repository path does not exist: "${resolvedRepoPath}"`,
-          { repo_path: resolvedRepoPath },
-        );
+        const mappings = this.pathMappings ?? loadPathMappingsFromEnv();
+        const mapped = translateHostToContainerPath(rawRepoInput, mappings);
+        if (mapped === null) {
+          throw errors.validation(
+            `Repository path does not exist: "${resolvedRepoPath}"`,
+            { repo_path: resolvedRepoPath },
+          );
+        }
+        const mappedResolved = path.resolve(mapped.translated);
+        try {
+          repoStat = await fs.stat(mappedResolved);
+          resolvedRepoPath = mappedResolved;
+        } catch (mappedError) {
+          if ((mappedError as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            throw errors.validation(
+              `Repository path does not exist: "${resolvedRepoPath}"`,
+              { repo_path: resolvedRepoPath },
+            );
+          }
+          throw mappedError;
+        }
+      } else {
+        throw error;
       }
-      throw error;
     }
 
     if (repoStat.isFile()) {
@@ -834,7 +1060,7 @@ export class ProjectStoreManager {
     }
 
     await fs.mkdir(artifactsDir, { recursive: true });
-    const store = openSqliteProjectStore(dbPath);
+    const store = openSqliteProjectStore(dbPath, this.pathMappings);
     try {
       if (input.auto_init !== false) {
         const meta = await store.getBoardMeta();
@@ -1065,7 +1291,7 @@ export class ProjectStoreManager {
       activeAgentCount = snapshot.active_agents.length;
       pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
     } else if (dbExists) {
-      const transientStore = openSqliteProjectStore(entry.db_path);
+      const transientStore = openSqliteProjectStore(entry.db_path, this.pathMappings);
       try {
         const snapshot = await transientStore.getBoardSnapshot();
         cardCounts = snapshot.counts;
