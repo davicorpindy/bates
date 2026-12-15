@@ -1345,7 +1345,7 @@ export function registerBureauhausTools(
     'release_task',
     {
       description:
-        'Voluntarily release an active claim lease and return the card to ready, backlog, or blocked.',
+        'Release an active claim lease and return the card to ready, backlog, or blocked. Workers must pass their matching lease_token; PM/Overlord (role="pm") or operator users may pass force=true to reclaim stuck or expired worker leases without spoofing identity.',
       inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.release_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.release_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -1493,7 +1493,11 @@ export function registerBureauhausTools(
       runTool(MCP_TOOL_SCHEMAS.get_policy.output, async () => {
         const { project, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
-        return resolved.store.getPolicy(toolArgs);
+        const query =
+          toolArgs.repo === undefined && resolved.project?.repo_path !== undefined
+            ? { ...toolArgs, repo: resolved.project.repo_path }
+            : toolArgs;
+        return resolved.store.getPolicy(query);
       }),
   );
 

@@ -27,6 +27,7 @@ import {
   ReceiptTrustPolicySchema,
   RemoteGitBoardConfigSchema,
   ReviewDecisionSchema,
+  VERIFICATION_MODES,
 } from './schemas.js';
 import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
@@ -133,6 +134,59 @@ const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
 const DEFAULT_LEASE_TTL_SECONDS = 300;
 const DEFAULT_AGENT_WIP_LIMIT = 1;
 const RANK_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const DEFAULT_LEASE_SWEEPER_ACTOR: ActorContext = {
+  actor_type: 'system',
+  actor_id: 'lease-sweeper',
+};
+
+function normalizeRepoIdentifier(raw: string): {
+  normalized: string;
+  isWindowsDrive: boolean;
+  isAbsolute: boolean;
+  isSlug: boolean;
+} {
+  let normalized = raw.trim().replace(/\\+/g, '/');
+  const isWindowsDrive = /^[A-Za-z]:(?:\/|$)/.test(normalized);
+
+  if (isWindowsDrive) {
+    while (normalized.length > 3 && normalized.endsWith('/')) {
+      normalized = normalized.slice(0, -1);
+    }
+    normalized = normalized.toLowerCase();
+  } else if (normalized.startsWith('/')) {
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.slice(0, -1);
+    }
+  } else {
+    while (normalized.length > 0 && normalized.endsWith('/')) {
+      normalized = normalized.slice(0, -1);
+    }
+  }
+
+  const isAbsolute = normalized.startsWith('/') || /^[a-z]:\//.test(normalized);
+  const isSlug = !isAbsolute && !normalized.includes('/') && !/^[a-z]:/.test(normalized);
+  return { normalized, isWindowsDrive, isAbsolute, isSlug };
+}
+
+function repoTargetsMatch(targetRepo: string, queryRepo: string): boolean {
+  if (targetRepo.trim().length === 0 || queryRepo.trim().length === 0) {
+    return false;
+  }
+  const a = normalizeRepoIdentifier(targetRepo);
+  const b = normalizeRepoIdentifier(queryRepo);
+  if (a.normalized === b.normalized) {
+    return true;
+  }
+  if (a.isSlug && b.isAbsolute) {
+    const base = path.posix.basename(b.normalized);
+    return b.isWindowsDrive ? a.normalized.toLowerCase() === base : a.normalized === base;
+  }
+  if (b.isSlug && a.isAbsolute) {
+    const base = path.posix.basename(a.normalized);
+    return a.isWindowsDrive ? b.normalized.toLowerCase() === base : b.normalized === base;
+  }
+  return false;
+}
 
 function createId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -923,7 +977,7 @@ export class SqliteStore implements Store {
         return (
           filter.repo === undefined ||
           d.scope_target === null ||
-          d.scope_target === filter.repo
+          repoTargetsMatch(d.scope_target, filter.repo)
         );
       }
       return true;
@@ -951,7 +1005,7 @@ export class SqliteStore implements Store {
       if (d.scope === 'repo') {
         return (
           d.scope_target === null ||
-          (card.repo !== null && d.scope_target === card.repo)
+          (card.repo !== null && repoTargetsMatch(d.scope_target, card.repo))
         );
       }
       if (d.scope === 'department') {
@@ -1781,6 +1835,7 @@ export class SqliteStore implements Store {
   }
 
   async getBoardSnapshot(query: BoardSnapshotInput = {}): Promise<BoardSnapshotOutput> {
+    this.sweepExpiredLeasesIfNeededSync();
     const scopedCards = await this.listCards({
       department: query.department,
       repo: query.repo,
@@ -2441,6 +2496,7 @@ export class SqliteStore implements Store {
   }
 
   async nextTask(input: NextTaskInput): Promise<NextTaskOutput> {
+    this.sweepExpiredLeasesIfNeededSync();
     const readyCards = this.computeReadySync({
       eligible_columns: ['ready'],
       department: input.department,
@@ -2624,6 +2680,8 @@ export class SqliteStore implements Store {
       return cached;
     }
 
+    this.sweepExpiredLeasesIfNeededSync();
+
     if (this.deps.policy_evaluator) {
       const preCard = this.getCardOrThrowSync(input.card_id);
       const { department, deptActiveCount, agentActiveCount } =
@@ -2642,6 +2700,11 @@ export class SqliteStore implements Store {
       );
       if (txCached) {
         return txCached;
+      }
+
+      const preCheckNowIso = this.nowIso();
+      if (this.hasExpiredActiveLeaseSync(preCheckNowIso)) {
+        this.sweepExpiredLeasesInTxSync(preCheckNowIso, DEFAULT_LEASE_SWEEPER_ACTOR);
       }
 
       const card = this.getCardOrThrowSync(input.card_id);
@@ -4079,6 +4142,34 @@ export class SqliteStore implements Store {
       return cached;
     }
 
+    const isForced = input.force === true;
+    if (isForced) {
+      const isAuthorizedForceRelease =
+        actor.actor_type === 'user' ||
+        input.role === 'pm' ||
+        (input.role === undefined && actor.role === 'pm');
+      if (!isAuthorizedForceRelease) {
+        throw policyDeniedError(
+          'Only PM/Overlord (role="pm") or an operator user can force-release another worker\'s lease',
+          {
+            card_id: input.card_id,
+            agent_id: input.agent_id,
+            role: input.role ?? actor.role ?? null,
+            actor_type: actor.actor_type,
+          },
+        );
+      }
+    } else if (
+      input.lease_token === undefined ||
+      !Number.isInteger(input.lease_token) ||
+      input.lease_token < 1
+    ) {
+      throw validationError('lease_token is required unless force is true', {
+        card_id: input.card_id,
+        agent_id: input.agent_id,
+      });
+    }
+
     return this.runInWriteTx(() => {
       const txCached = this.getIdempotencyHit<ReleaseTaskOutput>(
         input.idempotency_key,
@@ -4104,29 +4195,115 @@ export class SqliteStore implements Store {
       }
 
       const nowIso = this.nowIso();
-      const lease = this.validateActiveLeaseTokenSync(
-        input.card_id,
-        input.lease_token,
-        input.agent_id,
-        nowIso,
-      );
-
       const targetColumn = input.target_column ?? 'ready';
-      this.db
-        .prepare("UPDATE leases SET status = 'released' WHERE id = ?")
-        .run(lease.id);
+      const nextAgentStatus: AgentStatus =
+        targetColumn === 'blocked' ? 'blocked' : 'idle';
 
-      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
-      if (targetColumn === 'blocked') {
-        this.openWorkSegmentInTx({
-          card_id: card.id,
-          agent_id: input.agent_id,
-          session_id: input.session_id,
+      let releasedLeaseId: string | null = null;
+      let releasedLeaseToken = 0;
+      let eventPayload: Record<string, unknown>;
+
+      if (isForced) {
+        const activeLease = this.getActiveLeaseSync(card.id);
+        const leaseWasExpired =
+          activeLease !== null ? activeLease.lease_expires_at <= nowIso : false;
+
+        if (activeLease) {
+          this.db
+            .prepare("UPDATE leases SET status = 'released' WHERE id = ?")
+            .run(activeLease.id);
+          releasedLeaseId = activeLease.id;
+          releasedLeaseToken = activeLease.lease_token;
+        }
+
+        this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+        if (targetColumn === 'blocked') {
+          this.openWorkSegmentInTx({
+            card_id: card.id,
+            agent_id: activeLease?.agent_id ?? input.agent_id,
+            session_id: activeLease?.session_id ?? input.session_id,
+            lease_token: activeLease?.lease_token ?? 0,
+            kind: 'blocked',
+            started_at: nowIso,
+            note: input.reason ?? '',
+          });
+        }
+
+        if (activeLease) {
+          this.releaseAgentFromCardInTx(
+            activeLease.agent_id,
+            card.id,
+            nowIso,
+            nextAgentStatus,
+          );
+        }
+        const cardAgentRows = this.db
+          .prepare('SELECT id FROM agents WHERE current_card_id = ?')
+          .all(card.id) as Array<{ id: string }>;
+        for (const row of cardAgentRows) {
+          if (row.id !== activeLease?.agent_id) {
+            this.releaseAgentFromCardInTx(
+              row.id,
+              card.id,
+              nowIso,
+              nextAgentStatus,
+            );
+          }
+        }
+
+        eventPayload = {
+          forced: true,
+          forced_by: actor.actor_id,
+          forced_role: input.role ?? actor.role ?? actor.actor_type,
+          previous_agent_id: activeLease?.agent_id ?? null,
+          previous_lease_token: activeLease?.lease_token ?? null,
+          lease_was_expired: leaseWasExpired,
+          lease_id: releasedLeaseId,
+          lease_token: activeLease?.lease_token ?? null,
+          reason: input.reason ?? null,
+          target_column: targetColumn,
+        };
+      } else {
+        const lease = this.validateActiveLeaseTokenSync(
+          input.card_id,
+          input.lease_token!,
+          input.agent_id,
+          nowIso,
+        );
+        releasedLeaseId = lease.id;
+        releasedLeaseToken = lease.lease_token;
+
+        this.db
+          .prepare("UPDATE leases SET status = 'released' WHERE id = ?")
+          .run(lease.id);
+
+        this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+        if (targetColumn === 'blocked') {
+          this.openWorkSegmentInTx({
+            card_id: card.id,
+            agent_id: input.agent_id,
+            session_id: input.session_id,
+            lease_token: lease.lease_token,
+            kind: 'blocked',
+            started_at: nowIso,
+            note: input.reason ?? '',
+          });
+        }
+
+        this.releaseAgentFromCardInTx(
+          input.agent_id,
+          card.id,
+          nowIso,
+          nextAgentStatus,
+          actor,
+        );
+
+        eventPayload = {
+          lease_id: lease.id,
           lease_token: lease.lease_token,
-          kind: 'blocked',
-          started_at: nowIso,
-          note: input.reason ?? '',
-        });
+          reason: input.reason ?? null,
+          target_column: targetColumn,
+        };
       }
 
       const updatedRow = this.db
@@ -4147,16 +4324,6 @@ export class SqliteStore implements Store {
       }
 
       const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
-      const nextAgentStatus: AgentStatus =
-        targetColumn === 'blocked' ? 'blocked' : 'idle';
-      this.releaseAgentFromCardInTx(
-        input.agent_id,
-        card.id,
-        nowIso,
-        nextAgentStatus,
-        actor,
-      );
-
       const event = this.appendEventInTx({
         event_type: EVENT_TYPES.CARD_RELEASED,
         entity_type: 'card',
@@ -4165,12 +4332,7 @@ export class SqliteStore implements Store {
         idempotency_key: input.idempotency_key ?? null,
         before_json: JSON.stringify(card),
         after_json: JSON.stringify(afterCard),
-        payload_json: JSON.stringify({
-          lease_id: lease.id,
-          lease_token: lease.lease_token,
-          reason: input.reason ?? null,
-          target_column: targetColumn,
-        }),
+        payload_json: JSON.stringify(eventPayload),
         created_at: nowIso,
       });
 
@@ -4179,6 +4341,7 @@ export class SqliteStore implements Store {
         column: afterCard.column,
         version: afterCard.version,
         lease_status: 'released',
+        lease_token: releasedLeaseToken,
         event_seq: event.seq,
       };
 
@@ -4194,107 +4357,132 @@ export class SqliteStore implements Store {
     });
   }
 
+  private hasExpiredActiveLeaseSync(nowIso: string): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT 1 AS has_expired FROM leases WHERE status = 'active' AND lease_expires_at <= ? LIMIT 1",
+      )
+      .get(nowIso) as { has_expired?: number } | undefined;
+    return row?.has_expired === 1;
+  }
+
+  private sweepExpiredLeasesIfNeededSync(
+    nowIso?: string,
+  ): SweepExpiredLeasesResult | null {
+    const effectiveNowIso = nowIso ?? this.nowIso();
+    if (!this.hasExpiredActiveLeaseSync(effectiveNowIso)) {
+      return null;
+    }
+    return this.runInWriteTx(() =>
+      this.sweepExpiredLeasesInTxSync(effectiveNowIso, DEFAULT_LEASE_SWEEPER_ACTOR),
+    );
+  }
+
+  private sweepExpiredLeasesInTxSync(
+    nowIso: string,
+    systemActor: ActorContext,
+  ): SweepExpiredLeasesResult {
+    const expiredLeases = (
+      this.db
+        .prepare(
+          `SELECT * FROM leases
+           WHERE status = 'active' AND lease_expires_at <= ?
+           ORDER BY lease_expires_at ASC, lease_token ASC`,
+        )
+        .all(nowIso) as unknown as LeaseRow[]
+    ).map(mapLeaseRow);
+
+    const expiredLeaseIds: string[] = [];
+    const requeuedCardIds: string[] = [];
+    const deadLetteredCardIds: string[] = [];
+    const events: EventRecord[] = [];
+
+    for (const lease of expiredLeases) {
+      this.db
+        .prepare("UPDATE leases SET status = 'expired' WHERE id = ?")
+        .run(lease.id);
+
+      this.closeOpenWorkSegmentsInTx(lease.card_id, nowIso);
+
+      const card = this.getCardOrThrowSync(lease.card_id);
+      const nextReclaimCount = card.reclaim_count + 1;
+      const deadLettered = nextReclaimCount >= card.max_reclaims;
+      const nextColumn: CardColumn = deadLettered ? 'blocked' : 'ready';
+
+      if (deadLettered) {
+        this.openWorkSegmentInTx({
+          card_id: card.id,
+          agent_id: lease.agent_id,
+          session_id: lease.session_id,
+          lease_token: lease.lease_token,
+          kind: 'blocked',
+          started_at: nowIso,
+          note: 'dead-lettered after max_reclaims',
+        });
+      }
+
+      const updatedCardRow = this.db
+        .prepare(
+          `UPDATE cards
+           SET "column" = ?,
+               reclaim_count = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(nextColumn, nextReclaimCount, nowIso, card.id) as unknown as CardRow;
+
+      const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
+      this.releaseAgentFromCardInTx(lease.agent_id, card.id, nowIso);
+
+      const event = this.appendEventInTx({
+        event_type: deadLettered
+          ? EVENT_TYPES.CARD_DEAD_LETTERED
+          : EVENT_TYPES.CARD_LEASE_EXPIRED,
+        entity_type: 'card',
+        entity_id: card.id,
+        actor: systemActor,
+        before_json: JSON.stringify(card),
+        after_json: JSON.stringify(afterCard),
+        payload_json: JSON.stringify({
+          lease_id: lease.id,
+          lease_token: lease.lease_token,
+          agent_id: lease.agent_id,
+          lease_expires_at: lease.lease_expires_at,
+          reclaim_count: nextReclaimCount,
+          max_reclaims: card.max_reclaims,
+        }),
+        created_at: nowIso,
+      });
+
+      expiredLeaseIds.push(lease.id);
+      if (deadLettered) {
+        deadLetteredCardIds.push(card.id);
+      } else {
+        requeuedCardIds.push(card.id);
+      }
+      events.push(event);
+    }
+
+    return {
+      expired_lease_ids: expiredLeaseIds,
+      requeued_card_ids: requeuedCardIds,
+      dead_lettered_card_ids: deadLetteredCardIds,
+      events,
+    };
+  }
+
   async sweepExpiredLeases(
     now?: string,
     actor?: ActorContext,
   ): Promise<SweepExpiredLeasesResult> {
     const nowIso = now ?? this.nowIso();
-    const systemActor: ActorContext = actor ?? {
-      actor_type: 'system',
-      actor_id: 'lease-sweeper',
-    };
+    const systemActor: ActorContext = actor ?? DEFAULT_LEASE_SWEEPER_ACTOR;
 
-    return this.runInWriteTx(() => {
-      const expiredLeases = (
-        this.db
-          .prepare(
-            `SELECT * FROM leases
-             WHERE status = 'active' AND lease_expires_at <= ?
-             ORDER BY lease_expires_at ASC, lease_token ASC`,
-          )
-          .all(nowIso) as unknown as LeaseRow[]
-      ).map(mapLeaseRow);
-
-      const expiredLeaseIds: string[] = [];
-      const requeuedCardIds: string[] = [];
-      const deadLetteredCardIds: string[] = [];
-      const events: EventRecord[] = [];
-
-      for (const lease of expiredLeases) {
-        this.db
-          .prepare("UPDATE leases SET status = 'expired' WHERE id = ?")
-          .run(lease.id);
-
-        this.closeOpenWorkSegmentsInTx(lease.card_id, nowIso);
-
-        const card = this.getCardOrThrowSync(lease.card_id);
-        const nextReclaimCount = card.reclaim_count + 1;
-        const deadLettered = nextReclaimCount >= card.max_reclaims;
-        const nextColumn: CardColumn = deadLettered ? 'blocked' : 'ready';
-
-        if (deadLettered) {
-          this.openWorkSegmentInTx({
-            card_id: card.id,
-            agent_id: lease.agent_id,
-            session_id: lease.session_id,
-            lease_token: lease.lease_token,
-            kind: 'blocked',
-            started_at: nowIso,
-            note: 'dead-lettered after max_reclaims',
-          });
-        }
-
-        const updatedCardRow = this.db
-          .prepare(
-            `UPDATE cards
-             SET "column" = ?,
-                 reclaim_count = ?,
-                 version = version + 1,
-                 updated_at = ?
-             WHERE id = ?
-             RETURNING *`,
-          )
-          .get(nextColumn, nextReclaimCount, nowIso, card.id) as unknown as CardRow;
-
-        const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
-        this.releaseAgentFromCardInTx(lease.agent_id, card.id, nowIso);
-
-        const event = this.appendEventInTx({
-          event_type: deadLettered
-            ? EVENT_TYPES.CARD_DEAD_LETTERED
-            : EVENT_TYPES.CARD_LEASE_EXPIRED,
-          entity_type: 'card',
-          entity_id: card.id,
-          actor: systemActor,
-          before_json: JSON.stringify(card),
-          after_json: JSON.stringify(afterCard),
-          payload_json: JSON.stringify({
-            lease_id: lease.id,
-            lease_token: lease.lease_token,
-            agent_id: lease.agent_id,
-            lease_expires_at: lease.lease_expires_at,
-            reclaim_count: nextReclaimCount,
-            max_reclaims: card.max_reclaims,
-          }),
-          created_at: nowIso,
-        });
-
-        expiredLeaseIds.push(lease.id);
-        if (deadLettered) {
-          deadLetteredCardIds.push(card.id);
-        } else {
-          requeuedCardIds.push(card.id);
-        }
-        events.push(event);
-      }
-
-      return {
-        expired_lease_ids: expiredLeaseIds,
-        requeued_card_ids: requeuedCardIds,
-        dead_lettered_card_ids: deadLetteredCardIds,
-        events,
-      };
-    });
+    return this.runInWriteTx(() =>
+      this.sweepExpiredLeasesInTxSync(nowIso, systemActor),
+    );
   }
 
   async getActiveLease(cardId: string): Promise<Lease | null> {
@@ -4969,7 +5157,10 @@ export class SqliteStore implements Store {
         );
       }
       if (d.scope === 'repo') {
-        return d.scope_target === null || (repo !== undefined && d.scope_target === repo);
+        return (
+          d.scope_target === null ||
+          (repo !== undefined && repoTargetsMatch(d.scope_target, repo))
+        );
       }
       if (d.scope === 'model') {
         return (
@@ -4992,6 +5183,15 @@ export class SqliteStore implements Store {
       review_after: d.review_after,
     }));
 
+    const pendingDecisions = this.listPendingDecisionsSync({
+      department,
+      repo,
+    });
+    const receiptPolicy = this.getReceiptTrustPolicySync() ?? {
+      allowed_modes: [...VERIFICATION_MODES],
+      require_verified_for_release: false,
+    };
+
     const sourceHash =
       rules.length > 0
         ? crypto.createHash('sha256').update(JSON.stringify(rules)).digest('hex')
@@ -5001,11 +5201,24 @@ export class SqliteStore implements Store {
       rules,
       source_hash: sourceHash,
       truncated: false,
+      pending_decisions: pendingDecisions,
+      board_policy: {
+        require_decision_approval_before_claim: this.isDecisionGateEnabledSync(),
+        receipt_policy: receiptPolicy,
+      },
     };
 
     if (query.max_tokens !== undefined) {
       while (output.rules.length > 0 && estimateTokens(output) > query.max_tokens) {
         output.rules.pop();
+        output.truncated = true;
+      }
+      while (
+        output.pending_decisions &&
+        output.pending_decisions.length > 0 &&
+        estimateTokens(output) > query.max_tokens
+      ) {
+        output.pending_decisions.pop();
         output.truncated = true;
       }
     }

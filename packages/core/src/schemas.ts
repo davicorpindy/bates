@@ -796,7 +796,8 @@ export const ReleaseTaskInputSchema = z.object({
   card_id: NonEmptyStringSchema,
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
-  lease_token: z.number().int().min(1),
+  lease_token: z.number().int().min(1).optional(),
+  force: z.boolean().optional(),
   agent_model: NonEmptyStringSchema.optional(),
   role: AgentRoleSchema.optional(),
   harness: NonEmptyStringSchema.optional(),
@@ -811,6 +812,7 @@ export const ReleaseTaskOutputSchema = z.object({
   column: CardColumnSchema,
   version: z.number().int().min(1),
   lease_status: LeaseStatusSchema,
+  lease_token: z.number().int().min(0).optional(),
   event_seq: z.number().int().min(1),
 });
 
@@ -896,6 +898,13 @@ export const GetPolicyOutputSchema = z.object({
   rules: z.array(PolicyRuleSummarySchema),
   source_hash: Sha256Schema.nullable(),
   truncated: z.boolean(),
+  pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
+  board_policy: z
+    .object({
+      require_decision_approval_before_claim: z.boolean(),
+      receipt_policy: ReceiptTrustPolicySchema,
+    })
+    .optional(),
 });
 
 export const MCP_TOOL_SCHEMAS = {
