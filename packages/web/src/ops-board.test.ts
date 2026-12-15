@@ -25,8 +25,10 @@ import {
   filterCards,
   formatReceiptBadge,
   groupCardsByColumn,
+  hasServerOrUiMismatch,
   hasServerVersionMismatch,
   isCardReadyAndUnclaimed,
+  parseSseHello,
   parseSseHelloVersion,
   summarizeEventTransition,
 } from './api/client.js';
@@ -472,6 +474,16 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(hasServerVersionMismatch('0.6.0', null)).toBe(false);
     expect(hasServerVersionMismatch('0.6.0', '0.6.0')).toBe(false);
     expect(hasServerVersionMismatch('0.6.0', '0.6.1')).toBe(true);
+
+    expect(
+      parseSseHello(
+        JSON.stringify({ server_version: '0.6.0', ui_build_id: 'ui-1' }),
+      ),
+    ).toEqual({ serverVersion: '0.6.0', uiBuildId: 'ui-1' });
+    expect(hasServerOrUiMismatch('0.6.0', '0.6.0', 'ui-1', 'ui-1')).toBe(false);
+    expect(hasServerOrUiMismatch('0.6.0', '0.6.0', 'ui-1', 'ui-2')).toBe(true);
+    expect(hasServerOrUiMismatch('0.6.0', '0.6.1', 'ui-1', 'ui-1')).toBe(true);
+    expect(hasServerOrUiMismatch('0.6.0', '0.6.0', null, 'ui-2')).toBe(false);
   });
 
   it('includes backlog as first OpsBoard column, renders backlog cards, and supports moving into and out of backlog', () => {

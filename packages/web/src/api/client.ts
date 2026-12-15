@@ -74,6 +74,7 @@ export const SSE_EVENT_TYPES = [
   'projects.changed',
   'project.switched',
   'update.available',
+  'server.restarting',
 ] as const;
 
 export const PROJECT_SSE_EVENT_TYPES = [
@@ -305,6 +306,8 @@ export interface HealthStatusUpdate {
 export interface HealthStatusResponse {
   ok: boolean;
   version: string;
+  ui_build_id?: string | null | undefined;
+  pid?: number | undefined;
   update?: HealthStatusUpdate | undefined;
 }
 
@@ -1704,7 +1707,24 @@ export async function fetchProjects(
 export async function fetchHealthStatus(
   apiBaseUrl: string,
 ): Promise<HealthStatusResponse> {
-  return fetchJson<HealthStatusResponse>(buildUrl(apiBaseUrl, '/api/health'));
+  const raw = await fetchJson<HealthStatusResponse>(
+    buildUrl(apiBaseUrl, '/api/health'),
+  );
+  const uiBuildId =
+    typeof raw.ui_build_id === 'string'
+      ? raw.ui_build_id.trim() || null
+      : raw.ui_build_id === null
+        ? null
+        : undefined;
+  const pid =
+    typeof raw.pid === 'number' && Number.isFinite(raw.pid)
+      ? raw.pid
+      : undefined;
+  return {
+    ...raw,
+    ...(uiBuildId !== undefined ? { ui_build_id: uiBuildId } : {}),
+    ...(pid !== undefined ? { pid } : {}),
+  };
 }
 
 export async function fetchLocalAuthToken(baseUrl: string): Promise<string> {
@@ -2152,7 +2172,12 @@ export async function createCardOnServer(
   );
 }
 
-export function parseSseHelloVersion(rawData: string): string | null {
+export interface SseHelloPayload {
+  serverVersion: string;
+  uiBuildId: string | null;
+}
+
+export function parseSseHello(rawData: string): SseHelloPayload | null {
   try {
     const parsed: unknown = JSON.parse(rawData);
     if (
@@ -2161,8 +2186,18 @@ export function parseSseHelloVersion(rawData: string): string | null {
       'server_version' in parsed &&
       typeof (parsed as { server_version?: unknown }).server_version === 'string'
     ) {
-      const version = (parsed as { server_version: string }).server_version.trim();
-      return version.length > 0 ? version : null;
+      const serverVersion = (
+        parsed as { server_version: string }
+      ).server_version.trim();
+      if (serverVersion.length === 0) {
+        return null;
+      }
+      const rawUiBuildId = (parsed as { ui_build_id?: unknown }).ui_build_id;
+      const uiBuildId =
+        typeof rawUiBuildId === 'string' && rawUiBuildId.trim().length > 0
+          ? rawUiBuildId.trim()
+          : null;
+      return { serverVersion, uiBuildId };
     }
     return null;
   } catch {
@@ -2170,14 +2205,36 @@ export function parseSseHelloVersion(rawData: string): string | null {
   }
 }
 
+export function parseSseHelloVersion(rawData: string): string | null {
+  return parseSseHello(rawData)?.serverVersion ?? null;
+}
+
 export function hasServerVersionMismatch(
-  initialVersion: string | null,
-  latestVersion: string | null,
+  initialVersion: string | null | undefined,
+  latestVersion: string | null | undefined,
 ): boolean {
+  const initial = initialVersion?.trim() ?? '';
+  const latest = latestVersion?.trim() ?? '';
+  return initial.length > 0 && latest.length > 0 && latest !== initial;
+}
+
+export function hasServerOrUiMismatch(
+  initialVersion: string | null | undefined,
+  latestVersion: string | null | undefined,
+  initialUiBuildId: string | null | undefined,
+  latestUiBuildId: string | null | undefined,
+): boolean {
+  if (hasServerVersionMismatch(initialVersion, latestVersion)) {
+    return true;
+  }
+  const initialBuild =
+    typeof initialUiBuildId === 'string' ? initialUiBuildId.trim() : '';
+  const latestBuild =
+    typeof latestUiBuildId === 'string' ? latestUiBuildId.trim() : '';
   return (
-    initialVersion !== null &&
-    latestVersion !== null &&
-    latestVersion !== initialVersion
+    initialBuild.length > 0 &&
+    latestBuild.length > 0 &&
+    initialBuild !== latestBuild
   );
 }
 
@@ -2299,8 +2356,9 @@ export function subscribeToBoardEvents(params: {
   onEvent: (event: EventRecord) => void;
   onProjectEvent?: ((event: ProjectSseEventPayload) => void) | undefined;
   onUpdateAvailable?: ((info: HealthStatusUpdate) => void) | undefined;
+  onServerRestarting?: (() => void) | undefined;
   onStatusChange: (status: 'open' | 'error') => void;
-  onHello?: ((serverVersion: string) => void) | undefined;
+  onHello?: ((serverVersion: string, uiBuildId?: string | null) => void) | undefined;
 }): () => void {
   const url = buildUrl(
     params.baseUrl,
@@ -2345,13 +2403,17 @@ export function subscribeToBoardEvents(params: {
     }
   };
 
+  const handleServerRestarting = () => {
+    params.onServerRestarting?.();
+  };
+
   const handleHello = (raw: MessageEvent<string>) => {
     if (!params.onHello) {
       return;
     }
-    const serverVersion = parseSseHelloVersion(raw.data);
-    if (serverVersion !== null) {
-      params.onHello(serverVersion);
+    const hello = parseSseHello(raw.data);
+    if (hello !== null) {
+      params.onHello(hello.serverVersion, hello.uiBuildId);
     }
   };
 
@@ -2375,6 +2437,11 @@ export function subscribeToBoardEvents(params: {
       source.addEventListener(
         eventType,
         handleUpdateAvailable as EventListener,
+      );
+    } else if (eventType === 'server.restarting') {
+      source.addEventListener(
+        eventType,
+        handleServerRestarting as EventListener,
       );
     } else {
       source.addEventListener(eventType, handleMessage as EventListener);

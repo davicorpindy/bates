@@ -29,6 +29,7 @@ import {
   type ConnectionMode,
   type CreateCardPayload,
   DEFAULT_OPERATOR_ACTOR,
+  type HealthStatusResponse,
   type HealthStatusUpdate,
   type OpsBoardColumn,
   type OpsBoardState,
@@ -46,7 +47,7 @@ import {
   fetchWorkHoursMetrics,
   filterCards,
   getDepartmentHue,
-  hasServerVersionMismatch,
+  hasServerOrUiMismatch,
   patchCardWithOcc,
   subscribeToBoardEvents,
   switchProjectOnServer,
@@ -89,6 +90,8 @@ const STORAGE_THEME = 'bureauhaus.theme';
 const STORAGE_RGB_FRINGE = 'bureauhaus.rgb_fringe';
 const STORAGE_BASE_URL = 'bureauhaus.api_base_url';
 const HEALTH_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
+const HEALTH_FAST_POLL_INTERVAL_MS = 1000;
+const AUTO_RELOAD_DELAY_MS = 1200;
 
 function readStorage(key: string, fallback: string): string {
   if (typeof window === 'undefined') {
@@ -291,6 +294,10 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [initialServerVersion, setInitialServerVersion] = useState<string | null>(null);
   const [latestServerVersion, setLatestServerVersion] = useState<string | null>(null);
+  const [initialUiBuildId, setInitialUiBuildId] = useState<string | null>(null);
+  const [latestUiBuildId, setLatestUiBuildId] = useState<string | null>(null);
+  const [serverRestarting, setServerRestarting] = useState<boolean>(false);
+  const [autoReloadCancelled, setAutoReloadCancelled] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<HealthStatusUpdate | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
@@ -596,12 +603,38 @@ export function App() {
   useEffect(() => {
     setInitialServerVersion(null);
     setLatestServerVersion(null);
+    setInitialUiBuildId(null);
+    setLatestUiBuildId(null);
+    setServerRestarting(false);
+    setAutoReloadCancelled(false);
     setUpdateInfo(null);
     notifiedUpdateVersionRef.current = null;
     void loadWorkspace();
     // Initial load and whenever API base URL changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBaseUrl]);
+
+  const applyHealthResponse = useCallback(
+    (health: HealthStatusResponse, notifyOnNewUpdate: boolean) => {
+      const trimmedVersion =
+        typeof health.version === 'string' ? health.version.trim() : '';
+      if (trimmedVersion.length > 0) {
+        setInitialServerVersion((prev) => prev ?? trimmedVersion);
+        setLatestServerVersion(trimmedVersion);
+      }
+      const trimmedUiBuildId =
+        typeof health.ui_build_id === 'string' ? health.ui_build_id.trim() : '';
+      if (trimmedUiBuildId.length > 0) {
+        setInitialUiBuildId((prev) => prev ?? trimmedUiBuildId);
+        setLatestUiBuildId(trimmedUiBuildId);
+      }
+      setServerRestarting(false);
+      applyDiscoveredUpdateInfo(health.update ?? null, {
+        toast: notifyOnNewUpdate,
+      });
+    },
+    [applyDiscoveredUpdateInfo],
+  );
 
   useEffect(() => {
     if (connectionMode === 'preview') {
@@ -614,15 +647,7 @@ export function App() {
         if (cancelled) {
           return;
         }
-        const trimmedVersion =
-          typeof health.version === 'string' ? health.version.trim() : '';
-        if (trimmedVersion.length > 0) {
-          setInitialServerVersion((prev) => prev ?? trimmedVersion);
-          setLatestServerVersion((prev) => prev ?? trimmedVersion);
-        }
-        applyDiscoveredUpdateInfo(health.update ?? null, {
-          toast: notifyOnNewUpdate,
-        });
+        applyHealthResponse(health, notifyOnNewUpdate);
       } catch {
         // /api/health may be temporarily unreachable or omitted in preview
       }
@@ -637,7 +662,37 @@ export function App() {
       cancelled = true;
       window.clearInterval(recheckTimer);
     };
-  }, [apiBaseUrl, applyDiscoveredUpdateInfo, connectionMode === 'preview']);
+  }, [apiBaseUrl, applyHealthResponse, connectionMode === 'preview']);
+
+  useEffect(() => {
+    if (
+      connectionMode === 'preview' ||
+      (connectionMode !== 'reconnecting' && !serverRestarting)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const fastPollHealth = async () => {
+      try {
+        const health = await fetchHealthStatus(apiBaseUrl);
+        if (cancelled) {
+          return;
+        }
+        applyHealthResponse(health, true);
+      } catch {
+        // Server is still restarting or unreachable
+      }
+    };
+
+    const fastTimer = window.setInterval(() => {
+      void fastPollHealth();
+    }, HEALTH_FAST_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(fastTimer);
+    };
+  }, [apiBaseUrl, applyHealthResponse, connectionMode, serverRestarting]);
 
   useEffect(() => {
     if (connectionMode === 'preview') {
@@ -700,12 +755,23 @@ export function App() {
       onUpdateAvailable: (info) => {
         applyDiscoveredUpdateInfo(info, { toast: true });
       },
+      onServerRestarting: () => {
+        setServerRestarting(true);
+        showToast('info', 'Bureauhaus server is restarting to apply an update…');
+      },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
       },
-      onHello: (serverVersion) => {
+      onHello: (serverVersion, uiBuildId) => {
         setInitialServerVersion((prev) => prev ?? serverVersion);
         setLatestServerVersion(serverVersion);
+        const trimmedUiBuildId =
+          typeof uiBuildId === 'string' ? uiBuildId.trim() : '';
+        if (trimmedUiBuildId.length > 0) {
+          setInitialUiBuildId((prev) => prev ?? trimmedUiBuildId);
+          setLatestUiBuildId(trimmedUiBuildId);
+        }
+        setServerRestarting(false);
       },
     });
     return () => {
@@ -722,6 +788,32 @@ export function App() {
     handleProjectSseEvent,
     showToast,
   ]);
+
+  const updateMismatch = hasServerOrUiMismatch(
+    initialServerVersion,
+    latestServerVersion,
+    initialUiBuildId,
+    latestUiBuildId,
+  );
+  const hasBlockingEditModal =
+    selectedCardId !== null ||
+    showNewCardModal ||
+    showProjectManagerModal ||
+    showAuthModal;
+  const autoReloadScheduled =
+    updateMismatch && !hasBlockingEditModal && !autoReloadCancelled;
+
+  useEffect(() => {
+    if (!autoReloadScheduled || typeof window === 'undefined') {
+      return;
+    }
+    const reloadTimer = window.setTimeout(() => {
+      window.location.reload();
+    }, AUTO_RELOAD_DELAY_MS);
+    return () => {
+      window.clearTimeout(reloadTimer);
+    };
+  }, [autoReloadScheduled]);
 
   const filteredCards = useMemo(
     () =>
@@ -1336,11 +1428,11 @@ export function App() {
             <UpdateBanner
               serverVersion={latestServerVersion ?? initialServerVersion}
               updateInfo={updateInfo}
-              versionMismatchDetected={hasServerVersionMismatch(
-                initialServerVersion,
-                latestServerVersion,
-              )}
+              versionMismatchDetected={updateMismatch}
+              restarting={serverRestarting}
+              autoReloadScheduled={autoReloadScheduled}
               onReload={() => window.location.reload()}
+              onCancelAutoReload={() => setAutoReloadCancelled(true)}
             />
 
             <div className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5">
