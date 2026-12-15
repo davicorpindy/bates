@@ -107,6 +107,7 @@ function canonicalizeCard(card: Card): Card {
     max_reclaims: card.max_reclaims,
     tags: card.tags,
     metadata_json: canonicalizeJsonString(card.metadata_json),
+    ...(card.requires_approval ? { requires_approval: true } : {}),
     created_at: card.created_at,
     updated_at: card.updated_at,
   };
@@ -230,6 +231,7 @@ export function formatCardMarkdown(card: Card, dependsOn: ReadonlyArray<string>)
     id: canonical.id,
     max_reclaims: canonical.max_reclaims,
     metadata_json: canonical.metadata_json,
+    ...(canonical.requires_approval ? { requires_approval: true } : {}),
     pr_url: canonical.pr_url,
     priority: canonical.priority,
     rank: canonical.rank,

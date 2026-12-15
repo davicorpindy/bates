@@ -36,7 +36,6 @@ import {
   hexToRgb,
   hexWithAlpha,
 } from './palette.js';
-import { STUDIO_FLOOR_STYLES } from './room-art.js';
 
 interface RecordedFillRect {
   readonly x: number;
@@ -351,68 +350,28 @@ describe('three-plane isometric shading (deriveThreePlaneShade)', () => {
 });
 
 describe('18x14 isometric cutaway diorama shell & lighting (iso-room)', () => {
-  it('builds a non-overlapping 6-suite layout with strictly exterior-only NW/NE windows', () => {
+  it('builds a single continuous studio with strictly exterior-only NW/NE windows', () => {
     const layout = createDefaultIsoStudioLayout();
     expect(layout.widthTiles).toBe(ISO_STUDIO_WIDTH_TILES);
     expect(layout.heightTiles).toBe(ISO_STUDIO_HEIGHT_TILES);
     expect(layout.widthTiles).toBe(18);
     expect(layout.heightTiles).toBe(14);
-    expect(layout.rooms.map((r) => r.id)).toEqual([
-      'core',
-      'qa',
-      'art',
-      'sound',
-      'cafe',
-      'ops',
-    ]);
+    expect(layout.rooms.map((r) => r.id)).toEqual(['studio']);
+    expect(layout.partitions).toEqual([]);
+    expect(layout.wallSigns).toEqual([]);
+    expect(layout.rooms[0]?.zone).toMatchObject({ x: 1, y: 1, width: 16, height: 12 });
 
     // Every window MUST be strictly on the NW or NE exterior perimeter wall (zero interior windows)
     expect(layout.windows.length).toBeGreaterThanOrEqual(4);
     for (const win of layout.windows) {
       expect(win.wall === 'NW' || win.wall === 'NE').toBe(true);
-      expect(win.roomId).not.toBe('cafe');
-      expect(win.roomId).not.toBe('ops');
+      expect(win.roomId).toBe('studio');
       if (win.wall === 'NW') {
         expect(win.startTile).toBeGreaterThanOrEqual(layout.interiorMinGx);
         expect(win.startTile + win.lengthTiles).toBeLessThanOrEqual(layout.interiorMaxGx);
       } else {
         expect(win.startTile).toBeGreaterThanOrEqual(layout.interiorMinGy);
         expect(win.startTile + win.lengthTiles).toBeLessThanOrEqual(layout.interiorMaxGy);
-      }
-    }
-
-    // Verify all 4 floor styles are represented and suites stay strictly inside the interior bounds
-    const seenFloors = new Set<string>();
-    for (const room of layout.rooms) {
-      seenFloors.add(room.floorStyle);
-      if (room.secondaryFloorSplit) {
-        seenFloors.add(room.secondaryFloorSplit.style);
-      }
-      expect(room.zone.x).toBeGreaterThanOrEqual(layout.interiorMinGx);
-      expect(room.zone.y).toBeGreaterThanOrEqual(layout.interiorMinGy);
-      expect(room.zone.x + room.zone.width).toBeLessThanOrEqual(layout.interiorMaxGx);
-      expect(room.zone.y + room.zone.height).toBeLessThanOrEqual(layout.interiorMaxGy);
-      expect(room.doorways.length).toBeGreaterThanOrEqual(1);
-    }
-    for (const style of STUDIO_FLOOR_STYLES) {
-      expect(seenFloors.has(style)).toBe(true);
-    }
-
-    // Verify low glass partitions never block suite doorways
-    for (const room of layout.rooms) {
-      const corridorLineGy = room.zone.y < layout.corridorZone.y ? 7 : 8;
-      const corridorParts = layout.partitions.filter(
-        (p) => p.orientation === 'NW' && p.gy === corridorLineGy && p.roomId === room.id,
-      );
-      for (const door of room.doorways) {
-        const doorStart = door.startTile;
-        const doorEnd = door.startTile + door.widthTiles;
-        for (const part of corridorParts) {
-          const partStart = part.gx;
-          const partEnd = part.gx + part.lengthTiles;
-          const overlaps = Math.min(doorEnd, partEnd) > Math.max(doorStart, partStart);
-          expect(overlaps).toBe(false);
-        }
       }
     }
 

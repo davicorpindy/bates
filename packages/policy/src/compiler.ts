@@ -384,18 +384,23 @@ export function compileHarnessContractMarkdown(
       : undefined;
 
   const lines: string[] = [
-    '## Bureauhaus Agent Operating Contract (`poteto-mode`)',
+    '## Bureauhaus Agent Operating Contract',
     '',
     ...(harnessLabel !== undefined ? [`- **Active Harness:** \`${harnessLabel}\``] : []),
-    '- **PM vs Subagent:** Primary agent MUST act as **PM** (`role: "pm"`) — plan, delegate, track in Bureauhaus, and verify read-only; NEVER write implementation code directly.',
-    '- **Subagent Execution (`poteto-mode` + Cheap Tier):** Delegate implementation to subagents (`role: "subagent"`) on **cheap models** (`flash` / `flash_lite`, reserving `pro`/Neon strictly for visual/3D design or frozen core architecture). Workers MUST follow `poteto-mode`: state goal/change/oracle in-your-own-words, ground before editing, `Prove It Works` after final edit, `Explain the Number` with exact counts, and `deslop` diffs.',
-    '- **Mandatory MCP Telemetry:** PM and subagents MUST emit live MCP activity (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and process two-way `inbox` checks (`last_seen_seq`, `ack_card_version`).',
-    '- **Review Verdicts:** Human Approve/Deny verdicts on `review` cards surface via `inbox.review_decision` and `pending_feedback_cards.review_verdict`.',
-    '- **Force Release:** PM (`role: "pm"`) may call `release_task` with `force: true` to reclaim stuck/expired worker leases without spoofing identity.',
-    '- **Pre-Work Decision Gate:** Check `pending_decisions` on `board_snapshot` / `next_task` and halt for operator approval before claiming cards while unresolved global or matching-repo decisions exist.',
-    '- **Completion Summary:** Always record a concise `summary` (`completion_summary`) on `complete_task` / `request_review` describing what was done unless already populated on the card.',
-    '- **Work-State Timing:** Signal `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` whenever waiting on human input, and `work_state: "working"` when resuming, so elapsed vs. active work hours stay accurate.',
-    '- **Update Notice:** When MCP returns `_update` (`update_available`), notify the user and offer `b8s update` upon instruction (never upgrade unprompted mid-task).',
+    '- Primary agent MUST act as PM (`role: "pm"`) — plan, delegate, track in Bureauhaus, and verify read-only; NEVER write implementation code directly.',
+    '- Workers (`role: "subagent"`) use flash / flash_lite when available. Reserve pro/Neon for visual/3D or frozen core work.',
+    '- Give each concurrent worker a distinct stable agent_id and fresh session_id per run. Keep the human alias separate from agent_model.',
+    ...(process.env.BUREAUHAUS_POTETO_MODE === '0' ? [] : [
+      '- Default to poteto-mode unless the operator opts out. At session start call pstack_skill with name "poteto-mode". Read SKILL.md and give each poteto-agent worker.md before work. Higher-priority and operator rules prevail.',
+      '- poteto-agent implements one assigned scope. State goal/change/check, trace with how, verify final behavior with principle-prove-it-works, report exact results and use unslop for prose.',
+    ]),
+    '- PM and workers MUST report (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and check `inbox` (`last_seen_seq`, `ack_card_version`).',
+    '- Call `complete_task` directly unless `requires_approval` is true or the operator requests review. Then call `request_review`, keep sending heartbeats and check `inbox.review_decision` / `pending_feedback_cards.review_verdict`. On denial revise and resubmit. On approval call `complete_task` with receipt.',
+    '- PM may `release_task` with `force: true` to reclaim stuck worker leases.',
+    '- Check `pending_decisions` on `board_snapshot` / `next_task`. Await operator approval for unresolved global or matching-repo decisions before claiming.',
+    '- Supply `summary` (`completion_summary`) on `complete_task` / `request_review` unless already present.',
+    '- Use `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` while waiting, then `work_state: "working"`.',
+    '- On `_update` (`update_available`), offer `b8s update`. Only upgrade on request.',
   ];
 
   return `${lines.join('\n')}\n`;

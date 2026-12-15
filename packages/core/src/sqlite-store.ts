@@ -366,6 +366,8 @@ function mapCardRow(row: CardRow): Card {
     max_reclaims: row.max_reclaims,
     tags: JSON.parse(row.tags_json) as string[],
     metadata_json: row.metadata_json,
+    ...(parseCardMetadataObject(row.metadata_json).requires_approval === true
+      ? { requires_approval: true } : {}),
     completion_summary: row.completion_summary ?? '',
     started_at: row.started_at ?? null,
     completed_at: row.completed_at ?? null,
@@ -429,15 +431,16 @@ function mapPlainObject<T extends object>(row: T): T {
   return { ...row };
 }
 
-function parseCardMetadataObject(metadataJson: string): Record<string, unknown> {
+function parseCardMetadataObject(metadataJson: string, strict = false): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(metadataJson);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return { ...(parsed as Record<string, unknown>) };
     }
   } catch {
-    // ignore malformed metadata JSON
+    if (strict) throw validationError('Card metadata must be valid JSON');
   }
+  if (strict) throw validationError('Card metadata must be an object');
   return {};
 }
 
@@ -456,6 +459,45 @@ function withReviewDecisionInMetadata(
     delete metadata.review_decision;
   } else {
     metadata.review_decision = decision;
+  }
+  return JSON.stringify(metadata);
+}
+
+function changesReviewedWork(input: UpdateCardInput, card: Card): boolean {
+  const fields = [
+    'title', 'description', 'department', 'repo', 'branch', 'worktree_path', 'pr_url',
+    'target_release', 'semver_bump', 'metadata_json',
+  ] as const;
+  return fields.some(key => input[key] !== undefined && input[key] !== card[key]) ||
+    (input.tags !== undefined && JSON.stringify(input.tags) !== JSON.stringify(card.tags));
+}
+
+function assertApproval(card: Card): void {
+  const decision = extractReviewDecisionFromMetadata(card.metadata_json);
+  if (card.column !== 'review' || decision?.verdict !== 'approved') {
+    throw policyDeniedError(
+      `Card '${card.id}' requires human approval. Request review and wait for approval before completion.`,
+      { card_id: card.id, requires_approval: true },
+    );
+  }
+}
+
+// Generic metadata edits cannot set a verdict or override a card's approval policy.
+function cardMetadata(input: CreateCardInput | UpdateCardInput, existing?: Card, invalidate = false): string {
+  const required = input.requires_approval ?? existing?.requires_approval ?? false;
+  const column = input.column ?? existing?.column;
+  const raw = input.metadata_json ?? existing?.metadata_json ?? '{}';
+  if (!invalidate && input.metadata_json === undefined && input.requires_approval === undefined &&
+      column === existing?.column) return raw;
+  const metadata = parseCardMetadataObject(raw, true);
+  delete metadata.review_decision;
+  delete metadata.requires_approval;
+  if (required) metadata.requires_approval = true;
+  if (existing && (column === existing.column || column === 'done')) {
+    const decision = extractReviewDecisionFromMetadata(existing.metadata_json);
+    if (decision && !(invalidate && decision.verdict === 'approved')) {
+      metadata.review_decision = decision;
+    }
   }
   return JSON.stringify(metadata);
 }
@@ -1896,6 +1938,7 @@ export class SqliteStore implements Store {
         target_release: card.target_release,
         semver_bump: card.semver_bump,
         version: card.version,
+        ...(card.requires_approval ? { requires_approval: true } : {}),
         blocked_by: this.getBlockedBySync(card.id),
         active_lease_agent_id: activeLeaseAgentByCard.get(card.id) ?? null,
         ...(showVerdict ? { review_verdict: reviewDecision.verdict } : {}),
@@ -1992,7 +2035,10 @@ export class SqliteStore implements Store {
         .get() as { rank?: string } | undefined;
       const rank = input.rank ?? nextLexRank(lastRankRow?.rank ?? null);
       const tags = input.tags ?? [];
-      const metadataJson = input.metadata_json ?? '{}';
+      if (column === 'done' && input.requires_approval) {
+        throw policyDeniedError('A card requiring human approval cannot start in Done');
+      }
+      const metadataJson = cardMetadata(input);
       const initialStartedAt = column === 'in_progress' ? nowIso : null;
       const initialCompletedAt = column === 'done' ? nowIso : null;
 
@@ -2170,7 +2216,19 @@ export class SqliteStore implements Store {
       const nextColumn = input.column ?? existing.column;
       const nextTags = input.tags ?? existing.tags;
       const columnChanged = nextColumn !== existing.column;
+      if (existing.requires_approval && input.requires_approval === false && actor.actor_type !== 'user') {
+        throw policyDeniedError('Only a user can remove the approval requirement');
+      }
+      const addingApproval = input.requires_approval && !existing.requires_approval;
       const activeLease = this.getActiveLeaseSync(existing.id);
+      const invalidate = existing.column === 'review' && changesReviewedWork(input, existing);
+      const metadataJson = cardMetadata(input, existing, invalidate);
+      if (nextColumn === 'done' && (addingApproval || (columnChanged && existing.requires_approval))) {
+        assertApproval({ ...existing, metadata_json: metadataJson });
+        if (activeLease) {
+          throw policyDeniedError('The assigned agent must complete this approved card with a receipt');
+        }
+      }
 
       let nextStartedAt = existing.started_at ?? null;
       let nextCompletedAt = existing.completed_at ?? null;
@@ -2255,7 +2313,7 @@ export class SqliteStore implements Store {
           input.semver_bump ?? existing.semver_bump,
           input.max_reclaims ?? existing.max_reclaims,
           JSON.stringify(nextTags),
-          input.metadata_json ?? existing.metadata_json,
+          metadataJson,
           nextStartedAt,
           nextCompletedAt,
           nowIso,
@@ -2545,6 +2603,7 @@ export class SqliteStore implements Store {
       semver_bump: card.semver_bump,
       version: card.version,
       tags: card.tags,
+      ...(card.requires_approval ? { requires_approval: true } : {}),
       depends_on: depsByCard.get(card.id) ?? [],
     }));
 
@@ -2852,6 +2911,7 @@ export class SqliteStore implements Store {
         lease_expires_at: leaseExpiresAt,
         version: afterCard.version,
         column: afterCard.column,
+        ...(afterCard.requires_approval ? { requires_approval: true } : {}),
         reclaim_count: afterCard.reclaim_count,
         worktree_path: afterCard.worktree_path,
         branch: afterCard.branch,
@@ -3362,6 +3422,9 @@ export class SqliteStore implements Store {
         );
       }
 
+      if (actor.actor_type !== 'user') {
+        throw policyDeniedError('Only a user can issue a review verdict');
+      }
       if (card.column !== 'review') {
         throw policyDeniedError(
           `Card '${card.id}' in column '${card.column}' cannot be reviewed; card must be in 'review'`,
@@ -3378,6 +3441,14 @@ export class SqliteStore implements Store {
           ? input.note.trim()
           : null;
       const activeLease = this.getActiveLeaseSync(card.id);
+
+      if (verdict === 'approved' && activeLease) {
+        this.validateActiveLeaseRowTokenSync(card.id, activeLease.lease_token, activeLease.agent_id, nowIso);
+        // Give the worker a full heartbeat window to acknowledge the verdict and submit a receipt.
+        const until = new Date(Date.parse(nowIso) + DEFAULT_LEASE_TTL_SECONDS * 1000).toISOString();
+        this.db.prepare('UPDATE leases SET lease_expires_at = MAX(lease_expires_at, ?) WHERE id = ?')
+          .run(until, activeLease.id);
+      }
 
       let targetColumn: CardColumn = 'review';
       let releasedLeaseToken: number | null = null;
@@ -3913,6 +3984,8 @@ export class SqliteStore implements Store {
       input.last_seen_seq,
     );
 
+    if (preCard.requires_approval) assertApproval(preCard);
+
     if (
       input.receipt === undefined ||
       input.receipt === null ||
@@ -4009,6 +4082,7 @@ export class SqliteStore implements Store {
         input.ack_card_version,
         input.last_seen_seq,
       );
+      if (card.requires_approval) assertApproval(card);
       this.recordSubmitAckInTx(
         cardRow,
         leaseRow,

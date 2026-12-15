@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ISO_PROP_CATALOG } from './iso-props.js';
-import { createDefaultIsoStudioLayout } from './iso-room.js';
+import { type IsoStudioLayout, createDefaultIsoStudioLayout } from './iso-room.js';
 import {
   type GridPoint,
   buildIsoWalkableGrid,
@@ -29,6 +29,30 @@ const SUITE_SAMPLES: readonly SuiteSample[] = [
   { id: 'ops', sample: { x: 14, y: 11 }, doorwayX: [12, 13, 14], roomEdgeY: 8, corridorEdgeY: 7 },
 ];
 
+// Retain collision coverage for callers supplying the previous multi-room floor plan.
+function partitionedScene(): IsoStudioLayout & { props: StudioPropPlacement[] } {
+  const layout = createDefaultIsoStudioLayout();
+  const props: StudioPropPlacement[] = [{
+    id: 'core-server', propType: 'server_rack', tileX: 6, tileY: 1, roomId: 'core', interactive: true,
+  }];
+  return {
+    ...layout,
+    props,
+    corridorZone: { ...layout.corridorZone, x: 1, y: 7, width: 16 },
+    rooms: SUITE_SAMPLES.map(({ id, roomEdgeY, doorwayX }, i) => {
+      const top = roomEdgeY === 6;
+      const left = top ? 7 : 6;
+      const x = i % 3 === 0 ? 1 : i % 3 === 1 ? left : 12;
+      const end = i % 3 === 0 ? left : i % 3 === 1 ? 12 : 17;
+      return {
+        ...layout.rooms[0]!, id,
+        zone: { ...layout.rooms[0]!.zone, x, y: top ? 1 : 8, width: end - x, height: top ? 6 : 5 },
+        doorways: [{ startTile: doorwayX[0]!, widthTiles: doorwayX.length }],
+      };
+    }),
+  };
+}
+
 describe('studio pathfinding: strict wall/partition collision & doorway routing', () => {
   it('fits all furniture inside its suite and leaves every open tile connected to the hall', () => {
     const scene = createDefaultIsoStudioSceneLayout();
@@ -49,14 +73,14 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
     for (let y = scene.interiorMinGy; y < scene.interiorMaxGy; y += 1) {
       for (let x = scene.interiorMinGx; x < scene.interiorMaxGx; x += 1) {
         if (!isTileWalkable(grid, x, y)) continue;
-        const path = findGridPath(grid, { x: 8, y: 7 }, { x, y });
+        const path = findGridPath(grid, { x: 7, y: 9 }, { x, y });
         expect(path.at(-1), `${x},${y}`).toEqual({ x, y });
       }
     }
   });
 
   it('blocks every suite-to-suite wall, non-doorway corridor edge, diagonal, and out-of-bounds step', () => {
-    const scene = createDefaultIsoStudioSceneLayout();
+    const scene = partitionedScene();
     const grid = buildIsoWalkableGrid(scene);
 
     // Upper suite vertical walls: core|qa (x=6|7) and qa|art (x=11|12) across all rows y=1..6
@@ -106,7 +130,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
   });
 
   it('blocks suite boundaries even on a bare IsoStudioLayout without partition segments', () => {
-    const baseLayout = createDefaultIsoStudioLayout();
+    const baseLayout = partitionedScene();
     const strippedLayout = { ...baseLayout, partitions: [] };
     const grid = buildIsoWalkableGrid(strippedLayout);
 
@@ -117,7 +141,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
   });
 
   it('never cuts an open doorway edge across a solid prop', () => {
-    const scene = createDefaultIsoStudioSceneLayout();
+    const scene = partitionedScene();
     const blocker: StudioPropPlacement = {
       id: 'test-door-blocker',
       propType: 'plant_monstera',
@@ -141,7 +165,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
   });
 
   it('routes every pair among core, qa, art, sound, cafe, ops strictly through doorways and corridor y=7', () => {
-    const scene = createDefaultIsoStudioSceneLayout();
+    const scene = partitionedScene();
     const grid = buildIsoWalkableGrid(scene);
 
     for (const fromSuite of SUITE_SAMPLES) {
@@ -199,7 +223,7 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
   it('resolves every prop approach tile inside its own room and routes to blocked goals without stopping across walls', () => {
     const scene = createDefaultIsoStudioSceneLayout();
     const grid = buildIsoWalkableGrid(scene);
-    const corridorHub: GridPoint = { x: 8, y: 7 };
+    const corridorHub: GridPoint = { x: 7, y: 9 };
 
     for (const prop of scene.props) {
       const spec = ISO_PROP_CATALOG[prop.propType];
@@ -222,6 +246,11 @@ describe('studio pathfinding: strict wall/partition collision & doorway routing'
       }
     }
 
+  });
+
+  it('keeps blocked goals inside the requested suite on partitioned layouts', () => {
+    const scene = partitionedScene();
+    const grid = buildIsoWalkableGrid(scene);
     // Blocked goal inside Core (core-server at 6,1) approached from QA (7,1) must route
     // around through the corridor into Core rather than stopping on the QA side of the wall.
     const qaToCoreServer = findGridPath(grid, { x: 7, y: 1 }, { x: 6, y: 1 });

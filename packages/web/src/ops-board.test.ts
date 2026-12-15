@@ -16,6 +16,8 @@ import { PixelStudio } from './components/PixelStudio.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import {
   OPS_BOARD_COLUMNS,
+  CARD_STATES,
+  latestAgentProgress,
   applySseEventToSnapshot,
   buildOccMovePayload,
   cardToView,
@@ -35,6 +37,30 @@ import {
 } from './api/client.js';
 
 describe('Ops Board pure state & projection helpers', () => {
+  it('links friendly names with the claimed card and current progress', () => {
+    const nowMs = 1_700_000_000_000;
+    const { cards, agents, events } = createDemoBoardData(nowMs);
+    const agentNames = new Map([['claude-sonnet-4', 'Juno']]);
+    const markup = renderToStaticMarkup(createElement(OpsBoard, {
+      cards, agents, events, agentNames, nowMs, movingCardId: null,
+      onSelectCard: () => undefined, onMoveCard: () => undefined, onOpenNewCard: () => undefined,
+    }));
+    expect(markup).toContain('Juno · t_007');
+    expect(markup).toContain('85%');
+    expect(markup).toContain('Mounted monospace ReceiptInspector');
+    expect(filterCards(cards, { query: 'juno', department: null, agentNames }).map(c => c.id)).toEqual(['t_007']);
+  });
+
+  it('rejects updates from another agent or prior lease and accepts heartbeat notes', () => {
+    const { cards, events } = createDemoBoardData(1_700_000_000_000);
+    const event = events.find(e => e.event_type === 'card.progress')!;
+    expect(latestAgentProgress(cards, [{ ...event, actor_id: 'other' }]).size).toBe(0);
+    expect(latestAgentProgress(cards, [event, { ...event, seq: 49, event_type: 'card.claimed' }]).size).toBe(0);
+    const heartbeat = { ...event, seq: 50, event_type: 'card.heartbeat',
+      payload_json: JSON.stringify({ progress_note: 'Checking canvas', lease_token: 7 }) };
+    expect(latestAgentProgress(cards, [event, heartbeat]).get(event.entity_id)?.summary).toBe('Checking canvas');
+  });
+
   it('filters cards by search query, department, and priority', () => {
     const state = createDemoBoardData(1_700_000_000_000);
 
@@ -473,7 +499,8 @@ describe('Ops Board pure state & projection helpers', () => {
     );
     expect(studioMarkup).toContain('Bureauhaus Pixel Studio');
     expect(studioMarkup).toContain('Bureauhaus Pixel Studio Canvas');
-    expect(studioMarkup).toContain('Seat &amp; Artifact Inspector');
+    expect(studioMarkup).toContain('Crew profile');
+    expect(studioMarkup).toContain('Edit character');
 
     const decisionsMarkup = renderToStaticMarkup(
       createElement(DecisionsBoard, {
@@ -530,10 +557,9 @@ describe('Ops Board pure state & projection helpers', () => {
       'backlog',
       'ready',
       'in_progress',
-      'review',
-      'blocked',
       'done',
     ]);
+    expect(CARD_STATES).toEqual([...OPS_BOARD_COLUMNS, 'review', 'blocked']);
 
     const state = createDemoBoardData(1_700_000_000_000);
     const backlogCard = cardToView(
@@ -577,7 +603,9 @@ describe('Ops Board pure state & projection helpers', () => {
         onOpenNewCard: () => undefined,
       }),
     );
-    expect(boardMarkup).toContain('grid-cols-6');
+    expect(boardMarkup.match(/aria-label="[^"]+ column"/g)).toHaveLength(4);
+    expect(boardMarkup).toContain('>In review<');
+    expect(boardMarkup).toContain('>Blocked<');
     expect(boardMarkup).toContain('aria-label="Backlog column"');
     expect(boardMarkup).toContain('Triaged backlog item awaiting sprint slot');
     expect(boardMarkup).toContain('QUEUED');
@@ -675,7 +703,9 @@ describe('Ops Board pure state & projection helpers', () => {
         onSubmit: async () => undefined,
       }),
     );
-    expect(newCardMarkup).toContain('<option value="backlog">Backlog</option>');
+    expect(newCardMarkup).toContain('<option value="backlog" selected="">Backlog</option>');
+    expect(newCardMarkup).toContain('Require human approval');
+    expect(newCardMarkup).not.toMatch(/type="checkbox"[^>]* checked/);
   });
 
   it('renders WorkMetricsBadge on timed OpsBoard cards (in_progress, review, blocked, done) and omits on untimed/ready cards', () => {

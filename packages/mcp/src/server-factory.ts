@@ -9,6 +9,7 @@ import {
   registerBureauhausMcpAppResource,
   type BureauhausMcpAppOptions,
 } from './mcp-app.js';
+import { registerPstack } from './pstack.js';
 import { registerBureauhausResources } from './resources.js';
 import {
   createRegistryProjectRouter,
@@ -149,6 +150,7 @@ export function createBureauhausMcpServer(
     registerBureauhausResources(server, store);
   }
   registerBureauhausMcpAppResource(server, options?.mcpApp);
+  registerPstack(server);
 
   let closeOwnedPromise: Promise<void> | null = null;
   const closeOwnedRouter = (): Promise<void> => {

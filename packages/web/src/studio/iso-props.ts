@@ -29,6 +29,7 @@ import {
   hexWithAlpha,
   mixHexColors,
 } from './palette.js';
+import { paintGuardian, paintMapTable, paintPanorama } from './iso-exhibits.js';
 import type { PropType } from './props-catalog.js';
 
 export type StudioPropType = PropType;
@@ -396,7 +397,7 @@ function clampPoint(p: IsoScreenPoint, bounds?: PixelBounds): IsoScreenPoint {
   };
 }
 
-interface IsoContextHelpers {
+export interface IsoContextHelpers {
   readonly ctx: IsoCanvasContext;
   readonly gx: number;
   readonly gy: number;
@@ -1724,12 +1725,15 @@ export function renderIsoPropBack(
       paintIsoPendantLamp(h);
       return;
     case 'qa_oscilloscope':
+      if (h.variant === 10) return paintGuardian(h);
       paintIsoQaOscilloscope(h);
       return;
     case 'art_easel':
+      if (h.variant === 10 || h.variant === 11) return paintPanorama(h);
       paintIsoArtEasel(h);
       return;
     case 'sound_turntable':
+      if (h.variant === 10) return paintMapTable(h);
       paintIsoSoundTurntable(h);
       return;
   }

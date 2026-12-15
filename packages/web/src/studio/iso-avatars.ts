@@ -17,6 +17,7 @@ import {
   type AvatarDirection,
   type AvatarRenderOptions,
   type AvatarState,
+  type DeskCompanionId,
   type HairColorId,
   type HairStyleId,
   type OutfitColorwayId,
@@ -77,6 +78,16 @@ export function cardinalToIsoDirection(dir: AvatarDirection): IsoDirection {
       return 'NW';
   }
 }
+
+// Embroidered companion pins also identify agents facing away from the camera.
+const BACK_PATCHES: Record<DeskCompanionId, readonly number[]> = {
+  none: [],
+  pixel_cat: [0b10001, 0b11111, 0b10101, 0b01110],
+  mini_cactus: [0b00100, 0b10101, 0b11111, 0b00100],
+  rubber_duck: [0b01100, 0b11100, 0b01111, 0b01110],
+  vinyl_toy: [0b01110, 0b10101, 0b11111, 0b01010],
+  boba_cup: [0b00010, 0b11111, 0b01110, 0b01010],
+};
 
 interface SkinRamp {
   readonly base: string;
@@ -263,7 +274,10 @@ export function renderIsoAvatarFrame(
 
   const walkStep = Math.floor(tick / 6) % 4;
   const celebrateStep = Math.floor(tick / 6) % 4;
-  const idleBreath = Math.floor(tick / 30) % 2;
+  const phase = tick + (config.seed.charCodeAt(config.seed.length - 1) || 0);
+  const idleBreath = Math.floor(phase / 19) % 2;
+  const keyDown = phase % 7 < 3;
+  const glance = state === 'type' && phase % 58 >= 47;
 
   const isSeated = options.seated === true && state !== 'walk' && state !== 'celebrate';
   const usesSeatedPose = isSeated || state === 'type';
@@ -296,7 +310,8 @@ export function renderIsoAvatarFrame(
     });
   }
 
-  const headY = -23 + bodyOffsetY;
+  const nod = state === 'read' ? Math.floor(phase / 13) % 2 : Number(glance);
+  const headY = -23 + bodyOffsetY + nod;
   const torsoY = -15 + bodyOffsetY;
   const legsY = -8 + (state === 'celebrate' ? bodyOffsetY : 0);
 
@@ -383,7 +398,7 @@ export function renderIsoAvatarFrame(
     if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
       const tap =
         state === 'type'
-          ? tick % 12 < 6
+          ? keyDown
             ? 0
             : 1
           : state === 'idle' && idleBreath === 1
@@ -481,6 +496,17 @@ export function renderIsoAvatarFrame(
     }
   }
 
+  if (!isFront) {
+    px(tx, torsoY, 1, 5, outfit.light);
+    px(tx + 1, torsoY + 6, 6, 1, outfit.base);
+    const patch = BACK_PATCHES[config.quirk];
+    for (const [row, mask] of patch.entries()) {
+      for (let column = 0; column < 5; column++) {
+        if (mask & (16 >> column)) px(tx + 1 + column, torsoY + 1 + row, 1, 1, outfit.trim);
+      }
+    }
+  }
+
   // Optional Scarf wrap around collar
   if (config.accessory === 'scarf') {
     px(tx, torsoY, 4, 2, deptRamp.light);
@@ -504,7 +530,7 @@ export function renderIsoAvatarFrame(
     if (state === 'type' || (isSeated && (state === 'read' || state === 'idle'))) {
       const tap =
         state === 'type'
-          ? tick % 12 < 6
+          ? keyDown
             ? 1
             : 0
           : state === 'idle' && idleBreath === 1
@@ -566,7 +592,7 @@ export function renderIsoAvatarFrame(
   drawFrontArm();
 
   // 4. 3/4 Sculpted Head, Directional Skin Shading & Monitor Bounce Glow
-  const hx = -4 + leanX;
+  const hx = -4 + leanX + (glance ? facingSign : 0);
   px(hx, headY - 1, 8, 1, outline);
   px(hx - 1, headY, 10, 7, outline);
   px(hx, headY + 7, 8, 1, outline);
@@ -577,7 +603,7 @@ export function renderIsoAvatarFrame(
   px(hx + 4, headY, 4, 7, skin.shadow);
   px(hx, headY + 6, 8, 1, skin.shadow);
 
-  const isBlinking = tick % 130 >= 126;
+  const isBlinking = phase % 53 >= 51;
   const readGlance =
     state === 'read' ? ([-1, 0, 1][Math.floor(tick / 14) % 3] ?? 0) : 0;
 
@@ -694,6 +720,30 @@ export function renderIsoAvatarFrame(
   };
 
   drawHair();
+
+  if (!isFront) {
+    const edge = facingSign > 0 ? hx + 8 : hx - 1;
+    const profile = (inset: number, y: number, height: number, color: string) =>
+      px(edge - inset * facingSign, headY + y, 1, height, color);
+    profile(0, 2, 4, skin.highlight);
+    profile(1, 3, 4, skin.base);
+    profile(2, 3, 2, skin.shadow);
+    profile(3, 4, 2, hair.shadow);
+    profile(0, 3, 1, isBlinking ? skin.shadow : config.eye_color);
+    profile(0, 5, 1, skin.blush);
+    if (state === 'type' || state === 'read') {
+      profile(0, 1, 5, hexWithAlpha(options.monitorGlowColor ?? STUDIO_PALETTE.screen.cyan, 0.35));
+    }
+    if (config.hair !== 'buzz') {
+      px(hx, headY, 2, 1, hair.highlight);
+      px(hx + 2, headY + 1, 1, 1, hair.highlight);
+      px(hx + 3, headY + 4, 2, 2, hair.shadow);
+    }
+  } else {
+    px(hx + (facingSign > 0 ? 4 : 2), headY + 6, 2, 1, skin.blush);
+    px(hx + 1, headY + 2, 2, 1, hair.base);
+    px(hx + 5, headY + 2, 2, 1, hair.shadow);
+  }
 
   // 6. Eyewear & Headgear Accessories
   if (config.accessory === 'round_glasses') {

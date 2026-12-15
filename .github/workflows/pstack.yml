@@ -1,0 +1,30 @@
+name: Review pstack updates
+on:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: pstack-update
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/pstack.mjs --update && node scripts/pstack.mjs
+      - name: Propose a reviewed pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git diff --quiet -- vendor/pstack && exit 0
+          branch=automation/pstack-$(jq -r .revision vendor/pstack/lock.json)
+          if [ -n "$(gh pr list --state all --head "$branch" --json number --jq '.[].number')" ]; then exit 0; fi
+          git switch -c "$branch"
+          git add -- vendor/pstack
+          git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m 'Refresh pinned pstack skills'
+          git push origin "HEAD:$branch"
+          gh pr create --head "$branch" --title 'Review upstream pstack changes' --body 'Review instructions and license changes before merging. Run node scripts/pstack.mjs and the MCP tests.'

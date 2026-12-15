@@ -128,14 +128,14 @@ afterEach(async () => {
 });
 
 describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
-  it('lists all 15 Bureauhaus tools (12 core + 3 project tools) and executes the full lifecycle end-to-end', async () => {
+  it('lists all 16 Bureauhaus tools (12 core + 3 project tools + pstack) and executes the full lifecycle end-to-end', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store, events } = harness;
 
-    // 1. Verify all 15 tools (12 canonical core + 3 project tools) are registered
+    // 1. Verify all 16 tools (12 canonical core + 3 project tools + pstack) are registered
     const listedTools = await client.listTools();
-    expect(listedTools.tools).toHaveLength(15);
+    expect(listedTools.tools).toHaveLength(16);
     expect(listedTools.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
     expect(listedTools.tools.map((t) => t.name)).toEqual([...BUREAUHAUS_MCP_TOOL_NAMES]);
 
@@ -498,7 +498,24 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect(events.some((e) => e.event_type === EVENT_TYPES.DECISION_CONFLICT)).toBe(true);
   });
 
-  it('serves all 4 resources (board://snapshot, board://card/{id}, policy://agents-md, ui://bureauhaus/studio)', async () => {
+  it('persists an explicit human approval requirement through create_task', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const created = await harness.client.callTool({
+      name: 'create_task',
+      arguments: {
+        agent_id: 'planner_1',
+        session_id: 'sess_plan',
+        title: 'Check the studio',
+        requires_approval: true,
+      },
+    });
+    expect(created.isError).not.toBe(true);
+    expect(parseToolJson<{card: {requires_approval:boolean}}>(created).card.requires_approval).toBe(true);
+    expect((await harness.store.listCards())[0]?.requires_approval).toBe(true);
+  });
+
+  it('serves board and skill resources (board://snapshot, board://card/{id}, policy://agents-md, ui://bureauhaus/studio)', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store } = harness;
@@ -508,6 +525,10 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       'board://snapshot',
       'policy://agents-md',
       'ui://bureauhaus/studio',
+      'pstack://skills/poteto-mode',
+      'pstack://skills/how',
+      'pstack://skills/unslop',
+      'pstack://skills/principle-prove-it-works',
     ]);
 
     const templates = await client.listResourceTemplates();
@@ -554,6 +575,10 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       'board://snapshot',
       'policy://agents-md',
       'ui://bureauhaus/studio',
+      'pstack://skills/poteto-mode',
+      'pstack://skills/how',
+      'pstack://skills/unslop',
+      'pstack://skills/principle-prove-it-works',
       'board://card/c_res_1',
       'board://card/c_res_2',
     ]);

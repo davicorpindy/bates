@@ -99,6 +99,9 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
     const instructions = client.getInstructions();
     expect(instructions).toBeDefined();
     expect(instructions).toContain('poteto-mode');
+    expect(instructions).toContain('distinct stable agent_id');
+    expect(instructions).toContain('fresh session_id');
+    expect(instructions).toContain('alias separate from agent_model');
     expect(instructions).toContain('role: "pm"');
     expect(instructions).toContain('flash');
     expect(instructions).toContain('claim_task');
