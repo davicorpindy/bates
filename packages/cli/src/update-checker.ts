@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { parseSemver } from '@bureauhaus/release';
 import { z } from 'zod';
 import {
-  LINUX_SERVICE_UNIT,
-  MACOS_SERVICE_LABEL,
-  WINDOWS_TASK_NAME,
-  resolveServicePaths,
+  restartBureauhausRuntime,
+  type RestartRuntimeOptions,
+  type RestartRuntimeResult,
+  type ServiceExecRunner,
 } from './service-cli.js';
 
 export const DEFAULT_REPO_SLUG = 'davicorpindy/bureauhaus';
@@ -84,6 +84,11 @@ export interface RunSelfUpdateOptions {
   fetchFn?: typeof fetch | undefined;
   runCmd?: CommandRunner | undefined;
   restartServiceFn?: (() => Promise<boolean>) | undefined;
+  restartRuntimeFn?:
+    | ((options: RestartRuntimeOptions) => Promise<RestartRuntimeResult>)
+    | undefined;
+  allowRestartInTest?: boolean | undefined;
+  nodeExecPath?: string | undefined;
   nowMs?: number | undefined;
   stdout?: ((line: string) => void) | undefined;
   stderr?: ((line: string) => void) | undefined;
@@ -662,73 +667,94 @@ export function createDefaultCommandRunner(
 
 export const defaultCommandRunner: CommandRunner = createDefaultCommandRunner();
 
-async function restartInstalledService(
+function adaptCommandRunnerToExecRunner(
   runCmd: CommandRunner,
-  onWarning: (warning: string) => void,
-  cwd: string,
-): Promise<boolean> {
-  const platform = process.platform;
-  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') {
-    return false;
-  }
+  defaultCwd: string,
+): ServiceExecRunner {
+  return (command, args, options) => runCmd(command, args, options?.cwd ?? defaultCwd);
+}
 
-  const paths = resolveServicePaths({ platform });
-  if (!fsSync.existsSync(paths.unitPath)) {
-    return false;
-  }
+interface RestartJsonPayload {
+  restarted: boolean;
+  warnings?: string[] | undefined;
+}
 
-  if (platform === 'darwin') {
-    const uid = process.getuid?.();
-    if (uid === undefined) {
-      return false;
-    }
-    const serviceTarget = `gui/${String(uid)}/${MACOS_SERVICE_LABEL}`;
-    const probe = await runCmd('launchctl', ['print', serviceTarget], cwd);
-    if (probe.exitCode !== 0) {
-      return false;
-    }
-    const restart = await runCmd('launchctl', ['kickstart', '-k', serviceTarget], cwd);
-    if (restart.exitCode !== 0) {
-      onWarning(
-        `Warning: launchctl kickstart -k ${serviceTarget} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
-      );
-      return false;
-    }
-    return true;
+function parseRestartJsonOutput(stdoutText: string): RestartJsonPayload | null {
+  const trimmed = stdoutText.trim();
+  if (trimmed.length === 0) {
+    return null;
   }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object') {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.restarted !== 'boolean') {
+      return null;
+    }
+    const warnings = Array.isArray(record.warnings)
+      ? record.warnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+      : undefined;
+    return {
+      restarted: record.restarted,
+      ...(warnings !== undefined ? { warnings } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
 
-  if (platform === 'linux') {
-    const probe = await runCmd('systemctl', ['--user', 'is-active', LINUX_SERVICE_UNIT], cwd);
-    if (probe.exitCode !== 0) {
-      return false;
+async function tryRestartViaCli(params: {
+  runCmd: CommandRunner;
+  command: string;
+  args: string[];
+  cwd: string;
+  pushWarning: (warning: string) => void;
+  fallbackOnSpawnError: boolean;
+}): Promise<{ handled: true; restarted: boolean } | { handled: false }> {
+  const { runCmd, command, args, cwd, pushWarning, fallbackOnSpawnError } = params;
+  const restartRes = await runCmd(command, args, cwd);
+  const parsed = parseRestartJsonOutput(restartRes.stdout);
+  if (restartRes.exitCode === 0 && parsed !== null) {
+    for (const w of parsed.warnings ?? []) {
+      pushWarning(w);
     }
-    const restart = await runCmd('systemctl', ['--user', 'restart', LINUX_SERVICE_UNIT], cwd);
-    if (restart.exitCode !== 0) {
-      onWarning(
-        `Warning: systemctl --user restart ${LINUX_SERVICE_UNIT} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
-      );
-      return false;
+    return { handled: true, restarted: parsed.restarted };
+  }
+  if (restartRes.exitCode !== 0) {
+    for (const w of parsed?.warnings ?? []) {
+      pushWarning(w);
     }
-    return true;
-  }
-
-  const probe = await runCmd(
-    'schtasks.exe',
-    ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
-    cwd,
-  );
-  if (probe.exitCode !== 0) {
-    return false;
-  }
-  await runCmd('schtasks.exe', ['/End', '/TN', WINDOWS_TASK_NAME], cwd);
-  const restart = await runCmd('schtasks.exe', ['/Run', '/TN', WINDOWS_TASK_NAME], cwd);
-  if (restart.exitCode !== 0) {
-    onWarning(
-      `Warning: schtasks.exe /Run /TN ${WINDOWS_TASK_NAME} exited ${String(restart.exitCode)}; restart the service manually if needed.`,
+    const detail = restartRes.stderr.trim() || restartRes.stdout.trim();
+    if (fallbackOnSpawnError && isSpawnFailureDetail(detail)) {
+      return { handled: false };
+    }
+    pushWarning(
+      `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`,
     );
-    return false;
+    return { handled: true, restarted: false };
   }
-  return true;
+  return { handled: false };
+}
+
+function emitPostUpdateVersionMessages(
+  stdout: (line: string) => void,
+  newVersion: string,
+  restarted: boolean,
+): void {
+  if (restarted) {
+    stdout(
+      `Restarted Bureauhaus server & UI (v${newVersion}) — open browser tabs will auto-refresh.`,
+    );
+    stdout(
+      `Updated to v${newVersion}. Restart any open MCP stdio sessions if needed.`,
+    );
+    return;
+  }
+  stdout(
+    `Updated to v${newVersion}. Restart any open MCP or serve sessions to load the new build.`,
+  );
 }
 
 function parsePorcelainStatusPaths(stdout: string): string[] {
@@ -856,33 +882,100 @@ export async function runSelfUpdate(
     process.env.VITEST === 'true' ||
     process.env.NODE_ENV === 'test';
 
-  const maybeRestartService = async (serviceCwd: string): Promise<boolean> => {
+  const maybeRestartService = async (
+    serviceCwd: string,
+    restartMode: InstallMode,
+  ): Promise<boolean> => {
     if (options.noRestart) {
       return false;
     }
-    if (options.restartServiceFn === undefined && isTestEnv) {
+    if (
+      options.restartServiceFn === undefined &&
+      options.restartRuntimeFn === undefined &&
+      !options.allowRestartInTest &&
+      isTestEnv
+    ) {
       return false;
     }
+    const pushWarning = (rawWarning: string): void => {
+      const text = rawWarning.startsWith('Warning:') ? rawWarning : `Warning: ${rawWarning}`;
+      warnings.push(text);
+      stderr(text);
+    };
     try {
-      const didRestart = options.restartServiceFn
-        ? await options.restartServiceFn()
-        : await restartInstalledService(
-            runCmd,
-            (warning) => {
-              warnings.push(warning);
-              stderr(warning);
-            },
-            serviceCwd,
-          );
-      if (didRestart) {
-        stdout('Restarted Bureauhaus background OS service.');
+      if (options.restartServiceFn) {
+        return await options.restartServiceFn();
       }
-      return didRestart;
+
+      const restartRuntime = options.restartRuntimeFn ?? restartBureauhausRuntime;
+      const execRunner = adaptCommandRunnerToExecRunner(runCmd, serviceCwd);
+      const nodeExecPath = options.nodeExecPath ?? process.execPath;
+
+      if (restartMode === 'git-clone') {
+        const builtCliEntry = path.join(serviceCwd, 'packages', 'cli', 'dist', 'index.js');
+        const builtStaticDir = path.join(serviceCwd, 'packages', 'web', 'dist-web');
+        const resolvedStaticDir = fsSync.existsSync(builtStaticDir)
+          ? builtStaticDir
+          : undefined;
+
+        if (fsSync.existsSync(builtCliEntry)) {
+          const cliAttempt = await tryRestartViaCli({
+            runCmd,
+            command: nodeExecPath,
+            args: [builtCliEntry, 'service', 'restart', '--if-running', '--json'],
+            cwd: serviceCwd,
+            pushWarning,
+            fallbackOnSpawnError: false,
+          });
+          if (cliAttempt.handled) {
+            return cliAttempt.restarted;
+          }
+        }
+
+        const runtimeRes = await restartRuntime({
+          cwd: serviceCwd,
+          cliEntryPath: builtCliEntry,
+          ...(resolvedStaticDir !== undefined ? { staticDir: resolvedStaticDir } : {}),
+          execRunner,
+          ifRunning: true,
+          env,
+          nodeExecPath,
+        });
+        for (const w of runtimeRes.warnings) {
+          pushWarning(w);
+        }
+        return runtimeRes.restarted;
+      }
+
+      if (options.restartRuntimeFn === undefined) {
+        const binCmd = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
+        const cliAttempt = await tryRestartViaCli({
+          runCmd,
+          command: binCmd,
+          args: ['service', 'restart', '--if-running', '--json'],
+          cwd: serviceCwd,
+          pushWarning,
+          fallbackOnSpawnError: true,
+        });
+        if (cliAttempt.handled) {
+          return cliAttempt.restarted;
+        }
+      }
+
+      const runtimeRes = await restartRuntime({
+        cwd: serviceCwd,
+        execRunner,
+        ifRunning: true,
+        env,
+        nodeExecPath,
+      });
+      for (const w of runtimeRes.warnings) {
+        pushWarning(w);
+      }
+      return runtimeRes.restarted;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      const warning = `Warning: failed to restart Bureauhaus OS service: ${detail}`;
-      warnings.push(warning);
-      stderr(warning);
+      pushWarning(`failed to restart Bureauhaus OS service: ${detail}`);
       return false;
     }
   };
@@ -1015,12 +1108,10 @@ export async function runSelfUpdate(
         : (check.latest_version ?? diskVersion ?? normalizedCurrent);
 
     await refreshCacheAfterUpdate(newVersion);
-    const restarted = await maybeRestartService(repoCwd);
+    const restarted = await maybeRestartService(repoCwd, 'git-clone');
 
     stdout('Bureauhaus git-clone installation updated and rebuilt.');
-    stdout(
-      `Updated to v${newVersion}. Restart any open MCP or serve sessions to load the new build.`,
-    );
+    emitPostUpdateVersionMessages(stdout, newVersion, restarted);
     return {
       exitCode: 0,
       mode,
@@ -1050,12 +1141,10 @@ export async function runSelfUpdate(
 
   const newVersion = check.latest_version ?? normalizedCurrent;
   await refreshCacheAfterUpdate(newVersion);
-  const restarted = await maybeRestartService(cwd);
+  const restarted = await maybeRestartService(cwd, 'npm');
 
   stdout(`Updated ${NPM_PACKAGE_NAME} to latest.`);
-  stdout(
-    `Updated to v${newVersion}. Restart any open MCP or serve sessions to load the new build.`,
-  );
+  emitPostUpdateVersionMessages(stdout, newVersion, restarted);
   return {
     exitCode: 0,
     mode,
