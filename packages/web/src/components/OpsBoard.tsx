@@ -18,17 +18,21 @@ import {
   type BoardCardView,
   OPS_BOARD_COLUMNS,
   type AgentProgress,
+  PROGRESS_PULSE_MS,
   latestAgentProgress,
   type OpsBoardColumn,
   computeLeaseCountdown,
   computeNextRankForColumn,
   extractCardReviewDecision,
+  formatCompactAge,
   formatReceiptBadge,
   getVerificationTierMeta,
   getDepartmentHue,
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
+  progressFreshness,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
 import type { CelebrationTarget } from './dither-engine.js';
 import {
@@ -150,7 +154,10 @@ export function OpsBoard({
   const progress = useMemo(() => latestAgentProgress(cards, events), [cards, events]);
   const assignments = [...grouped.in_progress, ...grouped.review, ...grouped.blocked]
     .filter(card => card.active_lease_agent_id && (!card.lease || Date.parse(card.lease.lease_expires_at) > nowMs));
-  const nameOf = (id: string) => agentNames?.get(id) ?? agentById.get(id)?.display_name ?? id;
+  const nameOf = (id: string) =>
+    agentNames?.get(id) ??
+    resolveDisplayName(id, agentById.get(id)?.display_name ?? id);
+  const roleOf = (id: string) => resolveRoleLabel(id, agentById.get(id)?.role);
   const cardById = useMemo(
     () => new Map<string, BoardCardView>(cards.map((c) => [c.id, c])),
     [cards],
@@ -229,13 +236,15 @@ export function OpsBoard({
           const id = card.active_lease_agent_id;
           if (!id) return null;
           const update = progress.get(card.id);
+          const agentLabel = nameOf(id);
+          const roleLabel = roleOf(id);
           return (
             <button key={card.id} type="button" onClick={() => onSelectCard(card)}
-              title={id + ' · ' + card.title + (update ? ' — ' + update.summary : '')}
+              title={`${agentLabel} · ${roleLabel} · ${card.title}${update ? ` — ${update.summary}` : ''}`}
               className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)]">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: getDepartmentHue(card.department) }} />
               <span className="min-w-0 text-left">
-                <span className="block truncate font-medium">{nameOf(id)} · {card.id}</span>
+                <span className="block truncate font-medium">{agentLabel} · {card.id}</span>
                 <span className="block truncate text-[11px] text-[var(--bh-text-secondary)]">{card.title}</span>
               </span>
               {update?.percent != null && <span className="text-[var(--bh-dept-core)]">{update.percent}%</span>}
@@ -346,6 +355,7 @@ export function OpsBoard({
                         card={card}
                         column={card.column === 'review' || card.column === 'blocked' ? card.column : col}
                         agentName={card.active_lease_agent_id ? nameOf(card.active_lease_agent_id) : null}
+                        agentRoleLabel={card.active_lease_agent_id ? roleOf(card.active_lease_agent_id) : null}
                         progress={progress.get(card.id)}
                         nowMs={nowMs}
                         rgbFringe={rgbFringe}
@@ -387,6 +397,7 @@ function OpsCardSurface({
   card,
   column,
   agentName,
+  agentRoleLabel,
   progress,
   nowMs,
   rgbFringe,
@@ -407,6 +418,7 @@ function OpsCardSurface({
   card: BoardCardView & WorkMetricsCardInput;
   column: OpsBoardColumn;
   agentName: string | null;
+  agentRoleLabel: string | null;
   progress: AgentProgress | undefined;
   nowMs: number;
   rgbFringe: boolean;
@@ -614,9 +626,16 @@ function OpsCardSurface({
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
+            <span
+              className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]"
+              title={
+                card.active_lease_agent_id
+                  ? `${agentName ?? card.active_lease_agent_id} · ${agentRoleLabel ?? resolveRoleLabel(card.active_lease_agent_id)}`
+                  : undefined
+              }
+            >
               <Bot className="h-3 w-3 shrink-0 text-[var(--bh-dept-core)]" />
-              <span className="truncate" title={card.active_lease_agent_id ?? undefined}>
+              <span className="truncate">
                 {countdown?.expired ? `Expired · ${agentName ?? 'unassigned'}` : agentName ?? 'unassigned'}
               </span>
             </span>
@@ -640,21 +659,63 @@ function OpsCardSurface({
             )}
           </div>
 
-          {progress && !countdown?.expired && (
-            <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
-              <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>{progress.summary}</p>
-              {progress.percent !== null && (
-                <div className="flex items-center gap-2">
-                  <progress aria-label={`Progress on ${card.id}`} value={progress.percent} max={100}
-                    className="h-1 min-w-0 flex-1 accent-[#2bb3a3]" />
-                  <span>{progress.percent}%</span>
+          {progress && !countdown?.expired && (() => {
+            const parsedAt = Date.parse(progress.at);
+            const ageMs = Number.isFinite(parsedAt) ? Math.max(0, nowMs - parsedAt) : 0;
+            const freshness = progressFreshness(ageMs);
+            const isPulsing = Number.isFinite(parsedAt) && ageMs < PROGRESS_PULSE_MS;
+            const freshnessColorClass =
+              freshness === 'cold'
+                ? 'text-[#e07a63]'
+                : freshness === 'stale'
+                  ? 'text-[#e0a63e]'
+                  : 'text-[var(--bh-text-muted)]';
+            const freshnessLabel =
+              freshness === 'cold'
+                ? `No update for ${String(Math.floor(ageMs / 60_000))} min`
+                : `Updated ${formatCompactAge(ageMs)} ago`;
+
+            return (
+              <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
+                <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>{progress.summary}</p>
+                {progress.percent !== null && (
+                  <div className="flex items-center gap-2">
+                    <div
+                      role="progressbar"
+                      aria-label={`Progress on ${card.id}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={progress.percent}
+                      className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bh-bg-canvas)]"
+                    >
+                      <div
+                        className="h-full rounded-full bg-[#2bb3a3] transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                        style={{ width: `${String(progress.percent)}%` }}
+                      />
+                    </div>
+                    <span className="tabular-nums">{progress.percent}%</span>
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5">
+                  {isPulsing && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="progress-pulse-dot"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2bb3a3] animate-pulse motion-reduce:animate-none"
+                    />
+                  )}
+                  <time
+                    dateTime={progress.at}
+                    title={progress.at}
+                    data-progress-freshness={freshness}
+                    className={`tabular-nums ${freshnessColorClass}`}
+                  >
+                    {freshnessLabel}
+                  </time>
                 </div>
-              )}
-              <time dateTime={progress.at} title={progress.at}>
-                Updated {new Date(progress.at).toLocaleTimeString()}
-              </time>
-            </div>
-          )}
+              </div>
+            );
+          })()}
           {card.latest_artifact && (
             <div className="flex items-center gap-1.5 truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-1 text-[var(--bh-text-secondary)]">
               <FileCode2 className="h-3 w-3 shrink-0 text-[var(--bh-dept-release)]" />

@@ -17,6 +17,9 @@ import { ReleaseTrain } from './components/ReleaseTrain.js';
 import {
   OPS_BOARD_COLUMNS,
   CARD_STATES,
+  PROGRESS_COLD_MS,
+  PROGRESS_PULSE_MS,
+  PROGRESS_STALE_MS,
   latestAgentProgress,
   applySseEventToSnapshot,
   buildOccMovePayload,
@@ -25,6 +28,7 @@ import {
   computeNextRankForColumn,
   createDemoBoardData,
   filterCards,
+  formatCompactAge,
   formatReceiptBadge,
   getVerificationTierMeta,
   groupCardsByColumn,
@@ -33,6 +37,7 @@ import {
   isCardReadyAndUnclaimed,
   parseSseHello,
   parseSseHelloVersion,
+  progressFreshness,
   summarizeEventTransition,
 } from './api/client.js';
 
@@ -46,9 +51,53 @@ describe('Ops Board pure state & projection helpers', () => {
       onSelectCard: () => undefined, onMoveCard: () => undefined, onOpenNewCard: () => undefined,
     }));
     expect(markup).toContain('Juno · t_007');
+    expect(markup).toContain('Juno · Agent');
     expect(markup).toContain('85%');
     expect(markup).toContain('Mounted monospace ReceiptInspector');
     expect(filterCards(cards, { query: 'juno', department: null, agentNames }).map(c => c.id)).toEqual(['t_007']);
+  });
+
+  it('renders role subtitles in Studio inspector and ActivityLog tooltips without numeric suffixes', () => {
+    const nowMs = 1_700_000_000_000;
+    const demo = createDemoBoardData(nowMs);
+    const coreSnapshot = {
+      ...demo.snapshot,
+      active_agents: [
+        {
+          id: 'core-engineer',
+          display_name: 'core-engineer',
+          department_id: 'core',
+          status: 'working' as const,
+          current_card_id: null,
+          role: 'subagent' as const,
+          harness: 'antigravity',
+        },
+      ],
+    };
+    const studioMarkup = renderToStaticMarkup(
+      createElement(PixelStudio, {
+        snapshot: coreSnapshot,
+        agents: [
+          {
+            id: 'core-engineer',
+            display_name: 'core-engineer',
+            department_id: 'core',
+            seat_id: null,
+            avatar_seed: 'ada-core',
+            avatar_config_json: '{}',
+            status: 'working',
+            current_card_id: null,
+            latest_artifact_id: null,
+            last_seen_at: new Date(nowMs).toISOString(),
+            role: 'subagent',
+            harness: 'antigravity',
+          },
+        ],
+        cards: [],
+        nowMs,
+      }),
+    );
+    expect(studioMarkup).toContain('Ada · Core Engineer');
   });
 
   it('rejects updates from another agent or prior lease and accepts heartbeat notes', () => {
@@ -986,5 +1035,154 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(nonReviewMarkup).not.toContain('>Approve</button>');
     expect(nonReviewMarkup).not.toContain('>Deny</button>');
     expect(nonReviewMarkup).not.toContain('APPROVED · AGENT NOTIFIED');
+  });
+
+  it('evaluates progressFreshness thresholds and compact age labels accurately', () => {
+    expect(PROGRESS_PULSE_MS).toBe(10_000);
+    expect(PROGRESS_STALE_MS).toBe(180_000);
+    expect(PROGRESS_COLD_MS).toBe(360_000);
+
+    expect(progressFreshness(0)).toBe('fresh');
+    expect(progressFreshness(12_000)).toBe('fresh');
+    expect(progressFreshness(PROGRESS_STALE_MS)).toBe('fresh');
+    expect(progressFreshness(PROGRESS_STALE_MS + 1)).toBe('stale');
+    expect(progressFreshness(PROGRESS_COLD_MS)).toBe('stale');
+    expect(progressFreshness(PROGRESS_COLD_MS + 1)).toBe('cold');
+
+    expect(formatCompactAge(12_000)).toBe('12s');
+    expect(formatCompactAge(180_000)).toBe('3m');
+    expect(formatCompactAge(3_900_000)).toBe('1h 5m');
+    expect(formatCompactAge(3_600_000)).toBe('1h');
+  });
+
+  it('collects newest-first progress history capped at 5, skips empty heartbeats, and preserves system source', () => {
+    const nowMs = 1_700_000_000_000;
+    const { cards } = createDemoBoardData(nowMs);
+    const baseCard = cards.find((c) => c.id === 't_007')!;
+    const leaseStart = new Date(nowMs - 600_000).toISOString();
+    const leasedCard = {
+      ...baseCard,
+      lease: baseCard.lease ? { ...baseCard.lease, created_at: leaseStart } : null,
+    };
+
+    const makeEvt = (
+      seq: number,
+      offsetMs: number,
+      eventType: 'card.progress' | 'card.heartbeat' | 'card.claimed',
+      payload: Record<string, unknown>,
+      actorId = leasedCard.active_lease_agent_id ?? 'claude-sonnet-4',
+    ): EventRecord => ({
+      seq,
+      id: `evt_${String(seq)}`,
+      event_type: eventType,
+      entity_type: 'card',
+      entity_id: leasedCard.id,
+      actor_type: payload.source === 'system' ? 'system' : 'agent',
+      actor_id: actorId,
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: JSON.stringify(payload),
+      created_at: new Date(nowMs - offsetMs).toISOString(),
+    });
+
+    const events: EventRecord[] = [
+      makeEvt(101, 500_000, 'card.progress', { summary: 'Prior claim note', percent_complete: 10 }),
+      makeEvt(102, 480_000, 'card.claimed', { lease_token: 7 }),
+      makeEvt(103, 400_000, 'card.progress', { summary: 'Step 1', percent_complete: 15 }),
+      makeEvt(104, 350_000, 'card.progress', { summary: 'Step 2', percent_complete: 30 }),
+      makeEvt(105, 300_000, 'card.progress', { summary: 'Step 3', percent_complete: 45 }),
+      makeEvt(106, 250_000, 'card.progress', { summary: 'Step 4', percent_complete: 60 }),
+      makeEvt(107, 200_000, 'card.heartbeat', { lease_token: 7 }),
+      makeEvt(108, 150_000, 'card.progress', { summary: 'Tests passing', percent_complete: 80, source: 'system' }, 'system'),
+      makeEvt(109, 100_000, 'card.heartbeat', { progress_note: 'Polishing UI', lease_token: 7 }),
+      makeEvt(110, 5_000, 'card.progress', { summary: 'Final check', percent_complete: 95, source: 'system' }, 'system'),
+    ];
+
+    const progressMap = latestAgentProgress([leasedCard], events);
+    const entry = progressMap.get(leasedCard.id);
+    expect(entry).toBeDefined();
+    expect(entry?.summary).toBe('Final check');
+    expect(entry?.percent).toBe(95);
+    expect(entry?.source).toBe('system');
+    expect(entry?.history).toHaveLength(5);
+    expect(entry?.history.map((h) => [h.summary, h.percent, h.source])).toEqual([
+      ['Final check', 95, 'system'],
+      ['Polishing UI', null, 'agent'],
+      ['Tests passing', 80, 'system'],
+      ['Step 4', 60, 'agent'],
+      ['Step 3', 45, 'agent'],
+    ]);
+  });
+
+  it('renders live freshness labels, amber/coral classes, pulse dot, and omits freshness on unleased cards', () => {
+    const nowMs = 1_700_000_000_000;
+    const state = createDemoBoardData(nowMs);
+    const leasedCard = state.cards.find((c) => c.id === 't_007')!;
+    const readyCard = state.cards.find((c) => c.column === 'ready')!;
+    const baseEvent = state.events.find((e) => e.entity_id === 't_007' && e.event_type === 'card.progress')!;
+
+    const renderWithAge = (ageMs: number) =>
+      renderToStaticMarkup(
+        createElement(OpsBoard, {
+          cards: [leasedCard, readyCard],
+          agents: state.agents,
+          events: [
+            {
+              ...baseEvent,
+              created_at: new Date(nowMs - ageMs).toISOString(),
+            },
+          ],
+          nowMs,
+          movingCardId: null,
+          onSelectCard: () => undefined,
+          onMoveCard: () => undefined,
+          onOpenNewCard: () => undefined,
+        }),
+      );
+
+    const freshMarkup = renderWithAge(5_000);
+    expect(freshMarkup).toContain('Updated 5s ago');
+    expect(freshMarkup).toContain('data-progress-freshness="fresh"');
+    expect(freshMarkup).toContain('data-testid="progress-pulse-dot"');
+    expect(freshMarkup).toContain('aria-live="polite"');
+    expect(freshMarkup).toContain('role="progressbar"');
+    expect(freshMarkup).toContain('motion-reduce:transition-none');
+
+    const staleMarkup = renderWithAge(4 * 60_000);
+    expect(staleMarkup).toContain('Updated 4m ago');
+    expect(staleMarkup).toContain('data-progress-freshness="stale"');
+    expect(staleMarkup).toContain('text-[#e0a63e]');
+    expect(staleMarkup).not.toContain('data-testid="progress-pulse-dot"');
+
+    const coldMarkup = renderWithAge(8 * 60_000);
+    expect(coldMarkup).toContain('No update for 8 min');
+    expect(coldMarkup).toContain('data-progress-freshness="cold"');
+    expect(coldMarkup).toContain('text-[#e07a63]');
+    expect(coldMarkup).not.toContain('data-testid="progress-pulse-dot"');
+
+    const unleasedOnlyMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: [readyCard],
+        agents: state.agents,
+        events: [
+          {
+            ...baseEvent,
+            entity_id: readyCard.id,
+            created_at: new Date(nowMs - 8 * 60_000).toISOString(),
+          },
+        ],
+        nowMs,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(unleasedOnlyMarkup).not.toContain('data-progress-freshness=');
+    expect(unleasedOnlyMarkup).not.toContain('No update for');
+    expect(unleasedOnlyMarkup).not.toContain('Updated ');
   });
 });

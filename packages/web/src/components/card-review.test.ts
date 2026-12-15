@@ -11,6 +11,7 @@ import {
 } from '../api/client.js';
 import { ActivityLog } from './ActivityLog.js';
 import { CardModal } from './CardModal.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 
 function makeCardView(overrides: Partial<BoardCardView> = {}): BoardCardView {
   const base = cardToView({
@@ -343,6 +344,35 @@ describe('ActivityLog review event rendering', () => {
     expect(markup).toContain('REVIEW DENIED');
     expect(markup).toContain('Denied t_094: Fix edge case');
     expect(markup).toContain('review → in_progress');
+
+    const agentEvent: EventRecord = {
+      seq: 103,
+      id: 'evt_agent_claim',
+      event_type: 'card.claimed',
+      entity_type: 'card',
+      entity_id: 't_095',
+      actor_type: 'agent',
+      actor_id: 'core-engineer',
+      agent_model: 'flash',
+      session_id: 'sess_agent_1',
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: '{}',
+      created_at: '2026-12-15T19:16:00.000Z',
+    };
+    const agentMarkup = renderToStaticMarkup(
+      createElement(ActivityLog, {
+        events: [agentEvent],
+        agentNames: new Map([['core-engineer', 'Ada']]),
+        connectionMode: 'live',
+        latestEventSeq: 103,
+        collapsed: false,
+        onToggleCollapse: () => undefined,
+        onSelectCardId: () => undefined,
+      }),
+    );
+    expect(agentMarkup).toContain('title="Ada · Core Engineer"');
   });
 });
 
@@ -480,5 +510,144 @@ describe('CardModal Release Lease action & releaseCardLease HTTP contract', () =
       lease_token: 12,
       event_seq: 145,
     });
+  });
+});
+
+describe('CardModal Progress Timeline & ActivityLog heartbeat collapsing', () => {
+  it('renders Progress Timeline in CardModal only when history exists, showing agent display name and system tags', () => {
+    const card = makeCardView({
+      column: 'in_progress',
+      active_lease_agent_id: 'claude-sonnet-4',
+    });
+    const agentNames = new Map([['claude-sonnet-4', 'Juno']]);
+
+    const withoutProgressMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card,
+        agentNames,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: 'http://127.0.0.1:4242',
+        isPreviewMode: true,
+        nowMs: Date.parse('2026-12-15T19:00:00.000Z'),
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(withoutProgressMarkup).not.toContain('Progress Timeline');
+
+    const withProgressMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card,
+        agentNames,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: 'http://127.0.0.1:4242',
+        isPreviewMode: true,
+        nowMs: Date.parse('2026-12-15T19:00:00.000Z'),
+        progress: {
+          summary: 'Verified web build',
+          percent: 90,
+          at: '2026-12-15T18:59:30.000Z',
+          source: 'system',
+          history: [
+            {
+              summary: 'Verified web build',
+              percent: 90,
+              at: '2026-12-15T18:59:30.000Z',
+              source: 'system',
+            },
+            {
+              summary: 'Wired timeline UI',
+              percent: 65,
+              at: '2026-12-15T18:55:10.000Z',
+              source: 'agent',
+            },
+          ],
+        },
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+
+    expect(withProgressMarkup).toContain('Progress Timeline');
+    expect(withProgressMarkup).toContain('Verified web build');
+    expect(withProgressMarkup).toContain('90%');
+    expect(withProgressMarkup).toContain('system');
+    expect(withProgressMarkup).toContain('Wired timeline UI');
+    expect(withProgressMarkup).toContain('65%');
+    expect(withProgressMarkup).toContain('Juno');
+    expect(withProgressMarkup).toContain('2026-12-15 18:59:30');
+  });
+
+  it('shows percent_complete on card.progress rows and collapses consecutive plain heartbeats per agent+card while preserving progress notes', () => {
+    const makeEvt = (
+      seq: number,
+      eventType: string,
+      actorId: string,
+      entityId: string,
+      createdAt: string,
+      payload: Record<string, unknown>,
+    ): EventRecord => ({
+      seq,
+      id: `evt_${String(seq)}`,
+      event_type: eventType,
+      entity_type: 'card',
+      entity_id: entityId,
+      actor_type: 'agent',
+      actor_id: actorId,
+      agent_model: null,
+      session_id: null,
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: JSON.stringify(payload),
+      created_at: createdAt,
+    });
+
+    const events: EventRecord[] = [
+      makeEvt(210, 'card.progress', 'agent-a', 't_104', '2026-12-15T19:10:00.000Z', {
+        summary: 'Timeline wired',
+        percent_complete: 75,
+      }),
+      makeEvt(209, 'card.heartbeat', 'agent-a', 't_104', '2026-12-15T19:09:00.000Z', {
+        lease_token: 1,
+      }),
+      makeEvt(208, 'card.heartbeat', 'agent-a', 't_104', '2026-12-15T19:08:00.000Z', {
+        lease_token: 1,
+      }),
+      makeEvt(207, 'card.heartbeat', 'agent-a', 't_104', '2026-12-15T19:07:00.000Z', {
+        lease_token: 1,
+      }),
+      makeEvt(206, 'card.heartbeat', 'agent-a', 't_104', '2026-12-15T19:06:00.000Z', {
+        progress_note: 'Checking CSS transitions',
+        lease_token: 1,
+      }),
+      makeEvt(205, 'card.heartbeat', 'agent-b', 't_104', '2026-12-15T19:05:00.000Z', {
+        lease_token: 2,
+      }),
+    ];
+
+    const markup = renderToStaticMarkup(
+      createElement(ActivityLog, {
+        events,
+        connectionMode: 'live',
+        latestEventSeq: 210,
+        collapsed: false,
+        onToggleCollapse: () => undefined,
+        onSelectCardId: () => undefined,
+      }),
+    );
+
+    expect(markup).toContain('Timeline wired');
+    expect(markup).toContain('75%');
+    expect(markup).toContain('heartbeat ×3');
+    expect(markup).toContain('dateTime="2026-12-15T19:09:00.000Z"');
+    expect(markup).not.toContain('dateTime="2026-12-15T19:08:00.000Z"');
+    expect(markup).not.toContain('dateTime="2026-12-15T19:07:00.000Z"');
+    expect(markup).toContain('Checking CSS transitions');
+    const agentBName = resolveDisplayName('agent-b', 'agent-b');
+    expect(markup).toContain(`title="${agentBName} · ${resolveRoleLabel('agent-b')}"`);
+    expect(markup).toContain('dateTime="2026-12-15T19:05:00.000Z"');
   });
 });

@@ -7,6 +7,7 @@ import type {
   Lease,
 } from '@bureauhaus/core';
 import { describe, expect, it } from 'vitest';
+import { resolveDisplayName } from './identity.js';
 import {
   ISO_AVATAR_HEIGHT,
   cardinalToIsoDirection,
@@ -611,13 +612,15 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     });
 
     expect(sim.getActor('agent-blocked')?.state).toBe('blocked');
-    expect(sim.getActor('agent-worker')?.state).toBe('walk');
-    expect(sim.getActor('agent-idle')?.state).toBe('walk');
+    expect(sim.getActor('agent-worker')?.state).toBe('type');
+    expect(sim.getActor('agent-worker')?.seated).toBe(true);
+    expect(sim.getActor('agent-idle')?.state).toBe('idle');
+    expect(sim.getActor('agent-idle')?.seated).toBe(false);
     expect(sim.getActor('agent-worker')?.latestArtifact?.id).toBe('art_101');
     expect(sim.getActor('agent-worker')?.activeLease?.lease_token).toBe(3);
 
-    // Step until worker sits at desk-1 and idle agent reaches cafe-fridge
-    sim.step(18);
+    // Step past initial lounge dwell (12 ticks) + walk to cafe-fridge (~26 ticks)
+    sim.step(38);
 
     const workerAtDesk = sim.getActor('agent-worker')!;
     expect(['type', 'read']).toContain(workerAtDesk.state);
@@ -1030,7 +1033,9 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     expect(formatAgentNameplateLabel('server-engineer', 'server-engineer')).toBe('SERVER');
     expect(formatAgentNameplateLabel('ops-engineer', 'ops-engineer')).toBe('OPS');
     expect(formatAgentNameplateLabel('release-engineer', 'release-engineer')).toBe('REL');
-    expect(formatAgentNameplateLabel('qa-verifier-2', 'qa-verifier-2')).toBe('QA 2');
+    const numberedVariantPlate = formatAgentNameplateLabel('qa-verifier-2', 'qa-verifier-2');
+    expect(numberedVariantPlate).not.toMatch(/\d/);
+    expect(numberedVariantPlate).toBe(resolveDisplayName('qa-verifier-2', 'qa-verifier-2').toUpperCase());
 
     // Custom names preserve whole readable words instead of 8-char slices
     expect(formatAgentNameplateLabel('alex-researcher', 'alex-researcher')).toBe(
@@ -1132,5 +1137,111 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
       audited.assertAllInBounds();
       expect(audited.fillRectCalls.some((c) => c.fillStyle === '#ffd382')).toBe(true);
     }
+  });
+
+  it('spawns pre-existing working/seated actors at desks while live-added agents still walk in from the door', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 0.5 });
+    const firstDesk = sim.layout.props.find((p) => p.id === 'desk-1')!;
+    const secondDesk = sim.layout.props.find((p) => p.id === 'desk-2')!;
+    const expectedSeatAnchor = getIsoSeatAnchor('workstation_dual', firstDesk.tileX, firstDesk.tileY)!;
+    const expectedSecondApproach = resolveIsoPropApproachTile(sim.grid, secondDesk)!;
+
+    const initialAgents: AgentIdentity[] = [
+      {
+        id: 'pre-working',
+        display_name: 'Pre Working',
+        department_id: 'core',
+        seat_id: 'desk-1',
+        avatar_seed: 'pre-working',
+        avatar_config_json: '{}',
+        status: 'working',
+        current_card_id: 't_pre_1',
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        id: 'pre-idle-seated',
+        display_name: 'Pre Idle',
+        department_id: 'qa',
+        seat_id: 'desk-2',
+        avatar_seed: 'pre-idle-seated',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-15T00:00:00.000Z',
+      },
+    ];
+
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: initialAgents.map((a) => ({
+          id: a.id,
+          display_name: a.display_name,
+          department_id: a.department_id,
+          status: a.status,
+          current_card_id: a.current_card_id,
+        })),
+      },
+      agents: initialAgents,
+    });
+
+    const preWorker = sim.getActor('pre-working')!;
+    expect(preWorker.seated).toBe(true);
+    expect(preWorker.state).toBe('type');
+    expect(preWorker.path).toHaveLength(0);
+    expect(preWorker.tileX).toBeCloseTo(expectedSeatAnchor.tileX, 6);
+    expect(preWorker.tileY).toBeCloseTo(expectedSeatAnchor.tileY, 6);
+
+    const preIdle = sim.getActor('pre-idle-seated')!;
+    expect(preIdle.seated).toBe(false);
+    expect(preIdle.state).toBe('idle');
+    expect(preIdle.path).toHaveLength(0);
+    expect(preIdle.tileX).toBe(expectedSecondApproach.x);
+    expect(preIdle.tileY).toBe(expectedSecondApproach.y);
+
+    // Advance slightly, then add a new working agent while the studio is live
+    sim.step(2);
+    const lateJoiner: AgentIdentity = {
+      id: 'late-joiner',
+      display_name: 'Late Joiner',
+      department_id: 'art',
+      seat_id: 'desk-3',
+      avatar_seed: 'late-joiner',
+      avatar_config_json: '{}',
+      status: 'working',
+      current_card_id: 't_late_1',
+      latest_artifact_id: null,
+      last_seen_at: '2026-12-15T00:01:00.000Z',
+    };
+
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [...initialAgents, lateJoiner].map((a) => ({
+          id: a.id,
+          display_name: a.display_name,
+          department_id: a.department_id,
+          status: a.status,
+          current_card_id: a.current_card_id,
+        })),
+      },
+      agents: [...initialAgents, lateJoiner],
+    });
+
+    // Pre-existing worker stays seated at desk-1 while late joiner walks in from the door
+    expect(sim.getActor('pre-working')?.seated).toBe(true);
+    expect(sim.getActor('pre-working')?.tileX).toBeCloseTo(expectedSeatAnchor.tileX, 6);
+
+    const joiner = sim.getActor('late-joiner')!;
+    expect(joiner.seated).toBe(false);
+    expect(joiner.state).toBe('walk');
+    expect(joiner.path.length).toBeGreaterThan(0);
+
+    // Stepping enough ticks lets the late joiner reach desk-3 and sit down
+    sim.step(30);
+    expect(sim.getActor('late-joiner')?.seated).toBe(true);
+    expect(['type', 'read']).toContain(sim.getActor('late-joiner')?.state);
   });
 });

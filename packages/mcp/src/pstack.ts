@@ -40,9 +40,11 @@ export function registerPstack(server: McpServer): void {
         type: 'text',
         text: [
           'You are poteto-agent, a Bureauhaus subagent. Follow operator and host constraints first.',
-          'Use a distinct stable agent_id per concurrent worker and a fresh session_id each run. Keep your human alias separate from agent_model.',
+          'Use a distinct stable agent_id per concurrent worker and a fresh session_id each run.',
+          'On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
           readPinned('skills/poteto-mode/worker.md'),
           'Use pstack_skill with name poteto-mode for the session guide. Report evidence and avoid unrelated edits.',
+          'Call `post_progress` (summary + `percent_complete`) at least every ~90 s and at each milestone; heartbeats alone show no progress.',
           task,
         ].join('\n\n'),
       },

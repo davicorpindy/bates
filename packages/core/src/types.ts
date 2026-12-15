@@ -55,6 +55,7 @@ import type {
   PostProgressInputSchema,
   PostProgressOutputSchema,
   PrioritySchema,
+  ProgressHintSchema,
   ProposeDecisionInputSchema,
   ProposeDecisionOutputSchema,
   ReceiptAttestationSchema,
@@ -128,6 +129,7 @@ export type IdempotencyRecord = z.infer<typeof IdempotencyRecordSchema>;
 export type ColumnCounts = z.infer<typeof ColumnCountsSchema>;
 export type CardComment = z.infer<typeof CardCommentSchema>;
 export type AgentInbox = z.infer<typeof AgentInboxSchema>;
+export type ProgressHint = z.infer<typeof ProgressHintSchema>;
 export type PendingFeedbackCard = z.infer<typeof PendingFeedbackCardSchema>;
 export type BoardSnapshotInput = z.infer<typeof BoardSnapshotInputSchema>;
 export type BoardSnapshotCardSummary = z.infer<typeof BoardSnapshotCardSummarySchema>;

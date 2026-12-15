@@ -1,4 +1,4 @@
-import { IDENTITY_CHANGED, resolveDisplayName } from './studio/identity.js';
+import { IDENTITY_CHANGED, resolveAgentNames } from './studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DecisionScope,
@@ -53,6 +53,7 @@ import {
   filterCards,
   getDepartmentHue,
   hasServerOrUiMismatch,
+  latestAgentProgress,
   patchCardWithOcc,
   submitCardReview,
   subscribeToBoardEvents,
@@ -871,9 +872,10 @@ export function App() {
     window.addEventListener(IDENTITY_CHANGED, refresh);
     return () => window.removeEventListener(IDENTITY_CHANGED, refresh);
   }, []);
-  const agentNames = useMemo(() => new Map(boardState.agents.map(agent => [
-    agent.id, resolveDisplayName(agent.id, agent.display_name),
-  ])), [boardState.agents, identityVersion]);
+  const agentNames = useMemo(
+    () => resolveAgentNames(boardState.agents),
+    [boardState.agents, identityVersion],
+  );
 
   const filteredCards = useMemo(
     () =>
@@ -891,6 +893,11 @@ export function App() {
         ? boardState.cards.find((c) => c.id === selectedCardId) ?? null
         : null,
     [boardState.cards, selectedCardId],
+  );
+
+  const progressByCard = useMemo(
+    () => latestAgentProgress(boardState.cards, boardState.events),
+    [boardState.cards, boardState.events],
   );
 
   const receiptsByCardMap = useMemo(
@@ -2026,6 +2033,7 @@ export function App() {
           latestEventSeq={boardState.snapshot.latest_event_seq}
           isPreviewMode={connectionMode === 'preview'}
           nowMs={nowMs}
+          progress={progressByCard.get(selectedCard.id)}
           workMetrics={workMetricsByCardId[selectedCard.id]}
           executeWithAuthRecovery={executeWithAuthRecovery}
           onClose={() => setSelectedCardId(null)}

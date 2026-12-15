@@ -9,6 +9,7 @@ import type {
   SemverBump,
 } from '@bureauhaus/core';
 import {
+  Activity,
   AlertOctagon,
   Bot,
   Check,
@@ -34,12 +35,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  type AgentProgress,
   ApiRequestError,
   type BoardCardView,
   type CreateCardPayload,
   DEFAULT_OPERATOR_ACTOR,
   CARD_STATES,
   type OpsBoardColumn,
+  PROGRESS_HISTORY_LIMIT,
   type ReviewCardResponse,
   buildProjectScopedUrl,
   cardToView,
@@ -54,6 +57,7 @@ import {
   sendCardFeedback,
   submitCardReview,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
 import {
@@ -74,6 +78,7 @@ export interface CardModalProps {
   latestEventSeq?: number | undefined;
   isPreviewMode: boolean;
   nowMs: number;
+  progress?: AgentProgress | undefined;
   workMetrics?: WorkMetricsCardInput | undefined;
   executeWithAuthRecovery?:
     | (<T>(
@@ -118,6 +123,14 @@ function formatCommentTimestamp(iso: string): string {
     return iso;
   }
   return new Date(parsed).toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function formatProgressTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return iso;
+  }
+  return new Date(parsed).toISOString().replace('T', ' ').slice(0, 19);
 }
 
 function hasCardWorkMetricsOrSummary(card: WorkMetricsCardInput): boolean {
@@ -175,6 +188,7 @@ export function CardModal({
   latestEventSeq = 0,
   isPreviewMode,
   nowMs,
+  progress,
   workMetrics,
   executeWithAuthRecovery,
   onClose,
@@ -1355,7 +1369,11 @@ export function CardModal({
                   <div className="flex items-center gap-2">
                     <KeyRound className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                     <span className="text-[var(--bh-text-primary)]">
-                      <span title={card.lease.agent_id}>{agentNames?.get(card.lease.agent_id) ?? card.lease.agent_id}</span>
+                      <span
+                        title={`${agentNames?.get(card.lease.agent_id) ?? resolveDisplayName(card.lease.agent_id, card.lease.agent_id)} · ${resolveRoleLabel(card.lease.agent_id)}`}
+                      >
+                        {agentNames?.get(card.lease.agent_id) ?? resolveDisplayName(card.lease.agent_id, card.lease.agent_id)}
+                      </span>
                     </span>
                     <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums">
                       fence #{String(card.lease.lease_token)}
@@ -1378,7 +1396,7 @@ export function CardModal({
               ) : (
                 <div className="text-[11px] text-[var(--bh-text-muted)]">
                   {card.active_lease_agent_id
-                    ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? card.active_lease_agent_id}`
+                    ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? resolveDisplayName(card.active_lease_agent_id, card.active_lease_agent_id)}`
                     : 'No active lease'}
                 </div>
               )}
@@ -1413,6 +1431,89 @@ export function CardModal({
               )}
             </div>
           </section>
+
+          {(() => {
+            const progressHistory =
+              progress?.history.slice(0, PROGRESS_HISTORY_LIMIT) ?? [];
+            if (progressHistory.length === 0) {
+              return null;
+            }
+            const progressAgentId =
+              card.lease?.agent_id ?? card.active_lease_agent_id;
+            const progressAgentName = progressAgentId
+              ? (agentNames?.get(progressAgentId) ?? progressAgentId)
+              : null;
+
+            return (
+              <section
+                aria-label="Progress Timeline"
+                data-testid="card-progress-timeline"
+                className="space-y-2.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3
+                    className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <Activity className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                    <span>Progress Timeline</span>
+                  </h3>
+                  <span
+                    className="text-[10px] text-[var(--bh-text-muted)] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    Last {String(progressHistory.length)}
+                  </span>
+                </div>
+
+                <ol className="space-y-2">
+                  {progressHistory.map((entry, idx) => (
+                    <li
+                      key={`${entry.at}-${String(idx)}`}
+                      className="flex flex-col gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
+                    >
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entry.source === 'system' ? (
+                            <span className="rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.12)] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[#6fa8dc]">
+                              system
+                            </span>
+                          ) : (
+                            progressAgentName && (
+                              <span
+                                className="font-medium text-[var(--bh-text-primary)]"
+                                title={progressAgentId ?? undefined}
+                              >
+                                {progressAgentName}
+                              </span>
+                            )
+                          )}
+                          {entry.percent !== null && (
+                            <span className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-1.5 py-0.5 font-medium text-[#2bb3a3] tabular-nums">
+                              {String(entry.percent)}%
+                            </span>
+                          )}
+                        </div>
+                        <time
+                          dateTime={entry.at}
+                          title={entry.at}
+                          className="text-[var(--bh-text-muted)] tabular-nums"
+                        >
+                          {formatProgressTimestamp(entry.at)}
+                        </time>
+                      </div>
+                      <p className="text-xs leading-snug text-[var(--bh-text-secondary)]">
+                        {entry.summary}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            );
+          })()}
 
           {showCompletionSummary && (
             <CardCompletionSummaryPanel card={metricsCard} />

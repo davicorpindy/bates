@@ -13,6 +13,7 @@ import {
   getActorBadgeColor,
   summarizeEventTransition,
 } from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 
 export interface ActivityLogProps {
   events: ReadonlyArray<EventRecord>;
@@ -69,6 +70,68 @@ function ActorIcon({ actorType }: { actorType: ActorType }) {
   }
 }
 
+function isPlainHeartbeatEvent(event: EventRecord): boolean {
+  if (event.entity_type !== 'card' || event.event_type !== 'card.heartbeat') {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(event.payload_json) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      if (
+        (typeof rec.summary === 'string' && rec.summary.trim().length > 0) ||
+        (typeof rec.progress_note === 'string' && rec.progress_note.trim().length > 0)
+      ) {
+        return false;
+      }
+    }
+  } catch {
+    // Non-JSON payload still counts as plain heartbeat without progress note.
+  }
+  return true;
+}
+
+export interface CollapsedActivityItem {
+  event: EventRecord;
+  heartbeatCount: number;
+}
+
+export function collapseConsecutiveHeartbeats(
+  events: ReadonlyArray<EventRecord>,
+): CollapsedActivityItem[] {
+  const groups: Array<{
+    event: EventRecord;
+    heartbeatCount: number;
+    plainHeartbeat: boolean;
+  }> = [];
+
+  for (const event of events) {
+    const plain = isPlainHeartbeatEvent(event);
+    const prev = groups[groups.length - 1];
+    if (
+      plain &&
+      prev &&
+      prev.plainHeartbeat &&
+      prev.event.actor_id === event.actor_id &&
+      prev.event.entity_id === event.entity_id
+    ) {
+      prev.heartbeatCount += 1;
+      const currMs = Date.parse(event.created_at);
+      const prevMs = Date.parse(prev.event.created_at);
+      if (
+        (Number.isFinite(currMs) && (!Number.isFinite(prevMs) || currMs > prevMs)) ||
+        (currMs === prevMs && event.seq > prev.event.seq)
+      ) {
+        prev.event = event;
+      }
+      continue;
+    }
+    groups.push({ event, heartbeatCount: 1, plainHeartbeat: plain });
+  }
+
+  return groups.map(({ event, heartbeatCount }) => ({ event, heartbeatCount }));
+}
+
 export function ActivityLog({
   events,
   agentNames,
@@ -86,6 +149,11 @@ export function ActivityLog({
     }
     return events.filter((event) => event.actor_type === actorFilter);
   }, [events, actorFilter]);
+
+  const collapsedItems = useMemo(
+    () => collapseConsecutiveHeartbeats(filteredEvents),
+    [filteredEvents],
+  );
 
   if (collapsed) {
     return (
@@ -193,7 +261,7 @@ export function ActivityLog({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--bh-border-hairline)]">
-        {filteredEvents.length === 0 ? (
+        {collapsedItems.length === 0 ? (
           <div
             className="px-4 py-8 text-center text-xs text-[var(--bh-text-muted)]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
@@ -201,9 +269,13 @@ export function ActivityLog({
             No matching ledger events yet.
           </div>
         ) : (
-          filteredEvents.map((event) => {
+          collapsedItems.map(({ event, heartbeatCount }) => {
             const colors = getActorBadgeColor(event.actor_type);
             const { summary, transition } = summarizeEventTransition(event);
+            const displaySummary =
+              heartbeatCount > 1
+                ? `heartbeat ×${String(heartbeatCount)} · ${event.entity_id}`
+                : summary;
             const isCardEvent = event.entity_type === 'card' && onSelectCardId !== undefined;
 
             return (
@@ -229,9 +301,18 @@ export function ActivityLog({
                       className="truncate text-[11px] font-medium text-[var(--bh-text-primary)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
-                      <span title={event.actor_id}>
-                        {event.actor_type === 'agent' ? agentNames?.get(event.actor_id) ?? event.actor_id : event.actor_id}
-                      </span>
+                      {event.actor_type === 'agent' ? (() => {
+                        const displayName =
+                          agentNames?.get(event.actor_id) ??
+                          resolveDisplayName(event.actor_id, event.actor_id);
+                        return (
+                          <span title={`${displayName} · ${resolveRoleLabel(event.actor_id)}`}>
+                            {displayName}
+                          </span>
+                        );
+                      })() : (
+                        <span title={event.actor_id}>{event.actor_id}</span>
+                      )}
                     </span>
                   </div>
 
@@ -262,7 +343,7 @@ export function ActivityLog({
                 )}
 
                 <p className="mt-1.5 text-xs leading-snug text-[var(--bh-text-secondary)]">
-                  {summary}
+                  {displaySummary}
                 </p>
 
                 <div
@@ -298,23 +379,28 @@ export function ActivityLog({
                     )}
                   </div>
 
-                  {isCardEvent ? (
-                    <button
-                      type="button"
-                      onClick={() => onSelectCardId?.(event.entity_id)}
-                      className="shrink-0 text-[var(--bh-dept-core)] hover:underline"
+                  <div className="flex shrink-0 items-center gap-2">
+                    <time
+                      dateTime={event.created_at}
+                      title={event.created_at}
+                      className="text-[var(--bh-text-muted)] tabular-nums"
                     >
-                      {event.entity_id}
-                    </button>
-                  ) : (
-                    <span className="shrink-0 text-[var(--bh-text-muted)]">
                       {new Date(event.created_at).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
                       })}
-                    </span>
-                  )}
+                    </time>
+                    {isCardEvent && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectCardId?.(event.entity_id)}
+                        className="text-[var(--bh-dept-core)] hover:underline"
+                      >
+                        {event.entity_id}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

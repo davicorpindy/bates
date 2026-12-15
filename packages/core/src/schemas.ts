@@ -136,6 +136,54 @@ export const ReviewVerdictSchema = z.enum(REVIEW_VERDICTS);
 // ============================================================================
 
 export const NonEmptyStringSchema = z.string().min(1);
+
+export function normalizeAgentNameSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s-]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export function isInvalidAgentDisplayNameForAgentId(
+  displayName: string,
+  agentId: string,
+): boolean {
+  const trimmedName = displayName.trim();
+  const trimmedId = agentId.trim();
+  if (!trimmedName || !trimmedId) {
+    return false;
+  }
+  if (trimmedName.toLowerCase() === trimmedId.toLowerCase()) {
+    return true;
+  }
+  const nameSlug = normalizeAgentNameSlug(trimmedName);
+  const idSlug = normalizeAgentNameSlug(trimmedId);
+  if (nameSlug.length > 0 && nameSlug === idSlug) {
+    return true;
+  }
+  return /^(agent|subagent|worker|pm)[-_:\s]*\d*$/i.test(trimmedName);
+}
+
+export const AgentDisplayNameSchema = z
+  .string()
+  .refine((value) => !/[\u0000-\u001f\u007f-\u009f]/.test(value), {
+    message: 'display_name must not contain control characters',
+  })
+  .transform((value) => value.trim())
+  .refine((value) => value.length >= 1, {
+    message: 'display_name must be a non-empty string after trimming',
+  })
+  .refine((value) => value.length <= 28, {
+    message: 'display_name must be at most 28 characters',
+  })
+  .refine((value) => !/[/\\]/.test(value), {
+    message: "display_name must not contain '/' or '\\\\'",
+  })
+  .refine((value) => !/^\d+$/.test(value), {
+    message: 'display_name must not be digits-only',
+  });
+
 export const IsoTimestampSchema = z.string().datetime({ offset: true });
 export const Sha256Schema = z
   .string()
@@ -166,6 +214,7 @@ export const ActorContextSchema = z.object({
   session_id: NonEmptyStringSchema.optional(),
   role: AgentRoleSchema.optional(),
   harness: NonEmptyStringSchema.optional(),
+  display_name: AgentDisplayNameSchema.optional(),
 });
 
 export const CardSchema = z.object({
@@ -633,11 +682,37 @@ export const NextTaskOutputSchema = z.object({
   pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
 });
 
+export const RECOMMENDED_PROGRESS_INTERVAL_SECONDS = 90 as const;
+
+export const ProgressHintSchema = z.object({
+  last_progress_at: IsoTimestampSchema.nullable(),
+  seconds_since_progress: z.number().int().min(0),
+  recommended_interval_seconds: z.literal(RECOMMENDED_PROGRESS_INTERVAL_SECONDS),
+  message: NonEmptyStringSchema.optional(),
+});
+
+function refineAgentDisplayName(
+  input: { agent_id: string; display_name?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    input.display_name !== undefined &&
+    isInvalidAgentDisplayNameForAgentId(input.display_name, input.agent_id)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['display_name'],
+      message: 'display_name must not look like the raw agent_id',
+    });
+  }
+}
+
 // 3. claim_task
-export const ClaimTaskInputSchema = z.object({
+export const ClaimTaskInputBaseSchema = z.object({
   card_id: NonEmptyStringSchema,
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
+  display_name: AgentDisplayNameSchema.optional(),
   agent_model: NonEmptyStringSchema.optional(),
   role: AgentRoleSchema.optional(),
   harness: NonEmptyStringSchema.optional(),
@@ -646,6 +721,10 @@ export const ClaimTaskInputSchema = z.object({
   expected_version: z.number().int().min(1).optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
+
+export const ClaimTaskInputSchema = ClaimTaskInputBaseSchema.superRefine(
+  refineAgentDisplayName,
+);
 
 export const ClaimTaskOutputSchema = z.object({
   requires_approval: z.boolean().optional(),
@@ -659,14 +738,16 @@ export const ClaimTaskOutputSchema = z.object({
   worktree_path: NonEmptyStringSchema.nullable(),
   branch: NonEmptyStringSchema.nullable(),
   event_seq: z.number().int().min(1),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 4. heartbeat
-export const HeartbeatInputSchema = z.object({
+export const HeartbeatInputBaseSchema = z.object({
   card_id: NonEmptyStringSchema,
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
   lease_token: z.number().int().min(1),
+  display_name: AgentDisplayNameSchema.optional(),
   agent_model: NonEmptyStringSchema.optional(),
   role: AgentRoleSchema.optional(),
   harness: NonEmptyStringSchema.optional(),
@@ -679,6 +760,10 @@ export const HeartbeatInputSchema = z.object({
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 
+export const HeartbeatInputSchema = HeartbeatInputBaseSchema.superRefine(
+  refineAgentDisplayName,
+);
+
 export const HeartbeatOutputSchema = z.object({
   card_id: NonEmptyStringSchema,
   lease_id: NonEmptyStringSchema,
@@ -688,6 +773,7 @@ export const HeartbeatOutputSchema = z.object({
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   event_seq: z.number().int().min(1),
   inbox: AgentInboxSchema.optional(),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 5. post_progress
@@ -717,6 +803,7 @@ export const PostProgressOutputSchema = z.object({
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   created_at: IsoTimestampSchema,
   inbox: AgentInboxSchema.optional(),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 6. comment

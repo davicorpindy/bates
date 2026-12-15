@@ -8,7 +8,7 @@
  * isometric lighting.
  */
 
-import { resolveStudioIdentity } from './identity.js';
+import { assignCrewNames, resolveDisplayName, resolveStudioIdentity } from './identity.js';
 import type {
   AgentIdentity,
   AgentRole,
@@ -511,20 +511,7 @@ function matchKnownPersonaLabel(raw: string): string | null {
   if (!key) {
     return null;
   }
-  const direct = ROLE_PERSONA_NAMEPLATES[key];
-  if (direct) {
-    return direct;
-  }
-  const numberedMatch = /^(.+)-(\d+)$/.exec(key);
-  if (numberedMatch) {
-    const base = numberedMatch[1];
-    const suffix = numberedMatch[2];
-    const mapped = base ? ROLE_PERSONA_NAMEPLATES[base] : undefined;
-    if (mapped && suffix) {
-      return `${mapped} ${suffix}`;
-    }
-  }
-  return null;
+  return ROLE_PERSONA_NAMEPLATES[key] ?? null;
 }
 
 /**
@@ -539,10 +526,14 @@ export function formatAgentNameplateLabel(displayName: string, agentId = ''): st
   }
 
   const primarySegment = (displayName.split('·')[0] ?? '').trim();
-  const source = primarySegment || displayName.trim() || agentId.trim();
-  if (!source) {
+  const rawSource = primarySegment || displayName.trim() || agentId.trim();
+  if (!rawSource) {
     return 'AGENT';
   }
+  const source =
+    agentId && rawSource === agentId
+      ? resolveDisplayName(agentId, rawSource)
+      : rawSource;
 
   const words = source
     .toUpperCase()
@@ -598,6 +589,7 @@ export class StudioSimulation {
   private readonly processedEventIds = new Set<string>();
 
   private frameTick = 0;
+  private hasLiveSync = false;
   private showDemoCrew: boolean;
   private lastSyncInput: StudioSyncInput | null = null;
   private lastTransform: { originX: number; originY: number; scale: number };
@@ -892,6 +884,7 @@ export class StudioSimulation {
       }
     }
 
+    const isInitialSync = !this.hasLiveSync;
     const useDefaultCrew = mergedIdentities.size === 0 && this.showDemoCrew;
     const previousCardByAgent = new Map<string, string | null>();
     for (const [id, actor] of this.actors.entries()) {
@@ -924,10 +917,13 @@ export class StudioSimulation {
           isDefaultCrew: true,
           role: member.id === 'crew-core-ada' ? 'pm' : 'subagent',
           harness: undefined,
+          isInitialSync,
+          hasAssignedSeat: true,
         });
       }
     } else if (mergedIdentities.size > 0) {
       const identities = Array.from(mergedIdentities.values());
+      const assignedCrewNames = assignCrewNames(identities.map((identity) => identity.id));
       // Explicit workstation reservations survive roster changes, regardless of role.
       const reserved = new Map<string, string>();
       for (const identity of identities) {
@@ -994,6 +990,7 @@ export class StudioSimulation {
         this.upsertActor({
           agentId: identity.id,
           displayName: identity.display_name,
+          assignedNames: assignedCrewNames,
           departmentId: dept,
           seatId,
           avatar,
@@ -1004,6 +1001,12 @@ export class StudioSimulation {
           isDefaultCrew: false,
           role: identity.role,
           harness: identity.harness,
+          isInitialSync,
+          hasAssignedSeat:
+            identity.seat_id !== null ||
+            card !== null ||
+            lease !== null ||
+            identity.current_card_id !== null,
         });
       }
     }
@@ -1012,6 +1015,10 @@ export class StudioSimulation {
       if (!activeIds.has(existingId)) {
         this.actors.delete(existingId);
       }
+    }
+
+    if (this.actors.size > 0) {
+      this.hasLiveSync = true;
     }
 
     for (const event of input.events ?? []) {
@@ -1078,6 +1085,7 @@ export class StudioSimulation {
   private upsertActor(params: {
     agentId: string;
     displayName: string;
+    assignedNames?: ReadonlyMap<string, string>;
     departmentId: StudioDepartmentId;
     seatId: string;
     avatar: ResolvedAvatarConfig;
@@ -1088,15 +1096,23 @@ export class StudioSimulation {
     isDefaultCrew: boolean;
     role: AgentRole | undefined;
     harness: string | undefined;
+    isInitialSync: boolean;
+    hasAssignedSeat: boolean;
   }): void {
-    const identity = resolveStudioIdentity(params.agentId, params.displayName, params.avatar);
+    const identity = resolveStudioIdentity(
+      params.agentId,
+      params.displayName,
+      params.avatar,
+      params.assignedNames,
+    );
     const existing = this.actors.get(params.agentId);
     if (!existing) {
       const seatProp = this.propsById.get(params.seatId);
+      const seatApproachTile = seatProp ? resolveIsoPropApproachTile(this.grid, seatProp) : null;
       const roomId = seatProp?.roomId ?? 'studio';
       const spawnTile =
         getRoomDoorSpawnTile(this.layout, this.grid, roomId) ??
-        (seatProp ? resolveIsoPropApproachTile(this.grid, seatProp) : null) ??
+        seatApproachTile ??
         { x: 3, y: 7 };
 
       const actorIndex = this.actors.size;
@@ -1131,6 +1147,39 @@ export class StudioSimulation {
       };
       created.depthKey = this.computeActorDepthKey(created);
       this.actors.set(params.agentId, created);
+
+      const shouldSpawnAtSeat =
+        params.isInitialSync &&
+        seatProp !== undefined &&
+        (params.status === 'working' || params.hasAssignedSeat);
+
+      if (shouldSpawnAtSeat && params.status === 'working') {
+        created.dockTile = seatApproachTile ?? spawnTile;
+        created.targetPropId = seatProp.id;
+        created.path = [];
+        created.pathProgress = 0;
+        this.applyPropAnchor(created, seatProp);
+        created.state = PROP_CATALOG[seatProp.propType].interactionSlot.pose;
+        created.depthKey = this.computeActorDepthKey(created);
+        return;
+      }
+
+      if (shouldSpawnAtSeat && params.status === 'idle' && seatApproachTile) {
+        created.dockTile = seatApproachTile;
+        created.tileX = seatApproachTile.x;
+        created.tileY = seatApproachTile.y;
+        created.zOffsetPx = 0;
+        created.seated = false;
+        created.state = 'idle';
+        created.direction = PROP_CATALOG[seatProp.propType].interactionSlot.facing;
+        created.targetPropId = seatProp.id;
+        created.path = [];
+        created.pathProgress = 0;
+        created.loungeDwellTicksRemaining = this.loungeDwellTicks;
+        created.depthKey = this.computeActorDepthKey(created);
+        return;
+      }
+
       this.reconcileActorGoal(created);
       return;
     }
@@ -1307,6 +1356,7 @@ export class StudioSimulation {
   }
 
   step(ticks = 1): void {
+    this.hasLiveSync = true;
     const stepCount = Number.isFinite(ticks) && ticks >= 1 ? Math.floor(ticks) : 1;
     for (let i = 0; i < stepCount; i += 1) {
       this.frameTick += 1;
