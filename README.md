@@ -62,6 +62,10 @@ pwsh -NoProfile -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client
 
 See [docs/windows-setup.md](docs/windows-setup.md) for PowerShell 5.1/7 details, Task Scheduler artifacts, and UTF-8 BOM safety.
 
+### Docker, LAN & VPS Hosting
+
+Run Bureauhaus on a LAN/homelab host or behind automatic Caddy HTTPS on a public VPS, mount local Git repositories at `/workspaces`, and connect remote agents via Streamable HTTP (`b8s config <client> --server-url https://<domain>/mcp --token "$BUREAUHAUS_TOKEN" --write`). See [Docker, LAN & VPS Hosting](docs/docker-hosting.md).
+
 ### MCP Dynamic Project Routing & Local Auth Token
 
 Global MCP sessions route dynamically across workspaces via `roots/list` and three built-in MCP tools—no per-repo `--db` flag required:
@@ -124,6 +128,7 @@ npx bureauhaus config gemini
 
 - [setup-agents.md](docs/setup-agents.md) — Primary-repo onboarding contract & copyable agent setup prompt
 - [windows-setup.md](docs/windows-setup.md) — Windows PowerShell 5.1 & PowerShell 7 setup guide
+- [docker-hosting.md](docs/docker-hosting.md) — Docker, LAN/homelab, Caddy HTTPS VPS hosting, & SQLite WAL backups
 - [00-research-brief.html](docs/00-research-brief.html)
 - [01-reframe.md](docs/01-reframe.md)
 - [02-sharpen.md](docs/02-sharpen.md)
