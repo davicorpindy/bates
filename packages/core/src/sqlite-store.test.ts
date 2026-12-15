@@ -1751,4 +1751,651 @@ describe('SqliteStore', () => {
       await store.close();
     }
   });
+
+  it('19. reviewCard approve/deny verdicts: lease preservation, inbox review_decision, pending_feedback_cards, ack clearing, and error guards', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      await store.createCard(
+        {
+          id: 'c_other_p0',
+          title: 'Normal P0 card',
+          description: 'Regular work',
+          column: 'ready',
+          priority: 'P0',
+          department: 'core',
+        },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'c_rev_approve',
+          title: 'Approve target',
+          description: 'Verify approve flow',
+          column: 'ready',
+          priority: 'P1',
+          department: 'core',
+        },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'c_rev_deny',
+          title: 'Deny target',
+          description: 'Verify deny flow',
+          column: 'ready',
+          priority: 'P2',
+          department: 'core',
+        },
+        USER_ACTOR,
+      );
+
+      // Non-review card rejects with POLICY_DENIED
+      await expect(
+        store.reviewCard({ card_id: 'c_rev_approve', decision: 'approve' }, USER_ACTOR),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+
+      // Claim & move c_rev_approve to review
+      const claimApprove = await store.claimCard(
+        { card_id: 'c_rev_approve', agent_id: 'core-engineer', session_id: 'sess_a' },
+        agentActor('core-engineer', 'sess_a'),
+      );
+      const reqApprove = await store.requestReview(
+        {
+          card_id: 'c_rev_approve',
+          agent_id: 'core-engineer',
+          session_id: 'sess_a',
+          lease_token: claimApprove.lease_token,
+          summary: 'Ready for review',
+        },
+        agentActor('core-engineer', 'sess_a'),
+      );
+      expect(reqApprove.column).toBe('review');
+
+      // Stale expected_version rejects with VERSION_CONFLICT
+      await expect(
+        store.reviewCard(
+          {
+            card_id: 'c_rev_approve',
+            decision: 'approve',
+            expected_version: reqApprove.version - 1,
+          },
+          USER_ACTOR,
+        ),
+      ).rejects.toMatchObject({ code: 'VERSION_CONFLICT', statusCode: 412 });
+
+      // Approve keeps card in review + preserves active lease
+      const approved = await store.reviewCard(
+        {
+          card_id: 'c_rev_approve',
+          decision: 'approve',
+          note: 'LGTM, finalize with receipt',
+          expected_version: reqApprove.version,
+        },
+        USER_ACTOR,
+      );
+      expect(approved.verdict).toBe('approved');
+      expect(approved.card.column).toBe('review');
+      expect(approved.comment.kind).toBe('review_note');
+      expect(approved.comment.body).toBe('[APPROVED] LGTM, finalize with receipt');
+      expect(await store.getActiveLease('c_rev_approve')).not.toBeNull();
+
+      // board_snapshot & next_task surface review_verdict: 'approved'
+      const snapApproved = await store.getBoardSnapshot({ department: 'core' });
+      expect(snapApproved.cards.find((c) => c.id === 'c_rev_approve')?.review_verdict).toBe(
+        'approved',
+      );
+      expect(snapApproved.pending_feedback_cards).toContainEqual(
+        expect.objectContaining({
+          card_id: 'c_rev_approve',
+          column: 'review',
+          needs_agent_sync: true,
+          review_verdict: 'approved',
+        }),
+      );
+      const nextApproved = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(nextApproved.pending_feedback_cards).toContainEqual(
+        expect.objectContaining({
+          card_id: 'c_rev_approve',
+          review_verdict: 'approved',
+        }),
+      );
+
+      // Heartbeat surfaces inbox.review_decision
+      const hbApproved = await store.heartbeatLease(
+        {
+          card_id: 'c_rev_approve',
+          agent_id: 'core-engineer',
+          session_id: 'sess_a',
+          lease_token: claimApprove.lease_token,
+        },
+        agentActor('core-engineer', 'sess_a'),
+      );
+      expect(hbApproved.inbox?.review_decision).toMatchObject({
+        verdict: 'approved',
+        reviewer_id: USER_ACTOR.actor_id,
+        note: 'LGTM, finalize with receipt',
+      });
+      expect(hbApproved.inbox?.latest_feedback_seq).toBe(
+        hbApproved.inbox?.review_decision?.event_seq,
+      );
+
+      // Ack via heartbeat clears review_decision & pending_feedback_cards
+      const hbAcked = await store.heartbeatLease(
+        {
+          card_id: 'c_rev_approve',
+          agent_id: 'core-engineer',
+          session_id: 'sess_a',
+          lease_token: claimApprove.lease_token,
+          ack_card_version: approved.card.version,
+          last_seen_seq: hbApproved.inbox?.latest_feedback_seq,
+        },
+        agentActor('core-engineer', 'sess_a'),
+      );
+      expect(hbAcked.inbox?.review_decision).toBeUndefined();
+      expect(hbAcked.inbox?.unread_human_comments).toEqual([]);
+      const snapAfterAck = await store.getBoardSnapshot({ department: 'core' });
+      expect(
+        snapAfterAck.pending_feedback_cards?.find((c) => c.card_id === 'c_rev_approve'),
+      ).toBeUndefined();
+
+      // completeCard succeeds cleanly
+      const completed = await store.completeCard(
+        {
+          card_id: 'c_rev_approve',
+          agent_id: 'core-engineer',
+          session_id: 'sess_a',
+          lease_token: claimApprove.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('core-engineer', 'sess_a'),
+      );
+      expect(completed.column).toBe('done');
+
+      // Now test Deny with active lease (keeps lease, moves to in_progress)
+      const claimDeny = await store.claimCard(
+        { card_id: 'c_rev_deny', agent_id: 'core-engineer', session_id: 'sess_d' },
+        agentActor('core-engineer', 'sess_d'),
+      );
+      const reqDeny1 = await store.requestReview(
+        {
+          card_id: 'c_rev_deny',
+          agent_id: 'core-engineer',
+          session_id: 'sess_d',
+          lease_token: claimDeny.lease_token,
+          summary: 'First attempt',
+        },
+        agentActor('core-engineer', 'sess_d'),
+      );
+
+      const deniedInPlace = await store.reviewCard(
+        {
+          card_id: 'c_rev_deny',
+          decision: 'deny',
+          note: 'Missing null guard',
+        },
+        USER_ACTOR,
+      );
+      expect(deniedInPlace.verdict).toBe('denied');
+      expect(deniedInPlace.card.column).toBe('in_progress');
+      expect(deniedInPlace.comment.body).toBe('[DENIED] Missing null guard');
+      expect(await store.getActiveLease('c_rev_deny')).not.toBeNull();
+
+      // Snapshot surfaces denied verdict on in_progress card needing sync
+      const snapDenied = await store.getBoardSnapshot({ department: 'core' });
+      expect(snapDenied.cards.find((c) => c.id === 'c_rev_deny')?.review_verdict).toBe(
+        'denied',
+      );
+
+      // Heartbeat surfaces inbox.review_decision.verdict === 'denied'
+      const hbDenied = await store.heartbeatLease(
+        {
+          card_id: 'c_rev_deny',
+          agent_id: 'core-engineer',
+          session_id: 'sess_d',
+          lease_token: claimDeny.lease_token,
+        },
+        agentActor('core-engineer', 'sess_d'),
+      );
+      expect(hbDenied.inbox?.review_decision?.verdict).toBe('denied');
+
+      // requestReview & completeCard require ack until acked
+      await expect(
+        store.requestReview(
+          {
+            card_id: 'c_rev_deny',
+            agent_id: 'core-engineer',
+            session_id: 'sess_d',
+            lease_token: claimDeny.lease_token,
+          },
+          agentActor('core-engineer', 'sess_d'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'VERSION_CONFLICT',
+        statusCode: 412,
+        details: { reason: 'CARD_UPDATED_ACK_REQUIRED' },
+      });
+
+      await expect(
+        store.completeCard(
+          {
+            card_id: 'c_rev_deny',
+            agent_id: 'core-engineer',
+            session_id: 'sess_d',
+            lease_token: claimDeny.lease_token,
+            receipt: validReceipt(),
+          },
+          agentActor('core-engineer', 'sess_d'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'VERSION_CONFLICT',
+        statusCode: 412,
+        details: { reason: 'CARD_UPDATED_ACK_REQUIRED' },
+      });
+
+      // Re-submitting requestReview with ack clears stale review_decision
+      const reqDeny2 = await store.requestReview(
+        {
+          card_id: 'c_rev_deny',
+          agent_id: 'core-engineer',
+          session_id: 'sess_d',
+          lease_token: claimDeny.lease_token,
+          ack_card_version: deniedInPlace.card.version,
+          last_seen_seq: hbDenied.inbox?.latest_feedback_seq,
+          summary: 'Added null guard',
+        },
+        agentActor('core-engineer', 'sess_d'),
+      );
+      expect(reqDeny2.column).toBe('review');
+      const cardAfterResubmit = await store.getCardOrThrow('c_rev_deny');
+      expect(JSON.parse(cardAfterResubmit.metadata_json)).not.toHaveProperty(
+        'review_decision',
+      );
+      const snapAfterResubmit = await store.getBoardSnapshot({ department: 'core' });
+      expect(
+        snapAfterResubmit.cards.find((c) => c.id === 'c_rev_deny')?.review_verdict,
+      ).toBeUndefined();
+
+      // Deny with release_lease: true moves card to ready, releases lease, and boosts next_task
+      const deniedReleased = await store.reviewCard(
+        {
+          card_id: 'c_rev_deny',
+          decision: 'deny',
+          release_lease: true,
+        },
+        USER_ACTOR,
+      );
+      expect(deniedReleased.card.column).toBe('ready');
+      expect(deniedReleased.comment.body).toBe('[DENIED] Changes requested by reviewer');
+      expect(await store.getActiveLease('c_rev_deny')).toBeNull();
+
+      const nextDenied = await store.nextTask({
+        agent_id: 'core-engineer',
+        department: 'core',
+      });
+      expect(nextDenied.candidates[0]?.id).toBe('c_rev_deny');
+      expect(nextDenied.pending_feedback_cards).toContainEqual(
+        expect.objectContaining({
+          card_id: 'c_rev_deny',
+          column: 'ready',
+          needs_agent_sync: true,
+          review_verdict: 'denied',
+        }),
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('lazily sweeps expired leases on nextTask, getBoardSnapshot, and claimCard without manual sweep', async () => {
+    let currentTime = new Date('2026-12-15T10:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      now: () => currentTime,
+    });
+    try {
+      await store.createCard(
+        { id: 'c_auto_1', title: 'Auto sweep claim', column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_auto_2', title: 'Auto sweep nextTask', column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_auto_3', title: 'Auto sweep snapshot', column: 'ready' },
+        USER_ACTOR,
+      );
+
+      await store.claimCard(
+        {
+          card_id: 'c_auto_1',
+          agent_id: 'worker_1',
+          session_id: 'sess_1',
+          lease_ttl_seconds: 60,
+        },
+        agentActor('worker_1', 'sess_1'),
+      );
+
+      // Advance past TTL -> claimCard on c_auto_1 automatically sweeps and lets worker_2 claim cleanly
+      currentTime = new Date('2026-12-15T10:02:00.000Z');
+      const claim2 = await store.claimCard(
+        {
+          card_id: 'c_auto_1',
+          agent_id: 'worker_2',
+          session_id: 'sess_2',
+          lease_ttl_seconds: 60,
+        },
+        agentActor('worker_2', 'sess_2'),
+      );
+      expect(claim2.lease_token).toBe(2);
+      expect(claim2.reclaim_count).toBe(1);
+
+      // Expire c_auto_1 again -> nextTask auto-sweeps and surfaces c_auto_1 in ready candidates
+      currentTime = new Date('2026-12-15T10:04:00.000Z');
+      const next = await store.nextTask({ agent_id: 'worker_3' });
+      expect(next.candidates.map((c) => c.id)).toContain('c_auto_1');
+      expect((await store.getCardOrThrow('c_auto_1')).reclaim_count).toBe(2);
+
+      // Claim c_auto_3, expire it -> getBoardSnapshot auto-sweeps it back to ready
+      await store.claimCard(
+        {
+          card_id: 'c_auto_3',
+          agent_id: 'worker_3',
+          session_id: 'sess_3',
+          lease_ttl_seconds: 60,
+        },
+        agentActor('worker_3', 'sess_3'),
+      );
+      currentTime = new Date('2026-12-15T10:06:00.000Z');
+      const snap = await store.getBoardSnapshot();
+      const snapCard = snap.cards.find((c) => c.id === 'c_auto_3');
+      expect(snapCard?.column).toBe('ready');
+      expect(snapCard?.active_lease_agent_id).toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('supports PM/operator force-release without spoofing identity while rejecting subagent force-release', async () => {
+    let currentTime = new Date('2026-12-15T12:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      now: () => currentTime,
+    });
+    try {
+      await store.createCard(
+        { id: 'c_force_1', title: 'Stuck worker lease', column: 'ready' },
+        USER_ACTOR,
+      );
+      const claim1 = await store.claimCard(
+        {
+          card_id: 'c_force_1',
+          agent_id: 'worker-stuck',
+          session_id: 'sess_stuck',
+          role: 'subagent',
+          harness: 'claude',
+          lease_ttl_seconds: 60,
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'worker-stuck',
+          session_id: 'sess_stuck',
+          role: 'subagent',
+          harness: 'claude',
+        },
+      );
+
+      // Non-force release without lease_token fails validation
+      await expect(
+        store.releaseCard(
+          {
+            card_id: 'c_force_1',
+            agent_id: 'worker-stuck',
+            session_id: 'sess_stuck',
+          },
+          agentActor('worker-stuck', 'sess_stuck'),
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+
+      // Subagent force-release fails closed with POLICY_DENIED
+      await expect(
+        store.releaseCard(
+          {
+            card_id: 'c_force_1',
+            agent_id: 'rogue-subagent',
+            session_id: 'sess_rogue',
+            role: 'subagent',
+            force: true,
+          },
+          {
+            actor_type: 'agent',
+            actor_id: 'rogue-subagent',
+            session_id: 'sess_rogue',
+            role: 'subagent',
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      // PM force-releases active worker lease without knowing lease_token or spoofing agent_id
+      const pmForced = await store.releaseCard(
+        {
+          card_id: 'c_force_1',
+          agent_id: 'pm-overlord',
+          session_id: 'sess_pm',
+          role: 'pm',
+          force: true,
+          target_column: 'ready',
+          reason: 'Reclaiming stuck lease',
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'pm-overlord',
+          session_id: 'sess_pm',
+          role: 'pm',
+          harness: 'antigravity',
+        },
+      );
+      expect(pmForced.column).toBe('ready');
+      expect(pmForced.lease_status).toBe('released');
+      expect(pmForced.lease_token).toBe(claim1.lease_token);
+      expect(await store.getActiveLease('c_force_1')).toBeNull();
+
+      // Worker was freed while keeping its own role and harness
+      const agents = await store.listAgents();
+      const stuckWorker = agents.find((a) => a.id === 'worker-stuck');
+      expect(stuckWorker?.status).toBe('idle');
+      expect(stuckWorker?.current_card_id).toBeNull();
+      expect(stuckWorker?.role).toBe('subagent');
+      expect(stuckWorker?.harness).toBe('claude');
+
+      // Verify CARD_RELEASED event payload metadata
+      const releaseEvents = await store.listEvents({
+        entity_id: 'c_force_1',
+        event_type: EVENT_TYPES.CARD_RELEASED,
+      });
+      expect(releaseEvents).toHaveLength(1);
+      expect(JSON.parse(releaseEvents[0]!.payload_json)).toMatchObject({
+        forced: true,
+        forced_by: 'pm-overlord',
+        forced_role: 'pm',
+        previous_agent_id: 'worker-stuck',
+        previous_lease_token: claim1.lease_token,
+        lease_was_expired: false,
+        reason: 'Reclaiming stuck lease',
+      });
+
+      // Re-claim, expire lease, then PM force-releases BEFORE any sweep runs -> lease_was_expired: true
+      const claim2 = await store.claimCard(
+        {
+          card_id: 'c_force_1',
+          agent_id: 'worker-stuck',
+          session_id: 'sess_stuck_2',
+          lease_ttl_seconds: 60,
+        },
+        agentActor('worker-stuck', 'sess_stuck_2'),
+      );
+      currentTime = new Date('2026-12-15T12:05:00.000Z');
+      const pmForcedExpired = await store.releaseCard(
+        {
+          card_id: 'c_force_1',
+          agent_id: 'pm-overlord',
+          session_id: 'sess_pm',
+          role: 'pm',
+          force: true,
+        },
+        {
+          actor_type: 'agent',
+          actor_id: 'pm-overlord',
+          session_id: 'sess_pm',
+          role: 'pm',
+        },
+      );
+      expect(pmForcedExpired.lease_token).toBe(claim2.lease_token);
+      const events2 = await store.listEvents({
+        entity_id: 'c_force_1',
+        event_type: EVENT_TYPES.CARD_RELEASED,
+      });
+      expect(JSON.parse(events2[1]!.payload_json)).toMatchObject({
+        forced: true,
+        previous_lease_token: claim2.lease_token,
+        lease_was_expired: true,
+      });
+
+      // Orphaned in_progress card with no active lease can also be force-released by operator user
+      await store.createCard(
+        { id: 'c_orphan', title: 'Orphaned in_progress', column: 'in_progress' },
+        USER_ACTOR,
+      );
+      const userForced = await store.releaseCard(
+        {
+          card_id: 'c_orphan',
+          agent_id: 'operator',
+          session_id: 'sess_op',
+          force: true,
+          target_column: 'blocked',
+          reason: 'Reset orphan',
+        },
+        USER_ACTOR,
+      );
+      expect(userForced.column).toBe('blocked');
+      expect(userForced.lease_token).toBe(0);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('normalizes repo matching and includes pending_decisions and board_policy in getPolicy', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      await store.upsertBoardMeta(
+        {
+          id: 'board_policy_test',
+          name: 'Policy Test Board',
+          config_json: JSON.stringify({
+            enforce_decision_gate: false,
+            receipt_policy: {
+              allowed_modes: ['verified', 'client_attested'],
+              require_verified_for_release: true,
+            },
+          }),
+        },
+        USER_ACTOR,
+      );
+
+      // Even with zero decisions, board_policy and pending_decisions are returned
+      const emptyPolicy = await store.getPolicy();
+      expect(emptyPolicy.rules).toEqual([]);
+      expect(emptyPolicy.pending_decisions).toEqual([]);
+      expect(emptyPolicy.board_policy).toEqual({
+        require_decision_approval_before_claim: false,
+        receipt_policy: {
+          allowed_modes: ['verified', 'client_attested'],
+          require_verified_for_release: true,
+        },
+      });
+
+      // Active repo-scoped decision using slug, queried via POSIX path with trailing slash
+      const activeRepoDec = await store.proposeDecision(
+        {
+          id: 'dec_repo_slug',
+          title: 'Slug repo rule',
+          rationale: 'Apply to myrepo',
+          scope: 'repo',
+          scope_target: 'myrepo',
+          rule_kind: 'require',
+          rule_key: 'lint',
+          rule_value: 'strict',
+        },
+        agentActor('pm'),
+      );
+      await store.updateDecision(
+        {
+          id: activeRepoDec.decision.id,
+          expected_version: activeRepoDec.decision.version,
+          status: 'active',
+          approved_by: 'operator',
+        },
+        USER_ACTOR,
+      );
+
+      // Active Windows path repo decision queried with forward slashes and different case
+      const winRepoDec = await store.proposeDecision(
+        {
+          id: 'dec_repo_win',
+          title: 'Windows repo rule',
+          rationale: 'Normalize backslashes and drive case',
+          scope: 'repo',
+          scope_target: 'C:\\Work\\OtherRepo\\',
+          rule_kind: 'require',
+          rule_key: 'crlf',
+          rule_value: 'false',
+        },
+        agentActor('pm'),
+      );
+      await store.updateDecision(
+        {
+          id: winRepoDec.decision.id,
+          expected_version: winRepoDec.decision.version,
+          status: 'active',
+          approved_by: 'operator',
+        },
+        USER_ACTOR,
+      );
+
+      // Pending repo-scoped decision stored as full path, queried via slug
+      await store.proposeDecision(
+        {
+          id: 'dec_repo_pending',
+          title: 'Pending repo rule',
+          rationale: 'Awaiting approval',
+          scope: 'repo',
+          scope_target: '/Users/walter/Projects/myrepo/',
+          rule_kind: 'require',
+          rule_key: 'freeze',
+          rule_value: 'true',
+        },
+        agentActor('pm'),
+      );
+
+      const posixQuery = await store.getPolicy({ repo: '/Users/walter/Projects/myrepo/' });
+      expect(posixQuery.rules.map((r) => r.id)).toEqual(['dec_repo_slug']);
+      expect(posixQuery.pending_decisions?.map((d) => d.id)).toEqual(['dec_repo_pending']);
+
+      const winQuery = await store.getPolicy({ repo: 'c:/work/otherrepo' });
+      expect(winQuery.rules.map((r) => r.id)).toEqual(['dec_repo_win']);
+      expect(winQuery.pending_decisions).toEqual([]);
+
+      const slugQuery = await store.getPolicy({ repo: 'myrepo' });
+      expect(slugQuery.rules.map((r) => r.id)).toEqual(['dec_repo_slug']);
+      expect(slugQuery.pending_decisions?.map((d) => d.id)).toEqual(['dec_repo_pending']);
+
+      // Distinct absolute path with same basename does NOT match dec_repo_pending
+      const otherAbsQuery = await store.getPolicy({ repo: '/tmp/elsewhere/myrepo' });
+      expect(otherAbsQuery.rules.map((r) => r.id)).toEqual(['dec_repo_slug']);
+      expect(otherAbsQuery.pending_decisions).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
 });

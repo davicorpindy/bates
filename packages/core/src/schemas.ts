@@ -66,6 +66,8 @@ export const ENTITY_TYPES = [
 
 export const COMMENT_KINDS = ['note', 'question', 'blocker', 'review_note'] as const;
 
+export const REVIEW_VERDICTS = ['approved', 'denied'] as const;
+
 export const ARTIFACT_KINDS = [
   'screenshot',
   'log',
@@ -85,6 +87,8 @@ export const EVENT_TYPES = {
   CARD_PROGRESS: 'card.progress',
   CARD_COMMENTED: 'card.commented',
   CARD_REVIEW_REQUESTED: 'card.review_requested',
+  CARD_REVIEW_APPROVED: 'card.review_approved',
+  CARD_REVIEW_DENIED: 'card.review_denied',
   CARD_COMPLETED: 'card.completed',
   CARD_RELEASED: 'card.released',
   CARD_LEASE_EXPIRED: 'card.lease_expired',
@@ -125,6 +129,7 @@ export const WorkStateSchema = z.enum(WORK_STATES);
 export const CardWorkSegmentKindSchema = z.enum(CARD_WORK_SEGMENT_KINDS);
 export const EntityTypeSchema = z.enum(ENTITY_TYPES);
 export const CommentKindSchema = z.enum(COMMENT_KINDS);
+export const ReviewVerdictSchema = z.enum(REVIEW_VERDICTS);
 
 // ============================================================================
 // Primitive Helpers
@@ -521,6 +526,15 @@ export const BoardSnapshotCardSummarySchema = z.object({
   version: z.number().int().min(1),
   blocked_by: z.array(NonEmptyStringSchema),
   active_lease_agent_id: NonEmptyStringSchema.nullable(),
+  review_verdict: ReviewVerdictSchema.optional(),
+});
+
+export const ReviewDecisionSchema = z.object({
+  verdict: ReviewVerdictSchema,
+  reviewer_id: NonEmptyStringSchema,
+  note: z.string().nullable(),
+  decided_at: IsoTimestampSchema,
+  event_seq: z.number().int().min(1),
 });
 
 export const CardCommentSchema = z.object({
@@ -540,6 +554,7 @@ export const AgentInboxSchema = z.object({
   updated_title: NonEmptyStringSchema.optional(),
   updated_description: z.string().optional(),
   unread_human_comments: z.array(CardCommentSchema),
+  review_decision: ReviewDecisionSchema.optional(),
   latest_feedback_seq: z.number().int().min(0),
 });
 
@@ -551,6 +566,7 @@ export const PendingFeedbackCardSchema = z.object({
   unread_comment_count: z.number().int().min(0),
   last_human_comment: z.string().nullable(),
   needs_agent_sync: z.boolean(),
+  review_verdict: ReviewVerdictSchema.optional(),
 });
 
 export const BoardSnapshotAgentSummarySchema = z.object({
@@ -780,7 +796,8 @@ export const ReleaseTaskInputSchema = z.object({
   card_id: NonEmptyStringSchema,
   agent_id: NonEmptyStringSchema,
   session_id: NonEmptyStringSchema,
-  lease_token: z.number().int().min(1),
+  lease_token: z.number().int().min(1).optional(),
+  force: z.boolean().optional(),
   agent_model: NonEmptyStringSchema.optional(),
   role: AgentRoleSchema.optional(),
   harness: NonEmptyStringSchema.optional(),
@@ -795,6 +812,7 @@ export const ReleaseTaskOutputSchema = z.object({
   column: CardColumnSchema,
   version: z.number().int().min(1),
   lease_status: LeaseStatusSchema,
+  lease_token: z.number().int().min(0).optional(),
   event_seq: z.number().int().min(1),
 });
 
@@ -880,6 +898,13 @@ export const GetPolicyOutputSchema = z.object({
   rules: z.array(PolicyRuleSummarySchema),
   source_hash: Sha256Schema.nullable(),
   truncated: z.boolean(),
+  pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
+  board_policy: z
+    .object({
+      require_decision_approval_before_claim: z.boolean(),
+      receipt_policy: ReceiptTrustPolicySchema,
+    })
+    .optional(),
 });
 
 export const MCP_TOOL_SCHEMAS = {

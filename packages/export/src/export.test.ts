@@ -55,6 +55,8 @@ import {
   type ReleaseTaskOutput,
   type RequestReviewInput,
   type RequestReviewOutput,
+  type ReviewCardInput,
+  type ReviewCardResult,
   type SaveIdempotencyRecordInput,
   type SendBackFeedbackInput,
   type SendBackFeedbackResult,
@@ -515,6 +517,13 @@ class MemoryTestStore implements Store {
     _actor: ActorContext,
   ): Promise<SendBackFeedbackResult> {
     throw errors.validation('sendBackWithFeedback not implemented in MemoryTestStore');
+  }
+
+  async reviewCard(
+    _input: ReviewCardInput,
+    _actor: ActorContext,
+  ): Promise<ReviewCardResult> {
+    throw errors.validation('reviewCard not implemented in MemoryTestStore');
   }
 
   async requestReview(

@@ -32,6 +32,31 @@ const ACTOR_FILTERS: ReadonlyArray<{ id: ActorFilter; label: string }> = [
   { id: 'system', label: 'System' },
 ];
 
+function getReviewEventBadge(eventType: string): {
+  label: string;
+  bg: string;
+  text: string;
+  border: string;
+} | null {
+  if (eventType === 'card.review_approved') {
+    return {
+      label: 'REVIEW APPROVED',
+      bg: 'rgba(43, 179, 163, 0.14)',
+      text: '#2bb3a3',
+      border: 'rgba(43, 179, 163, 0.45)',
+    };
+  }
+  if (eventType === 'card.review_denied') {
+    return {
+      label: 'REVIEW DENIED',
+      bg: 'rgba(224, 122, 99, 0.14)',
+      text: '#e07a63',
+      border: 'rgba(224, 122, 99, 0.5)',
+    };
+  }
+  return null;
+}
+
 function ActorIcon({ actorType }: { actorType: ActorType }) {
   switch (actorType) {
     case 'user':
@@ -241,7 +266,27 @@ export function ActivityLog({
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[var(--bh-text-muted)]">{event.event_type}</span>
+                    {(() => {
+                      const reviewBadge = getReviewEventBadge(event.event_type);
+                      if (reviewBadge) {
+                        return (
+                          <span
+                            title={event.event_type}
+                            className="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                            style={{
+                              backgroundColor: reviewBadge.bg,
+                              color: reviewBadge.text,
+                              borderColor: reviewBadge.border,
+                            }}
+                          >
+                            {reviewBadge.label}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="text-[var(--bh-text-muted)]">{event.event_type}</span>
+                      );
+                    })()}
                     {transition && (
                       <span className="truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
                         {transition}

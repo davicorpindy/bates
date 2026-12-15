@@ -17,10 +17,13 @@ import type {
   EventRecord,
   Lease,
   PendingDecisionSummary,
+  PendingFeedbackCard,
   Priority,
   ProjectEntry,
   ProjectsRegistry,
   Receipt,
+  ReviewDecision,
+  ReviewVerdict,
   SemverBump,
   SendBackFeedbackResult,
   VerificationMode,
@@ -49,6 +52,8 @@ export const SSE_EVENT_TYPES = [
   'card.progress',
   'card.commented',
   'card.review_requested',
+  'card.review_approved',
+  'card.review_denied',
   'card.completed',
   'card.released',
   'card.lease_expired',
@@ -159,6 +164,8 @@ export interface BoardCardView extends BoardSnapshotCardSummary {
   lease: Lease | null;
   latest_receipt: Receipt | null;
   latest_artifact: Artifact | null;
+  review_verdict?: ReviewVerdict | undefined;
+  needs_agent_sync?: boolean | undefined;
 }
 
 export interface OpsBoardState {
@@ -351,6 +358,38 @@ export interface SendCardFeedbackPayload {
   expected_version?: number | undefined;
   idempotency_key?: string | undefined;
   actor?: ActorContext | undefined;
+}
+
+export interface ReviewCardPayload {
+  decision: 'approve' | 'deny';
+  note?: string | undefined;
+  release_lease?: boolean | undefined;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
+export interface ReviewCardResponse {
+  card: BoardCardView;
+  verdict: ReviewVerdict;
+  comment: CardComment;
+  event_seq: number;
+}
+
+export interface ReleaseCardPayload {
+  target_column?: 'backlog' | 'ready' | 'blocked' | undefined;
+  reason?: string | undefined;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
+export interface ReleaseCardResponse {
+  card_id: string;
+  column: CardColumn;
+  version: number;
+  lease_token: number;
+  event_seq: number;
 }
 
 export interface ApiClientConfig {
@@ -694,6 +733,54 @@ function safeParseRecord(json: string | null): Record<string, unknown> | null {
   }
 }
 
+export function extractCardReviewDecision(
+  card:
+    | Pick<BoardCardView, 'metadata_json'>
+    | { metadata_json?: string | null | undefined },
+): ReviewDecision | null {
+  const metadata = safeParseRecord(card.metadata_json ?? null);
+  if (!metadata) {
+    return null;
+  }
+  const raw = metadata.review_decision;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  const verdict = rec.verdict;
+  if (verdict !== 'approved' && verdict !== 'denied') {
+    return null;
+  }
+  const reviewerId =
+    typeof rec.reviewer_id === 'string' ? rec.reviewer_id.trim() : '';
+  const decidedAt =
+    typeof rec.decided_at === 'string' ? rec.decided_at.trim() : '';
+  const eventSeq = rec.event_seq;
+  if (
+    reviewerId.length === 0 ||
+    decidedAt.length === 0 ||
+    typeof eventSeq !== 'number' ||
+    !Number.isInteger(eventSeq) ||
+    eventSeq < 1
+  ) {
+    return null;
+  }
+  if (
+    rec.note !== undefined &&
+    rec.note !== null &&
+    typeof rec.note !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    verdict,
+    reviewer_id: reviewerId,
+    note: typeof rec.note === 'string' ? rec.note : null,
+    decided_at: decidedAt,
+    event_seq: eventSeq,
+  };
+}
+
 export function summarizeEventTransition(event: EventRecord): {
   summary: string;
   transition: string | null;
@@ -758,6 +845,27 @@ export function summarizeEventTransition(event: EventRecord): {
     return {
       summary: payload.body,
       transition: typeof payload.kind === 'string' ? payload.kind : transition,
+    };
+  }
+
+  if (
+    event.event_type === 'card.review_approved' ||
+    event.event_type === 'card.review_denied'
+  ) {
+    const verdict =
+      typeof payload?.verdict === 'string'
+        ? payload.verdict
+        : event.event_type === 'card.review_approved'
+          ? 'approved'
+          : 'denied';
+    const label = verdict === 'approved' ? 'Approved' : 'Denied';
+    const note =
+      typeof payload?.note === 'string' && payload.note.length > 0
+        ? `: ${payload.note}`
+        : '';
+    return {
+      summary: `${label} ${event.entity_id}${note}`,
+      transition,
     };
   }
 
@@ -861,6 +969,8 @@ export function cardToView(
     lease?: Lease | null | undefined;
     latest_receipt?: Receipt | null | undefined;
     latest_artifact?: Artifact | null | undefined;
+    review_verdict?: ReviewVerdict | undefined;
+    needs_agent_sync?: boolean | undefined;
   },
 ): BoardCardView {
   return {
@@ -889,6 +999,12 @@ export function cardToView(
     lease: extras?.lease ?? null,
     latest_receipt: extras?.latest_receipt ?? null,
     latest_artifact: extras?.latest_artifact ?? null,
+    ...(extras?.review_verdict !== undefined
+      ? { review_verdict: extras.review_verdict }
+      : {}),
+    ...(extras?.needs_agent_sync !== undefined
+      ? { needs_agent_sync: extras.needs_agent_sync }
+      : {}),
   };
 }
 
@@ -947,10 +1063,43 @@ export function applySseEventToSnapshot(
           event.event_type === 'card.released' ||
           event.event_type === 'card.completed' ||
           event.event_type === 'card.lease_expired' ||
-          event.event_type === 'card.dead_lettered'
+          event.event_type === 'card.dead_lettered' ||
+          (event.event_type === 'card.review_denied' &&
+            (parsedCard.column === 'ready' ||
+              (typeof payloadObj?.released_lease_token === 'number' &&
+                Number.isFinite(payloadObj.released_lease_token))))
         ) {
           nextLeaseAgent = null;
           nextLease = null;
+        }
+
+        const parsedReviewDecision = extractCardReviewDecision(parsedCard);
+        let nextReviewVerdict = existing?.review_verdict;
+        let nextNeedsAgentSync = existing?.needs_agent_sync;
+
+        if (event.event_type === 'card.review_approved') {
+          nextReviewVerdict = 'approved';
+          nextNeedsAgentSync = true;
+        } else if (event.event_type === 'card.review_denied') {
+          nextReviewVerdict = 'denied';
+          nextNeedsAgentSync = true;
+        } else if (
+          event.event_type === 'card.claimed' ||
+          event.event_type === 'card.completed'
+        ) {
+          nextNeedsAgentSync = false;
+          nextReviewVerdict = undefined;
+        } else if (parsedCard.column === 'review' && parsedReviewDecision) {
+          nextReviewVerdict = parsedReviewDecision.verdict;
+        } else if (
+          (parsedCard.column === 'in_progress' || parsedCard.column === 'ready') &&
+          parsedReviewDecision?.verdict === 'denied' &&
+          nextNeedsAgentSync
+        ) {
+          nextReviewVerdict = 'denied';
+        } else if (parsedCard.column === 'done' || parsedCard.column === 'archived') {
+          nextReviewVerdict = undefined;
+          nextNeedsAgentSync = false;
         }
 
         const merged = cardToView(parsedCard, {
@@ -959,6 +1108,12 @@ export function applySseEventToSnapshot(
           lease: nextLease,
           latest_receipt: existing?.latest_receipt ?? null,
           latest_artifact: existing?.latest_artifact ?? null,
+          ...(nextReviewVerdict !== undefined
+            ? { review_verdict: nextReviewVerdict }
+            : {}),
+          ...(nextNeedsAgentSync !== undefined
+            ? { needs_agent_sync: nextNeedsAgentSync }
+            : {}),
         });
 
         if (existingIndex >= 0) {
@@ -2122,13 +2277,27 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     }
   }
 
+  const feedbackById = new Map<string, PendingFeedbackCard>(
+    (snapshot.pending_feedback_cards ?? []).map((item) => [item.card_id, item]),
+  );
+
   const cards: BoardCardView[] = rawCards.map((card) => {
     const summary = summaryById.get(card.id);
+    const feedback = feedbackById.get(card.id);
     const receipts = receiptsByCard[card.id];
+    const reviewVerdict = summary?.review_verdict ?? feedback?.review_verdict;
+    const needsAgentSync =
+      feedback?.needs_agent_sync ??
+      ((card.column === 'in_progress' || card.column === 'ready') &&
+      summary?.review_verdict === 'denied'
+        ? true
+        : undefined);
     return cardToView(card, {
       blocked_by: summary?.blocked_by ?? [],
       active_lease_agent_id: summary?.active_lease_agent_id ?? null,
       latest_receipt: receipts?.[0] ?? null,
+      ...(reviewVerdict !== undefined ? { review_verdict: reviewVerdict } : {}),
+      ...(needsAgentSync !== undefined ? { needs_agent_sync: needsAgentSync } : {}),
     });
   });
 
@@ -2266,6 +2435,83 @@ export async function sendCardFeedback(
         actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
       }),
       token: authToken,
+      projectId,
+    },
+  );
+}
+
+export async function submitCardReview(
+  baseUrl: string,
+  cardId: string,
+  payload: ReviewCardPayload,
+  bearerToken: string,
+  projectId?: string | null,
+): Promise<ReviewCardResponse> {
+  const raw = await fetchJson<{
+    card: Card | BoardCardView;
+    verdict: ReviewVerdict;
+    comment: CardComment;
+    event_seq: number;
+  }>(
+    buildUrl(
+      baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/review`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: bearerToken,
+      projectId,
+    },
+  );
+  const rawView = raw.card as Partial<BoardCardView>;
+  const cardView = cardToView(raw.card, {
+    blocked_by: Array.isArray(rawView.blocked_by) ? rawView.blocked_by : [],
+    active_lease_agent_id:
+      rawView.active_lease_agent_id !== undefined
+        ? rawView.active_lease_agent_id
+        : null,
+    lease: rawView.lease ?? null,
+    latest_receipt: rawView.latest_receipt ?? null,
+    latest_artifact: rawView.latest_artifact ?? null,
+    review_verdict: rawView.review_verdict ?? raw.verdict,
+    needs_agent_sync:
+      typeof rawView.needs_agent_sync === 'boolean'
+        ? rawView.needs_agent_sync
+        : true,
+  });
+  return {
+    card: cardView,
+    verdict: raw.verdict,
+    comment: raw.comment,
+    event_seq: raw.event_seq,
+  };
+}
+
+export async function releaseCardLease(
+  baseUrl: string,
+  cardId: string,
+  payload: ReleaseCardPayload,
+  bearerToken: string,
+  projectId?: string | null,
+): Promise<ReleaseCardResponse> {
+  return fetchJson<ReleaseCardResponse>(
+    buildUrl(
+      baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/release`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: bearerToken,
       projectId,
     },
   );

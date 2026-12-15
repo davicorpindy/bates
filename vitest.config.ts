@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config';
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  cacheDir: path.resolve(rootDir, 'node_modules/.cache'),
   resolve: {
     alias: {
       '@bureauhaus/core': path.resolve(rootDir, 'packages/core/src/index.ts'),

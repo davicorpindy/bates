@@ -1681,4 +1681,162 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       }
     }
   });
+
+  it('supports PM force-release via release_task and project-scoped repo resolution in get_policy', async () => {
+    const tmpDir = await makeTempDir('bureauhaus-mcp-t096-');
+    const repoDir = path.join(tmpDir, 'my-project');
+    await fs.mkdir(repoDir, { recursive: true });
+    const dbPath = path.join(repoDir, '.bureauhaus', 'bureauhaus.db');
+
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    await store.createCard(
+      { id: 'c_mcp_force', title: 'Stuck MCP card', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+    const activeDec = await store.proposeDecision(
+      {
+        id: 'dec_mcp_repo_active',
+        title: 'Project repo rule',
+        rationale: 'Applies to bound project repo',
+        scope: 'repo',
+        scope_target: 'my-project',
+        rule_kind: 'require',
+        rule_key: 'ci_green',
+        rule_value: 'true',
+      },
+      { actor_type: 'agent', actor_id: 'pm-lead' },
+    );
+    await store.updateDecision(
+      {
+        id: activeDec.decision.id,
+        expected_version: activeDec.decision.version,
+        status: 'active',
+        approved_by: 'operator_test',
+      },
+      OPERATOR_ACTOR,
+    );
+    await store.proposeDecision(
+      {
+        id: 'dec_mcp_repo_pending',
+        title: 'Pending project repo rule',
+        rationale: 'Needs operator approval',
+        scope: 'repo',
+        scope_target: repoDir,
+        rule_kind: 'require',
+        rule_key: 'freeze_main',
+        rule_value: 'true',
+      },
+      { actor_type: 'agent', actor_id: 'pm-lead' },
+    );
+
+    const server = createBureauhausMcpServer(store, {
+      defaultProject: {
+        id: 'proj_my_project',
+        name: 'my-project',
+        repo_path: repoDir,
+        db_path: dbPath,
+      },
+    });
+    const client = new Client({
+      name: 't096-mcp-client',
+      version: '0.1.0',
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    activeHarnesses.push({
+      store,
+      client,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([client.close(), server.close()]);
+        await store.close();
+      },
+    });
+
+    // get_policy with omitted repo defaults to bound project's repo_path and surfaces active + pending + board_policy
+    const policyRes = await client.callTool({
+      name: 'get_policy',
+      arguments: {},
+    });
+    expect(policyRes.isError).not.toBe(true);
+    const policyData = parseToolJson<{
+      rules: Array<{ id: string }>;
+      pending_decisions?: Array<{ id: string }>;
+      board_policy?: {
+        require_decision_approval_before_claim: boolean;
+        receipt_policy: { allowed_modes: string[] };
+      };
+    }>(policyRes);
+    expect(policyData.rules.map((r) => r.id)).toEqual(['dec_mcp_repo_active']);
+    expect(policyData.pending_decisions?.map((d) => d.id)).toEqual([
+      'dec_mcp_repo_pending',
+    ]);
+    expect(policyData.board_policy?.require_decision_approval_before_claim).toBe(true);
+    expect(policyData.board_policy?.receipt_policy.allowed_modes).toContain('verified');
+
+    // Approve pending decision so claim_task can proceed
+    await store.updateDecision(
+      {
+        id: 'dec_mcp_repo_pending',
+        expected_version: 1,
+        status: 'active',
+        approved_by: 'operator_test',
+      },
+      OPERATOR_ACTOR,
+    );
+
+    const claimRes = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_mcp_force',
+        agent_id: 'worker_stuck',
+        session_id: 'sess_stuck',
+        role: 'subagent',
+      },
+    });
+    expect(claimRes.isError).not.toBe(true);
+    const claimData = parseToolJson<{ lease_token: number }>(claimRes);
+
+    // Subagent force-release is denied
+    const subForceRes = await client.callTool({
+      name: 'release_task',
+      arguments: {
+        card_id: 'c_mcp_force',
+        agent_id: 'other_subagent',
+        session_id: 'sess_other',
+        role: 'subagent',
+        force: true,
+      },
+    });
+    expect(subForceRes.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(subForceRes).error.code).toBe(
+      'POLICY_DENIED',
+    );
+
+    // PM force-releases worker_stuck's lease without lease_token or spoofing identity
+    const pmForceRes = await client.callTool({
+      name: 'release_task',
+      arguments: {
+        card_id: 'c_mcp_force',
+        agent_id: 'pm-overlord',
+        session_id: 'sess_pm',
+        role: 'pm',
+        force: true,
+        target_column: 'ready',
+        reason: 'Reclaiming stuck subagent lease',
+      },
+    });
+    expect(pmForceRes.isError).not.toBe(true);
+    const pmForceData = parseToolJson<{
+      column: string;
+      lease_status: string;
+      lease_token?: number;
+    }>(pmForceRes);
+    expect(pmForceData.column).toBe('ready');
+    expect(pmForceData.lease_status).toBe('released');
+    expect(pmForceData.lease_token).toBe(claimData.lease_token);
+  });
 });

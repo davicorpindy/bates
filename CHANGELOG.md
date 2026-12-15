@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.0-dev]
+
+- **Human Review Approve / Deny Lifecycle (`t_094`)**: Added core `reviewCard` approve/deny verdict lifecycle, bearer-protected `POST /api/cards/:id/review` with live SSE broadcast, `inbox.review_decision` and `pending_feedback_cards.review_verdict` agent feedback surfacing, and updated compiled policy docs.
+- **Ops Board, CardModal & ActivityLog Review UI (`t_095`)**: Added inline Approve/Deny buttons and `APPROVED · AGENT NOTIFIED` pill on `OpsBoard` cards, a `CardModal` Human Review panel, and `REVIEW APPROVED` / `REVIEW DENIED` badges in `ActivityLog`.
+- **Lazy Lease Auto-Sweep, PM Force-Release & `get_policy` Repo Normalization (`t_096`)**: Added lazy automatic expired-lease sweeping across `nextTask`, `getBoardSnapshot`, and `claimCard`, PM/operator `force: true` release on `release_task` without spoofing worker identity, and `get_policy` repo-path normalization with `pending_decisions`/`board_policy` visibility.
+- **Background Server Lease Sweeper & 1-Click Release Lease UI (`t_097`)**: Added periodic background server lease sweeping (`card.lease_expired` SSE event), bearer-protected `POST /api/cards/:id/release`, and a 1-click **Release Lease** button in `CardModal`.
+- **Incremental TypeScript & Vitest Workspace Caching (`t_098`)**: Enabled incremental TypeScript project references (`./dist/tsconfig.tsbuildinfo`, `@bureauhaus/web` `emitDeclarationOnly`), incremental `tsconfig.typecheck.json` and Vitest caching, and granular `build:core`, `build:backend`, and `build:clean` npm scripts.
+- **Vite Persistent Cache & Deterministic Bundle Splitting (`t_099`)**: Configured persistent Vite `cacheDir` and deterministic Rollup `manualChunks` (`vendor-react`, `vendor-icons`, `studio`, `vendor`), eliminating `> 500 kB` bundle size warnings.
+
 ## [0.12.0-dev]
 
 - **Dynamic `/workspaces` Repo Discovery & Path-Mapping Git Verification (`t_086`)**: Added `GET /api/projects/discover` and the "Discover Mounted Repos" workflow in `ProjectManagerModal` for multi-project Docker `/workspaces` discovery, plus `BUREAUHAUS_PATH_MAPPINGS` host-to-container Git verification translation.

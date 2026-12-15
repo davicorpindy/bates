@@ -52,6 +52,7 @@ import {
   getDepartmentHue,
   hasServerOrUiMismatch,
   patchCardWithOcc,
+  submitCardReview,
   subscribeToBoardEvents,
   switchProjectOnServer,
 } from './api/client.js';
@@ -309,6 +310,7 @@ export function App() {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [receiptsLoading, setReceiptsLoading] = useState<boolean>(false);
   const [movingCardId, setMovingCardId] = useState<string | null>(null);
+  const [reviewingCardId, setReviewingCardId] = useState<string | null>(null);
 
   const [showNewCardModal, setShowNewCardModal] = useState<boolean>(false);
   const [creatingCard, setCreatingCard] = useState<boolean>(false);
@@ -790,6 +792,13 @@ export function App() {
           event.event_type === 'card.completed'
         ) {
           setReleasesRefreshSeq((seq) => seq + 1);
+        }
+        if (
+          event.event_type === 'card.review_approved' ||
+          event.event_type === 'card.review_denied'
+        ) {
+          scheduleSilentRefresh();
+          return;
         }
         scheduleSilentRefresh();
       },
@@ -1280,6 +1289,159 @@ export function App() {
     [],
   );
 
+  const handleReviewCard = useCallback(
+    async (card: BoardCardView, decision: 'approve' | 'deny', note?: string) => {
+      const trimmedNote = note?.trim();
+      const noteValue =
+        trimmedNote !== undefined && trimmedNote.length > 0
+          ? trimmedNote
+          : undefined;
+
+      if (connectionMode === 'preview') {
+        const nowIso = new Date().toISOString();
+        const nextSeq = boardState.snapshot.latest_event_seq + 1;
+        const verdict = decision === 'approve' ? 'approved' : 'denied';
+        const targetColumn =
+          verdict === 'denied'
+            ? card.active_lease_agent_id
+              ? 'in_progress'
+              : 'ready'
+            : 'review';
+        let parsedMetadata: Record<string, unknown> = {};
+        try {
+          const parsed: unknown = JSON.parse(card.metadata_json);
+          if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+            parsedMetadata = parsed as Record<string, unknown>;
+          }
+        } catch {
+          parsedMetadata = {};
+        }
+        const updatedCard: BoardCardView = {
+          ...card,
+          column: targetColumn,
+          version: card.version + 1,
+          updated_at: nowIso,
+          review_verdict: verdict,
+          needs_agent_sync: true,
+          metadata_json: JSON.stringify({
+            ...parsedMetadata,
+            review_decision: {
+              verdict,
+              reviewer_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+              note: noteValue ?? null,
+              decided_at: nowIso,
+              event_seq: nextSeq,
+            },
+          }),
+        };
+        const syntheticEvent: EventRecord = {
+          seq: nextSeq,
+          id: `evt_demo_${String(nextSeq)}`,
+          event_type:
+            verdict === 'approved'
+              ? 'card.review_approved'
+              : 'card.review_denied',
+          entity_type: 'card',
+          entity_id: card.id,
+          actor_type: 'user',
+          actor_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+          agent_model: null,
+          session_id: null,
+          idempotency_key: null,
+          before_json: JSON.stringify({ column: card.column, version: card.version }),
+          after_json: JSON.stringify(updatedCard),
+          payload_json: JSON.stringify({
+            verdict,
+            note: noteValue ?? null,
+          }),
+          created_at: nowIso,
+        };
+        setBoardState((prev) => applySseEventToSnapshot(prev, syntheticEvent));
+        showToast(
+          'info',
+          decision === 'approve'
+            ? `Approved ${card.id} — surfaced to agent`
+            : `Denied ${card.id} — sent back to agent`,
+        );
+        return;
+      }
+
+      setReviewingCardId(card.id);
+      try {
+        const result = await executeWithAuthRecovery(
+          (token) =>
+            submitCardReview(
+              apiBaseUrl,
+              card.id,
+              {
+                decision,
+                ...(noteValue !== undefined ? { note: noteValue } : {}),
+                expected_version: card.version,
+              },
+              token,
+              activeProjectId,
+            ),
+          {
+            authPromptNotice:
+              'Bearer token required to submit a card review.',
+          },
+        );
+        setBoardState((prev) => ({
+          ...prev,
+          cards: prev.cards.map((c) => {
+            if (c.id !== card.id) {
+              return c;
+            }
+            const keepLease = result.card.column === 'in_progress';
+            return {
+              ...result.card,
+              blocked_by: c.blocked_by,
+              active_lease_agent_id: keepLease ? c.active_lease_agent_id : null,
+              lease: keepLease ? c.lease : null,
+              latest_receipt: c.latest_receipt,
+              latest_artifact: c.latest_artifact,
+              review_verdict: result.verdict,
+              needs_agent_sync: true,
+            };
+          }),
+        }));
+        showToast(
+          'info',
+          decision === 'approve'
+            ? `Approved ${card.id} — surfaced to agent`
+            : `Denied ${card.id} — sent back to agent`,
+        );
+        void loadBoard(activeProjectId, { silent: true });
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.statusCode === 401) {
+          // useAuthRecovery already opened AuthModal with notice
+        } else if (err instanceof ApiRequestError && err.statusCode === 412) {
+          showToast(
+            'error',
+            `Version conflict on ${card.id} (expected v${String(card.version)}). Synced latest board state.`,
+          );
+          void loadBoard(activeProjectId);
+        } else {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : `Failed to review ${card.id}`,
+          );
+        }
+      } finally {
+        setReviewingCardId(null);
+      }
+    },
+    [
+      activeProjectId,
+      apiBaseUrl,
+      boardState.snapshot.latest_event_seq,
+      connectionMode,
+      executeWithAuthRecovery,
+      loadBoard,
+      showToast,
+    ],
+  );
+
   const pendingDecisions = useMemo(
     () => boardState.snapshot.pending_decisions ?? [],
     [boardState.snapshot.pending_decisions],
@@ -1750,10 +1912,14 @@ export function App() {
               agents={boardState.agents}
               nowMs={nowMs}
               movingCardId={movingCardId}
+              reviewingCardId={reviewingCardId}
               rgbFringe={rgbFringe}
               workMetricsByCardId={workMetricsByCardId}
               onSelectCard={handleSelectCard}
               onMoveCard={(params) => void handleMoveCard(params)}
+              onReviewCard={(card, decision, note) =>
+                handleReviewCard(card, decision, note)
+              }
               onOpenNewCard={() => {
                 setCreateCardError(null);
                 setShowNewCardModal(true);
@@ -1854,10 +2020,18 @@ export function App() {
           }
           onSelectCardId={handleSelectCardId}
           onCardUpdated={handleCardUpdatedFromModal}
+          onReviewSubmitted={(result) => {
+            showToast(
+              'info',
+              result.verdict === 'approved'
+                ? `Approved ${result.card.id} — surfaced to agent`
+                : `Denied ${result.card.id} — sent back to agent`,
+            );
+          }}
           onRefreshBoard={
             connectionMode === 'preview'
               ? undefined
-              : () => loadBoard(activeProjectId)
+              : () => loadBoard(activeProjectId, { silent: true })
           }
           onAuthRequired={(notice) => {
             setAuthNotice(notice);

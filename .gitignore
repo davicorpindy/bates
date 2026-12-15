@@ -9,4 +9,5 @@ dist-web/
 *.db-shm
 .DS_Store
 coverage/
+.cache/
 *.tsbuildinfo

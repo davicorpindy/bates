@@ -305,4 +305,140 @@ describe('@bureauhaus/mcp two-way card feedback & heartbeat inbox', () => {
     expect(snap.pending_feedback_cards).toHaveLength(1);
     expect(snap.pending_feedback_cards?.[0]?.card_id).toBe('c_review_back');
   });
+
+  it('surfaces review_verdict and inbox.review_decision across board_snapshot, next_task, and heartbeat for approve/deny verdicts', async () => {
+    const harness = await createInboxHarness();
+    harnesses.push(harness);
+    const { store, client } = harness;
+
+    await store.createCard(
+      {
+        id: 'c_mcp_review',
+        title: 'MCP review verdict card',
+        description: 'Verify approve & deny surfacing',
+        column: 'ready',
+        priority: 'P1',
+        department: 'core',
+      },
+      OPERATOR_ACTOR,
+    );
+
+    const claimRes = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_mcp_review',
+        agent_id: 'core-engineer',
+        session_id: 'sess_rev_1',
+      },
+    });
+    const claim = parseToolJson<{ lease_token: number }>(claimRes);
+
+    const reqRes = await client.callTool({
+      name: 'request_review',
+      arguments: {
+        card_id: 'c_mcp_review',
+        agent_id: 'core-engineer',
+        session_id: 'sess_rev_1',
+        lease_token: claim.lease_token,
+        summary: 'Ready for verdict',
+      },
+    });
+    expect(reqRes.isError).not.toBe(true);
+
+    // Operator approves card in review
+    const approved = await store.reviewCard(
+      {
+        card_id: 'c_mcp_review',
+        decision: 'approve',
+        note: 'Ship it after receipt',
+      },
+      OPERATOR_ACTOR,
+    );
+    expect(approved.verdict).toBe('approved');
+
+    // board_snapshot & next_task expose review_verdict: 'approved'
+    const snapApproved = BoardSnapshotOutputSchema.parse(
+      parseToolJson(
+        await client.callTool({
+          name: 'board_snapshot',
+          arguments: { department: 'core' },
+        }),
+      ),
+    );
+    expect(
+      snapApproved.cards.find((c) => c.id === 'c_mcp_review')?.review_verdict,
+    ).toBe('approved');
+    expect(snapApproved.pending_feedback_cards).toContainEqual(
+      expect.objectContaining({
+        card_id: 'c_mcp_review',
+        review_verdict: 'approved',
+      }),
+    );
+
+    const nextApproved = NextTaskOutputSchema.parse(
+      parseToolJson(
+        await client.callTool({
+          name: 'next_task',
+          arguments: { agent_id: 'core-engineer', department: 'core' },
+        }),
+      ),
+    );
+    expect(nextApproved.pending_feedback_cards).toContainEqual(
+      expect.objectContaining({
+        card_id: 'c_mcp_review',
+        review_verdict: 'approved',
+      }),
+    );
+
+    // heartbeat surfaces inbox.review_decision
+    const hbApproved = HeartbeatOutputSchema.parse(
+      parseToolJson(
+        await client.callTool({
+          name: 'heartbeat',
+          arguments: {
+            card_id: 'c_mcp_review',
+            agent_id: 'core-engineer',
+            session_id: 'sess_rev_1',
+            lease_token: claim.lease_token,
+          },
+        }),
+      ),
+    );
+    expect(hbApproved.inbox?.review_decision).toMatchObject({
+      verdict: 'approved',
+      reviewer_id: OPERATOR_ACTOR.actor_id,
+      note: 'Ship it after receipt',
+    });
+
+    // Operator denies with release_lease: true -> moves to ready with review_verdict: 'denied'
+    const denied = await store.reviewCard(
+      {
+        card_id: 'c_mcp_review',
+        decision: 'deny',
+        note: 'Add regression test',
+        release_lease: true,
+      },
+      OPERATOR_ACTOR,
+    );
+    expect(denied.verdict).toBe('denied');
+    expect(denied.card.column).toBe('ready');
+
+    const nextDenied = NextTaskOutputSchema.parse(
+      parseToolJson(
+        await client.callTool({
+          name: 'next_task',
+          arguments: { agent_id: 'core-engineer', department: 'core' },
+        }),
+      ),
+    );
+    expect(nextDenied.candidates[0]?.id).toBe('c_mcp_review');
+    expect(nextDenied.pending_feedback_cards).toContainEqual(
+      expect.objectContaining({
+        card_id: 'c_mcp_review',
+        column: 'ready',
+        needs_agent_sync: true,
+        review_verdict: 'denied',
+      }),
+    );
+  });
 });
