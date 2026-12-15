@@ -580,7 +580,7 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('resolves installed version, global cache path, and configurable TTL', async () => {
-    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.10.1-dev');
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.11.0-dev');
 
     const pkgDir = await makeTempDir('bureauhaus-ver-');
     await fs.writeFile(
@@ -614,9 +614,9 @@ describe('@bureauhaus/cli update-checker', () => {
       cachePath,
       JSON.stringify({
         current_version: BUREAUHAUS_CLI_VERSION,
-        latest_version: '0.10.1',
+        latest_version: '0.11.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.1',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.11.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -637,7 +637,7 @@ describe('@bureauhaus/cli update-checker', () => {
       expect(code).toBe(0);
       expect(stderr).toEqual([]);
       expect(stdout.join('\n')).toContain(
-        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.10.1`,
+        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.11.0`,
       );
     } finally {
       if (prevDisable !== undefined) {

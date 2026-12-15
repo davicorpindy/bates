@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0-dev]
+
+- **Windows & POSIX Port-PID Restart Fallback & Fail-Closed Update Verification (`t_081`)**: Added Windows (`netstat.exe -ano -p TCP`) and POSIX (`lsof`) port-listener PID fallback termination to `b8s service restart`, `--expected-version` fail-closed restart verification, live version and PID reporting in `b8s service status`, and module-repo resolution in `b8s update`.
+- **Opt-In Non-Loopback Hosting & Read-Auth Session Cookies (`t_082`)**: Added opt-in non-loopback network hosting (`--allow-non-loopback`, Host/Origin allowlists, `lan`/Tailscale modes, mapped external `Host` port support), `--require-auth-read` with `HttpOnly; SameSite=Strict` session cookies for SSE, and a loopback-only HTML token bootstrap gate.
+- **Docker BuildKit Image & Compose Deployments (`t_083`)**: Added a BuildKit 6-stage layer-cache-optimized `Dockerfile`, `.dockerignore` (including `**/*.tsbuildinfo`), and LAN plus Caddy HTTPS VPS `docker-compose` setups.
+- **Hosted Web UI Auth & Remote HTTP MCP Setup (`t_084`)**: Added the hosted Web UI token/session authentication flow, `HOSTED` header badge, and `SetupGuide` remote HTTP/HTTPS MCP configuration snippets.
+- **Remote MCP CLI Configuration & Docker Hosting Docs (`t_085`)**: Added `b8s config <harness> --server-url` remote `/mcp` endpoint normalization and `docs/docker-hosting.md`.
+
 ## [0.10.1-dev]
 
 - **Server Runtime Tracking & Graceful Shutdown (`t_078`)**: Added live server runtime tracking (`~/.bureauhaus/server-runtime.json`), exposed `ui_build_id` and `pid` on `/api/health` and SSE `hello` events, and added bearer-protected `POST /api/system/shutdown` broadcasting `server.restarting` before shutting down cleanly.
