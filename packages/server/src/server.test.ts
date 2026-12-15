@@ -78,6 +78,8 @@ import {
 import {
   ArtifactStorage,
   createBureauhausServer,
+  requiresBearerAuth,
+  resolveStaticUiBuildId,
   validateBearerToken,
   validateHostHeader,
   validateOriginHeader,
@@ -1327,7 +1329,11 @@ describe('@bureauhaus/server', () => {
 
       const healthRes = await fetch(`${baseUrl}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toEqual({ ok: true, version: '0.1.0-dev' });
+      expect(await healthRes.json()).toEqual({
+        ok: true,
+        version: '0.1.0-dev',
+        pid: process.pid,
+      });
 
       const createRes = await fetch(`${baseUrl}/api/cards`, {
         method: 'POST',
@@ -2341,6 +2347,7 @@ describe('@bureauhaus/server', () => {
       expect(await healthRes.json()).toEqual({
         ok: true,
         version: '0.6.0',
+        pid: process.pid,
         update: {
           current_version: '0.6.0',
           latest_version: '0.7.0',
@@ -2591,6 +2598,174 @@ describe('@bureauhaus/server', () => {
       expect(boardBody.recent_events).toHaveLength(50);
       expect(boardBody.recent_events[0]?.seq).toBe(211);
       expect(boardBody.recent_events[0]?.event_type).toBe('card.created');
+    });
+  });
+
+  describe('uiBuildId resolution, SSE hello ui_build_id, and POST /api/system/shutdown', () => {
+    it('computes deterministic ui_build_id from staticDir/index.html and exposes it on health & SSE hello', async () => {
+      expect(resolveStaticUiBuildId(undefined)).toBeUndefined();
+      expect(resolveStaticUiBuildId('')).toBeUndefined();
+
+      const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-empty-ui-'));
+      tempDirs.push(emptyDir);
+      expect(resolveStaticUiBuildId(emptyDir)).toBeUndefined();
+
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-ui-id-'));
+      tempDirs.push(staticDir);
+      const html = '<!doctype html><html><body>UI build v1</body></html>';
+      await fs.writeFile(path.join(staticDir, 'index.html'), html, 'utf8');
+
+      const expectedBuildId = crypto
+        .createHash('sha256')
+        .update(html, 'utf8')
+        .digest('hex')
+        .slice(0, 16);
+      expect(resolveStaticUiBuildId(staticDir)).toBe(expectedBuildId);
+
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-ui-art-'));
+      tempDirs.push(artifactsDir);
+      const store = new MemoryServerStore();
+      const srv = createBureauhausServer({
+        store,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        version: '0.9.0',
+        staticDir,
+      });
+      servers.push(srv);
+      expect(srv.uiBuildId).toBe(expectedBuildId);
+
+      const addr = await srv.start();
+      const healthRes = await fetch(`${addr.url}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toEqual({
+        ok: true,
+        version: '0.9.0',
+        pid: process.pid,
+        ui_build_id: expectedBuildId,
+      });
+
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${addr.url}/api/events`, { signal: sseAbort.signal });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let frames: SseFrame[] = [];
+      while (frames.length === 0) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(buffer);
+      }
+      expect(frames[0]?.event).toBe('hello');
+      expect(JSON.parse(frames[0]!.data)).toEqual({
+        server_version: '0.9.0',
+        ui_build_id: expectedBuildId,
+      });
+
+      sseAbort.abort();
+      await reader.cancel().catch(() => undefined);
+    });
+
+    it('requires bearer auth on POST /api/system/shutdown, broadcasts server.restarting, and invokes onShutdown once', async () => {
+      expect(requiresBearerAuth('POST', '/api/system/shutdown')).toBe(true);
+
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-shutdown-'));
+      tempDirs.push(artifactsDir);
+      const store = new MemoryServerStore();
+
+      let shutdownCount = 0;
+      let resolveShutdown!: () => void;
+      const shutdownPromise = new Promise<void>((resolve) => {
+        resolveShutdown = resolve;
+      });
+
+      const srv = createBureauhausServer({
+        store,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        version: '0.9.0',
+        uiBuildId: 'explicit-build-123',
+        bearerToken: 'shutdown-secret-token',
+        onShutdown: () => {
+          shutdownCount += 1;
+          resolveShutdown();
+        },
+      });
+      servers.push(srv);
+      expect(srv.uiBuildId).toBe('explicit-build-123');
+      const addr = await srv.start();
+
+      // Unauthenticated request -> 401 UNAUTHORIZED
+      const unauthRes = await fetch(`${addr.url}/api/system/shutdown`, {
+        method: 'POST',
+      });
+      expect(unauthRes.status).toBe(401);
+      expect(shutdownCount).toBe(0);
+
+      // Connect SSE client and wait for initial hello frame
+      const sseAbort = new AbortController();
+      const sseRes = await fetch(`${addr.url}/api/events`, { signal: sseAbort.signal });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (parseSseFrames(buffer).length === 0) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+      }
+
+      // Authenticated shutdown -> 200 JSON + SSE server.restarting + onShutdown called
+      const res1 = await fetch(`${addr.url}/api/system/shutdown`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer shutdown-secret-token',
+        },
+      });
+      expect(res1.status).toBe(200);
+      expect(await res1.json()).toEqual({
+        ok: true,
+        shutting_down: true,
+        pid: process.pid,
+      });
+
+      await shutdownPromise;
+      expect(shutdownCount).toBe(1);
+
+      let frames = parseSseFrames(buffer);
+      while (frames.length < 2) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(buffer);
+      }
+      const restartingFrame = frames.find((f) => f.event === 'server.restarting');
+      expect(restartingFrame).toBeDefined();
+      expect(restartingFrame?.id).toBeNull();
+      const restartingPayload = JSON.parse(restartingFrame!.data) as {
+        reason: string;
+        timestamp: string;
+      };
+      expect(restartingPayload.reason).toBe('update');
+      expect(Number.isNaN(Date.parse(restartingPayload.timestamp))).toBe(false);
+
+      // Duplicate shutdown request does not invoke onShutdown a second time
+      const res2 = await fetch(`${addr.url}/api/system/shutdown`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer shutdown-secret-token',
+        },
+      });
+      expect(res2.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(shutdownCount).toBe(1);
+
+      sseAbort.abort();
+      await reader.cancel().catch(() => undefined);
     });
   });
 });

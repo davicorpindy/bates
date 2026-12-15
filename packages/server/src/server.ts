@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http, {
   type IncomingMessage,
@@ -62,6 +64,7 @@ import {
   validateLocalTokenSameOrigin,
   validateOriginHeader,
 } from './security.js';
+import type { SseHub } from './sse.js';
 
 export type { McpHttpHandler, ProjectMcpHandlerFactory } from './project-manager.js';
 
@@ -92,6 +95,8 @@ export interface BureauhausServerOptions {
   maxBodyBytes?: number | undefined;
   maxArtifactBytes?: number | undefined;
   version?: string | undefined;
+  uiBuildId?: string | undefined;
+  onShutdown?: (() => void | Promise<void>) | undefined;
   getUpdateStatus?:
     | (() => Promise<HealthUpdateInfo | null> | HealthUpdateInfo | null)
     | undefined;
@@ -115,6 +120,7 @@ export interface BureauhausServerAddress {
 
 export interface BureauhausServer {
   readonly server: Server;
+  readonly uiBuildId?: string | undefined;
   start(): Promise<BureauhausServerAddress>;
   stop(): Promise<void>;
   broadcastEvent(event: EventRecord): void;
@@ -793,6 +799,23 @@ async function tryServeStaticSpa(
 }
 
 /**
+ * Computes a short deterministic build ID from `<staticDir>/index.html`, or
+ * returns `undefined` when `staticDir` is unset or unreadable.
+ */
+export function resolveStaticUiBuildId(staticDir?: string): string | undefined {
+  if (staticDir === undefined || staticDir.trim().length === 0) {
+    return undefined;
+  }
+  try {
+    const indexHtmlPath = path.join(path.resolve(staticDir), 'index.html');
+    const content = fsSync.readFileSync(indexHtmlPath);
+    return crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Creates the local `127.0.0.1` Bureauhaus HTTP + SSE server with strict Host/Origin
  * DNS-rebinding guards, Bearer token auth on mutating `/api/*` and `/mcp` routes,
  * and a content-addressed local artifact store.
@@ -812,6 +835,11 @@ export function createBureauhausServer(
   const maxArtifactBytes = options.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const serverVersion = options.version ?? DEFAULT_SERVER_VERSION;
+  const explicitUiBuildId = options.uiBuildId?.trim();
+  const effectiveUiBuildId =
+    explicitUiBuildId && explicitUiBuildId.length > 0
+      ? explicitUiBuildId
+      : resolveStaticUiBuildId(options.staticDir);
   const defaultActor = options.defaultActor ?? DEFAULT_OPERATOR_ACTOR;
 
   const projectManager = new ProjectStoreManager({
@@ -821,6 +849,7 @@ export function createBureauhausServer(
     keepaliveIntervalMs: options.keepaliveIntervalMs,
     walPollIntervalMs: options.walPollIntervalMs,
     serverVersion: options.version,
+    uiBuildId: effectiveUiBuildId,
     defaultActor,
     enableProjectRegistry: options.enableProjectRegistry,
     projectsRegistryPath: options.projectsRegistryPath,
@@ -834,6 +863,7 @@ export function createBureauhausServer(
 
   let boundPort: number | null = null;
   let started = false;
+  let shutdownTriggered = false;
 
   const handleRequest = async (
     req: IncomingMessage,
@@ -904,7 +934,48 @@ export function createBureauhausServer(
       sendJson(res, 200, {
         ok: true,
         version: serverVersion,
+        pid: process.pid,
+        ...(effectiveUiBuildId ? { ui_build_id: effectiveUiBuildId } : {}),
         ...(update ? { update } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/system/shutdown') {
+      const restartingPayload = {
+        reason: 'update',
+        timestamp: new Date().toISOString(),
+      };
+      const seenHubs = new Set<SseHub>();
+      for (const ctx of projectManager.listContexts()) {
+        if (seenHubs.has(ctx.sseHub)) {
+          continue;
+        }
+        seenHubs.add(ctx.sseHub);
+        ctx.sseHub.broadcastCustomEvent('server.restarting', restartingPayload);
+      }
+
+      const onShutdown = options.onShutdown;
+      if (onShutdown && !shutdownTriggered) {
+        res.once('finish', () => {
+          if (shutdownTriggered) {
+            return;
+          }
+          shutdownTriggered = true;
+          setImmediate(() => {
+            try {
+              void Promise.resolve(onShutdown()).catch(() => undefined);
+            } catch {
+              // Ignore synchronous errors thrown by shutdown hook
+            }
+          });
+        });
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        shutting_down: true,
+        pid: process.pid,
       });
       return;
     }
@@ -1591,6 +1662,7 @@ export function createBureauhausServer(
 
   return {
     server,
+    uiBuildId: effectiveUiBuildId,
 
     start(): Promise<BureauhausServerAddress> {
       if (started && boundPort !== null) {
