@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { verifyClientAttestation } from './receipt-attestation.js';
+import { verifyRemoteGit, type RemoteGitConfig } from './remote-git-verifier.js';
 import {
   loadPathMappingsFromEnv,
   translateHostToContainerPath,
@@ -25,6 +26,7 @@ export interface GitReceiptVerifierOptions {
   attestationSecret?: string | undefined;
   maxAttestationSkewMs?: number | undefined;
   pathMappings?: readonly PathMapping[] | undefined;
+  remoteGit?: RemoteGitConfig | undefined;
 }
 
 interface GitExecResult {
@@ -105,7 +107,8 @@ async function isDirectoryOnDisk(targetPath: string): Promise<boolean> {
 /**
  * Verifies proof-of-work receipts against a local git repository or worktree when bound
  * (applying host-to-container path mappings when configured), and falls back to
- * HMAC-signed client attestation (`client_attested`) or structural validation (`agent_asserted`)
+ * HMAC-signed client attestation (`client_attested`), remote git mirror / GitHub API
+ * verification (`verified_remote`), or structural validation (`agent_asserted`)
  * when no local git directory resolves.
  */
 export class GitReceiptVerifier implements ReceiptVerifier {
@@ -114,6 +117,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
   private readonly explicitAttestationSecret: string | undefined;
   private readonly maxAttestationSkewMs: number | undefined;
   private readonly explicitPathMappings: readonly PathMapping[] | undefined;
+  private readonly explicitRemoteGit: RemoteGitConfig | undefined;
 
   constructor(options?: GitReceiptVerifierOptions) {
     this.now = options?.now ?? (() => new Date());
@@ -121,6 +125,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     this.explicitAttestationSecret = normalizeOptionalString(options?.attestationSecret);
     this.maxAttestationSkewMs = options?.maxAttestationSkewMs;
     this.explicitPathMappings = options?.pathMappings;
+    this.explicitRemoteGit = options?.remoteGit;
   }
 
   private resolveAttestationSecret(): string | undefined {
@@ -128,6 +133,46 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       return this.explicitAttestationSecret;
     }
     return normalizeOptionalString(process.env.BUREAUHAUS_ATTESTATION_SECRET);
+  }
+
+  private resolveRemoteGitConfig(input: ReceiptVerificationInput): RemoteGitConfig | undefined {
+    const base = this.explicitRemoteGit;
+    const override = input.remote_git;
+    const remoteUrl =
+      normalizeOptionalString(override?.remoteUrl) ?? normalizeOptionalString(base?.remoteUrl);
+    const githubRepo =
+      normalizeOptionalString(override?.githubRepo) ?? normalizeOptionalString(base?.githubRepo);
+
+    if (!remoteUrl && !githubRepo) {
+      return undefined;
+    }
+
+    const mirrorsDir =
+      normalizeOptionalString(override?.mirrorsDir) ??
+      normalizeOptionalString(base?.mirrorsDir) ??
+      normalizeOptionalString(process.env.BUREAUHAUS_MIRRORS_DIR);
+    const githubToken =
+      normalizeOptionalString(override?.githubToken) ??
+      normalizeOptionalString(base?.githubToken) ??
+      normalizeOptionalString(process.env.BUREAUHAUS_GITHUB_TOKEN) ??
+      normalizeOptionalString(process.env.GITHUB_TOKEN);
+    const projectSlug =
+      normalizeOptionalString(override?.projectSlug) ??
+      normalizeOptionalString(base?.projectSlug) ??
+      normalizeOptionalString(input.card.repo);
+
+    return {
+      remoteUrl,
+      mirrorsDir,
+      githubRepo,
+      githubToken,
+      projectSlug,
+      allowFileProtocolForTests:
+        override?.allowFileProtocolForTests ?? base?.allowFileProtocolForTests,
+      fetchFn: override?.fetchFn ?? base?.fetchFn,
+      timeoutMs: override?.timeoutMs ?? base?.timeoutMs,
+      verifyBranchRef: override?.verifyBranchRef ?? base?.verifyBranchRef,
+    };
   }
 
   private async resolveGitDir(rawGitDir: string): Promise<{
@@ -172,6 +217,8 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       normalizeOptionalString(input.repo_path) ??
       normalizeOptionalString(submission.repo_path);
 
+    const remoteConfig = this.resolveRemoteGitConfig(input);
+
     if (!rawGitDir) {
       if (submission.attestation !== undefined) {
         return this.verifyClientAttestationSubmission(
@@ -184,6 +231,17 @@ export class GitReceiptVerifier implements ReceiptVerifier {
           submission.test_exit_code,
         );
       }
+      if (remoteConfig !== undefined) {
+        return verifyRemoteGit({
+          branch: submittedBranch,
+          commitShas: rawShas,
+          submittedDiffstat,
+          testCommand: submission.test_command,
+          testExitCode: submission.test_exit_code,
+          config: remoteConfig,
+          now: this.now,
+        });
+      }
       return this.verifyAgentAsserted(
         submittedBranch,
         rawShas,
@@ -194,20 +252,42 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     }
 
     const resolved = await this.resolveGitDir(rawGitDir);
+    const dirExists = await isDirectoryOnDisk(path.resolve(resolved.gitDirInput));
+
+    if (dirExists) {
+      return this.verifyAgainstLocalGit(
+        resolved.gitDirInput,
+        resolved.translatedFrom,
+        submittedBranch,
+        rawShas,
+        submittedDiffstat,
+        submission.test_command,
+        submission.test_exit_code,
+      );
+    }
 
     if (submission.attestation !== undefined) {
-      const dirExists = await isDirectoryOnDisk(path.resolve(resolved.gitDirInput));
-      if (!dirExists) {
-        return this.verifyClientAttestationSubmission(
-          submission.attestation,
-          submittedBranch,
-          rawShas,
-          hasSubmittedDiffstat,
-          submittedDiffstat,
-          submission.test_command,
-          submission.test_exit_code,
-        );
-      }
+      return this.verifyClientAttestationSubmission(
+        submission.attestation,
+        submittedBranch,
+        rawShas,
+        hasSubmittedDiffstat,
+        submittedDiffstat,
+        submission.test_command,
+        submission.test_exit_code,
+      );
+    }
+
+    if (remoteConfig !== undefined) {
+      return verifyRemoteGit({
+        branch: submittedBranch,
+        commitShas: rawShas,
+        submittedDiffstat,
+        testCommand: submission.test_command,
+        testExitCode: submission.test_exit_code,
+        config: remoteConfig,
+        now: this.now,
+      });
     }
 
     return this.verifyAgainstLocalGit(

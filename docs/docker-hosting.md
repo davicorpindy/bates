@@ -32,19 +32,63 @@ By default, Bureauhaus refuses non-loopback `Host` headers to block DNS-rebindin
 > [!NOTE]
 > Unlike `127.0.0.1` loopback mode, non-loopback containers never inject the bearer token into HTML or expose `/api/auth/local-token`. Authenticate mutating UI actions (or all `/api/*` reads when `BUREAUHAUS_REQUIRE_AUTH_READ=1`) with your `BUREAUHAUS_TOKEN`.
 
-## Mounting Repositories (`/workspaces`)
+## Multi-Project `/workspaces` & Host Path Mapping (`BUREAUHAUS_PATH_MAPPINGS`)
 
-Bureauhaus verifies Git proof-of-work receipts (`git` is pre-installed in the runtime image) against the repository paths registered on the board. To track host repositories inside Docker:
+Bureauhaus discovers Git repositories under `/workspaces` (depth `<= 2`, configurable via `BUREAUHAUS_WORKSPACES_ROOTS`) and verifies Git proof-of-work receipts (`git` is pre-installed in the runtime image) against registered repository paths. When agents run on a host machine while Bureauhaus runs inside Docker, host worktree paths (for example `/Users/alice/Projects/my-app`) differ from the mounted container path (`/workspaces/my-app`).
 
-1. Bind-mount your local repositories directory into `/workspaces` in `docker-compose.yml` (or an override file):
+1. Bind-mount your host projects root into `/workspaces` in `docker-compose.yml` (or an override file):
 
    ```yaml
    volumes:
      - bureauhaus_data:/data
-     - /path/to/your/repos:/workspaces
+     - /Users/alice/Projects:/workspaces
    ```
 
-2. Open **Projects** in the Ops Board (or call `register_project`) and register `/workspaces/<repo>` so container-side `git` checks resolve against the mounted checkout.
+2. Set `BUREAUHAUS_PATH_MAPPINGS` in `.env` (comma- or semicolon-separated `hostPrefix=containerPrefix` pairs):
+
+   ```dotenv
+   BUREAUHAUS_PATH_MAPPINGS=/Users/alice/Projects=/workspaces
+   ```
+
+3. Open **Projects** in the Ops Board (or call `register_project`) to add discovered `/workspaces/<repo>` boards. Incoming host `worktree_path` / `repo_path` values matching a prefix in `BUREAUHAUS_PATH_MAPPINGS` are translated to `/workspaces/...` so container-side `git` verification resolves as `verified`.
+
+## Remote Receipt Verification (`verified_remote` & `client_attested`)
+
+When repositories live on developer laptops rather than mounted inside a VPS container, Bureauhaus supports two server-verifiable trust tiers above `agent_asserted`:
+
+### 1. Remote Git Mirror & GitHub API (`verified_remote`)
+
+Configure `BUREAUHAUS_MIRRORS_DIR` (defaults to `/data/mirrors` in `docker/docker-compose.vps.yml`) and optional `BUREAUHAUS_GITHUB_TOKEN` (for private GitHub repos) in `.env`:
+
+```dotenv
+BUREAUHAUS_MIRRORS_DIR=/data/mirrors
+BUREAUHAUS_GITHUB_TOKEN=
+```
+
+Then configure `remote_git` in a board's `board_meta.config_json`:
+
+- **Bare mirror backend (`remote_url`):** Bureauhaus clones and fetches a bare mirror under `/data/mirrors/<slug>.git` and verifies every submitted commit SHA (`git cat-file -e`), branch ancestry (`git merge-base --is-ancestor`), and real `git diff --shortstat`.
+- **GitHub API backend (`github_repo`):** When `github_repo` (`owner/repo`) is configured without a local mirror, Bureauhaus queries GitHub's Commits API (with `Authorization: Bearer $BUREAUHAUS_GITHUB_TOKEN` when set) and verifies commit existence and diff stats.
+
+Embedded credentials and `BUREAUHAUS_GITHUB_TOKEN` are redacted from all error messages and `verification_details`.
+
+### 2. Client Attestation Bridge (`b8s mcp --remote` + `client_attested`)
+
+For private or unpushed branches verified locally on a developer workstation before pushing, configure a shared HMAC-SHA256 secret on both the VPS and the workstation:
+
+```dotenv
+# On the VPS (.env) and developer workstation environment
+BUREAUHAUS_ATTESTATION_SECRET=<output-of-openssl-rand-hex-32>
+```
+
+Run the local stdio-to-HTTP bridge with `b8s mcp --remote https://board.example.com/mcp`:
+
+```bash
+BUREAUHAUS_TOKEN=<token> BUREAUHAUS_ATTESTATION_SECRET=<secret> \
+  b8s mcp --remote https://board.example.com/mcp --repo .
+```
+
+The bridge verifies commits against the local worktree/repo, attaches an HMAC-SHA256 signed `client_attested` payload, and forwards the receipt to the VPS. You can require strong receipt tiers per board in `board_meta.config_json` via `receipt_policy.allowed_modes` (for example `["verified", "verified_remote", "client_attested"]`).
 
 ## VPS Hosting with Automatic HTTPS (Caddy)
 
@@ -66,6 +110,8 @@ Use `docker/docker-compose.vps.yml` together with Caddy for automatic Let's Encr
    BUREAUHAUS_TRUST_PROXY=1
    BUREAUHAUS_REQUIRE_AUTH_READ=1
    BUREAUHAUS_TOKEN=<output-of-openssl-rand-hex-32>
+   BUREAUHAUS_MIRRORS_DIR=/data/mirrors
+   BUREAUHAUS_ATTESTATION_SECRET=<output-of-openssl-rand-hex-32>
    ```
 
 3. Start the stack:

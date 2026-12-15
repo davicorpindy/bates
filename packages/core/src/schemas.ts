@@ -290,6 +290,25 @@ export const ReceiptTrustPolicySchema = z.object({
   require_verified_for_release: z.boolean().optional(),
 });
 
+export const RemoteGitBoardConfigSchema = z
+  .object({
+    remote_url: NonEmptyStringSchema.optional(),
+    remoteUrl: NonEmptyStringSchema.optional(),
+    mirrors_dir: NonEmptyStringSchema.optional(),
+    mirrorsDir: NonEmptyStringSchema.optional(),
+    github_repo: NonEmptyStringSchema.optional(),
+    githubRepo: NonEmptyStringSchema.optional(),
+    github_token: NonEmptyStringSchema.optional(),
+    githubToken: NonEmptyStringSchema.optional(),
+    project_slug: NonEmptyStringSchema.optional(),
+    projectSlug: NonEmptyStringSchema.optional(),
+    verify_branch_ref: z.boolean().optional(),
+    verifyBranchRef: z.boolean().optional(),
+    timeout_ms: z.number().int().positive().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
 export const ReceiptSubmissionSchema = z.object({
   branch: NonEmptyStringSchema,
   commit_shas: z.array(NonEmptyStringSchema).min(1),

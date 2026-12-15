@@ -66,6 +66,7 @@ import type {
   ReleaseStatusSchema,
   ReleaseTaskInputSchema,
   ReleaseTaskOutputSchema,
+  RemoteGitBoardConfigSchema,
   RequestReviewInputSchema,
   RequestReviewOutputSchema,
   RoomZoneSchema,
@@ -104,6 +105,7 @@ export type CardDependency = z.infer<typeof CardDependencySchema>;
 export type Lease = z.infer<typeof LeaseSchema>;
 export type ReceiptAttestation = z.infer<typeof ReceiptAttestationSchema>;
 export type ReceiptTrustPolicy = z.infer<typeof ReceiptTrustPolicySchema>;
+export type RemoteGitBoardConfig = z.infer<typeof RemoteGitBoardConfigSchema>;
 export type ReceiptSubmission = z.infer<typeof ReceiptSubmissionSchema>;
 export type Receipt = z.infer<typeof ReceiptSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;
