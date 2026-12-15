@@ -48,6 +48,7 @@ import type {
   ReleaseTaskOutput,
   RequestReviewInput,
   RequestReviewOutput,
+  ReviewVerdict,
   SemverBump,
   VerificationMode,
   WorkMetricsFilter,
@@ -308,6 +309,22 @@ export interface SendBackFeedbackResult {
   event_seq: number;
 }
 
+export interface ReviewCardInput {
+  card_id: string;
+  decision: 'approve' | 'deny';
+  note?: string | undefined;
+  release_lease?: boolean | undefined;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface ReviewCardResult {
+  card: Card;
+  verdict: ReviewVerdict;
+  comment: CardComment;
+  event_seq: number;
+}
+
 export interface ListLeasesFilter {
   card_id?: string | undefined;
   agent_id?: string | undefined;
@@ -506,6 +523,7 @@ export interface Store {
     input: SendBackFeedbackInput,
     actor: ActorContext,
   ): Promise<SendBackFeedbackResult>;
+  reviewCard(input: ReviewCardInput, actor: ActorContext): Promise<ReviewCardResult>;
   requestReview(
     input: RequestReviewInput,
     actor: ActorContext,

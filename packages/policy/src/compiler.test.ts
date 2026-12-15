@@ -266,6 +266,8 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('poteto-mode');
     expect(md).toContain('claim_task');
     expect(md).toContain('ack_card_version');
+    expect(md).toContain('inbox.review_decision');
+    expect(md).toContain('pending_feedback_cards.review_verdict');
     expect(md).toContain('pending_decisions');
     expect(md).toContain('board_snapshot');
     expect(md).toContain('next_task');

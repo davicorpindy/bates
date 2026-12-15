@@ -69,6 +69,8 @@ import type {
   RemoteGitBoardConfigSchema,
   RequestReviewInputSchema,
   RequestReviewOutputSchema,
+  ReviewDecisionSchema,
+  ReviewVerdictSchema,
   RoomZoneSchema,
   SemverBumpSchema,
   VerificationModeSchema,
@@ -94,6 +96,8 @@ export type WorkState = z.infer<typeof WorkStateSchema>;
 export type CardWorkSegmentKind = z.infer<typeof CardWorkSegmentKindSchema>;
 export type EntityType = z.infer<typeof EntityTypeSchema>;
 export type CommentKind = z.infer<typeof CommentKindSchema>;
+export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
+export type ReviewDecision = z.infer<typeof ReviewDecisionSchema>;
 
 export type Card = z.infer<typeof CardSchema>;
 export type CardWorkSegment = z.infer<typeof CardWorkSegmentSchema>;

@@ -62,6 +62,8 @@ import {
   type ReleaseTaskOutput,
   type RequestReviewInput,
   type RequestReviewOutput,
+  type ReviewCardInput,
+  type ReviewCardResult,
   type SaveIdempotencyRecordInput,
   type SendBackFeedbackInput,
   type SendBackFeedbackResult,
@@ -496,6 +498,13 @@ class MemoryServerStore implements Store {
     _input: SendBackFeedbackInput,
     _actor: ActorContext,
   ): Promise<SendBackFeedbackResult> {
+    throw errors.validation('Not implemented in MemoryServerStore');
+  }
+
+  async reviewCard(
+    _input: ReviewCardInput,
+    _actor: ActorContext,
+  ): Promise<ReviewCardResult> {
     throw errors.validation('Not implemented in MemoryServerStore');
   }
 
@@ -1440,6 +1449,162 @@ describe('@bureauhaus/server', () => {
         error: { code: string };
       };
       expect(staleErr.error.code).toBe('VERSION_CONFLICT');
+    });
+
+    it('supports POST /api/cards/:id/review with bearer auth guard, 200 approve/deny, 403/412 conflicts, and SSE broadcast', async () => {
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-review-http-'));
+      tempDirs.push(artifactsDir);
+      const sqliteStore = new SqliteStore(':memory:');
+      const srv = createBureauhausServer({
+        store: sqliteStore,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        keepaliveIntervalMs: 50,
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+      const baseUrl = addr.url;
+      const token = srv.getToken();
+
+      const userActor: ActorContext = { actor_type: 'user', actor_id: 'operator-1' };
+      const agentActor: ActorContext = {
+        actor_type: 'agent',
+        actor_id: 'core-engineer',
+        session_id: 'sess_http_rev',
+      };
+
+      await sqliteStore.createCard(
+        { id: 'c_http_rev', title: 'HTTP Review Card', column: 'ready', department: 'core' },
+        userActor,
+      );
+      const claim = await sqliteStore.claimCard(
+        { card_id: 'c_http_rev', agent_id: 'core-engineer', session_id: 'sess_http_rev' },
+        agentActor,
+      );
+
+      // 401 when unauthenticated
+      const unauthRes = await fetch(`${baseUrl}/api/cards/c_http_rev/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve' }),
+      });
+      expect(unauthRes.status).toBe(401);
+
+      // 403 POLICY_DENIED when card is not in review
+      const wrongColRes = await fetch(`${baseUrl}/api/cards/c_http_rev/review`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ decision: 'approve' }),
+      });
+      expect(wrongColRes.status).toBe(403);
+      expect(((await wrongColRes.json()) as { error: { code: string } }).error.code).toBe(
+        'POLICY_DENIED',
+      );
+
+      // Move card to review
+      const revReq = await sqliteStore.requestReview(
+        {
+          card_id: 'c_http_rev',
+          agent_id: 'core-engineer',
+          session_id: 'sess_http_rev',
+          lease_token: claim.lease_token,
+          summary: 'Ready for HTTP review',
+        },
+        agentActor,
+      );
+
+      // Subscribe to SSE stream starting after revReq.event_seq
+      const abort = new AbortController();
+      const sseRes = await fetch(
+        `${baseUrl}/api/events?since_seq=${String(revReq.event_seq)}`,
+        { signal: abort.signal },
+      );
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      // 412 VERSION_CONFLICT on stale expected_version
+      const staleRes = await fetch(`${baseUrl}/api/cards/c_http_rev/review`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          decision: 'approve',
+          expected_version: revReq.version - 1,
+        }),
+      });
+      expect(staleRes.status).toBe(412);
+
+      // 200 approve
+      const approveRes = await fetch(`${baseUrl}/api/cards/c_http_rev/review`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          decision: 'approve',
+          note: 'Looks great over HTTP',
+          expected_version: revReq.version,
+        }),
+      });
+      expect(approveRes.status).toBe(200);
+      const approved = (await approveRes.json()) as ReviewCardResult;
+      expect(approved.verdict).toBe('approved');
+      expect(approved.card.column).toBe('review');
+      expect(approved.comment.body).toBe('[APPROVED] Looks great over HTTP');
+
+      // 200 deny (releases lease when release_lease: true)
+      const denyRes = await fetch(`${baseUrl}/api/cards/c_http_rev/review`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          decision: 'deny',
+          note: 'Needs follow-up',
+          release_lease: true,
+          expected_version: approved.card.version,
+        }),
+      });
+      expect(denyRes.status).toBe(200);
+      const denied = (await denyRes.json()) as ReviewCardResult;
+      expect(denied.verdict).toBe('denied');
+      expect(denied.card.column).toBe('ready');
+      expect(denied.comment.body).toBe('[DENIED] Needs follow-up');
+
+      // Verify SSE broadcast delivered card.review_approved, card.review_denied, and card.moved
+      let sseBuf = '';
+      let frames: SseFrame[] = [];
+      const deadline = Date.now() + 3000;
+      while (
+        Date.now() < deadline &&
+        (!frames.some((f) => f.event === 'card.review_approved') ||
+          !frames.some((f) => f.event === 'card.review_denied') ||
+          !frames.some((f) => f.event === 'card.moved'))
+      ) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        sseBuf += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(sseBuf);
+      }
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+
+      expect(frames.some((f) => f.event === 'card.review_approved')).toBe(true);
+      expect(frames.some((f) => f.event === 'card.review_denied')).toBe(true);
+      expect(frames.some((f) => f.event === 'card.moved')).toBe(true);
+
+      await sqliteStore.close();
     });
   });
 

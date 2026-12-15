@@ -387,13 +387,14 @@ export function compileHarnessContractMarkdown(
     '## Bureauhaus Agent Operating Contract (`poteto-mode`)',
     '',
     ...(harnessLabel !== undefined ? [`- **Active Harness:** \`${harnessLabel}\``] : []),
-    '- **Role Hierarchy (PM vs Subagent):** The primary/coordinator agent MUST act as **PM** (`role: "pm"`) — direct, plan, delegate, track cards in Bureauhaus, and verify read-only; NEVER write implementation code directly.',
+    '- **PM vs Subagent:** Primary agent MUST act as **PM** (`role: "pm"`) — plan, delegate, track in Bureauhaus, and verify read-only; NEVER write implementation code directly.',
     '- **Subagent Execution (`poteto-mode` + Cheap Tier):** Delegate implementation to subagents (`role: "subagent"`) on **cheap models** (`flash` / `flash_lite`, reserving `pro`/Neon strictly for visual/3D design or frozen core architecture). Workers MUST follow `poteto-mode`: state goal/change/oracle in-your-own-words, ground before editing, `Prove It Works` after final edit, `Explain the Number` with exact counts, and `deslop` diffs.',
-    '- **Mandatory Bureauhaus MCP Telemetry:** Across all harnesses (Antigravity, Claude Code, Codex, Gemini CLI), both PM and subagents MUST register and emit live activity via Bureauhaus MCP (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and process two-way `inbox` checks (`last_seen_seq`, `ack_card_version`).',
+    '- **Mandatory MCP Telemetry:** PM and subagents MUST emit live MCP activity (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and process two-way `inbox` checks (`last_seen_seq`, `ack_card_version`).',
+    '- **Review Verdicts:** Human Approve/Deny verdicts on `review` cards surface via `inbox.review_decision` and `pending_feedback_cards.review_verdict`.',
     '- **Pre-Work Decision Gate:** Check `pending_decisions` on `board_snapshot` / `next_task` and halt for operator approval before claiming cards while unresolved global or matching-repo decisions exist.',
     '- **Completion Summary:** Always record a concise `summary` (`completion_summary`) on `complete_task` / `request_review` describing what was done unless already populated on the card.',
     '- **Work-State Timing:** Signal `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` whenever waiting on human input, and `work_state: "working"` when resuming, so elapsed vs. active work hours stay accurate.',
-    '- **Update Notice:** When MCP responses include `_update` (`update_available`), notify the user of the new version and offer to run `b8s update` upon their instruction (never upgrade unprompted mid-task).',
+    '- **Update Notice:** When MCP returns `_update` (`update_available`), notify the user and offer `b8s update` upon instruction (never upgrade unprompted mid-task).',
   ];
 
   return `${lines.join('\n')}\n`;

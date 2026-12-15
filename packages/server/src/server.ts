@@ -206,6 +206,15 @@ const SendBackFeedbackBodySchema = z.object({
   actor: ActorContextSchema.optional(),
 });
 
+const ReviewCardBodySchema = z.object({
+  decision: z.enum(['approve', 'deny']),
+  note: z.string().optional(),
+  release_lease: z.boolean().optional(),
+  expected_version: z.number().int().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
 const PostArtifactBodySchema = z.object({
   card_id: z.string().min(1),
   agent_id: z.string().min(1),
@@ -1356,6 +1365,47 @@ export function createBureauhausServer(
         {
           card_id: cardId,
           body: parsed.data.body,
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        effectiveActor,
+      );
+      const newEvents = await ctx.store.listEventsSince(seqBefore);
+      for (const event of newEvents) {
+        if (event.seq <= result.event_seq) {
+          ctx.sseHub.broadcast(event);
+        }
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const reviewMatch = /^\/api\/cards\/([^/]+)\/review$/.exec(pathname);
+    if (method === 'POST' && reviewMatch && reviewMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(reviewMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = ReviewCardBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid card review payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const effectiveActor = parsed.data.actor ?? defaultActor;
+      const seqBefore = await ctx.store.getLatestEventSeq();
+      const result = await ctx.store.reviewCard(
+        {
+          card_id: cardId,
+          decision: parsed.data.decision,
+          ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}),
+          ...(parsed.data.release_lease !== undefined
+            ? { release_lease: parsed.data.release_lease }
+            : {}),
           ...(parsed.data.expected_version !== undefined
             ? { expected_version: parsed.data.expected_version }
             : {}),

@@ -49,6 +49,8 @@ export const SSE_EVENT_TYPES = [
   'card.progress',
   'card.commented',
   'card.review_requested',
+  'card.review_approved',
+  'card.review_denied',
   'card.completed',
   'card.released',
   'card.lease_expired',
@@ -758,6 +760,18 @@ export function summarizeEventTransition(event: EventRecord): {
     return {
       summary: payload.body,
       transition: typeof payload.kind === 'string' ? payload.kind : transition,
+    };
+  }
+
+  if (
+    (event.event_type === 'card.review_approved' || event.event_type === 'card.review_denied') &&
+    typeof payload?.verdict === 'string'
+  ) {
+    const label = payload.verdict === 'approved' ? 'Approved' : 'Denied';
+    const note = typeof payload.note === 'string' && payload.note.length > 0 ? `: ${payload.note}` : '';
+    return {
+      summary: `${label} ${event.entity_id}${note}`,
+      transition,
     };
   }
 
