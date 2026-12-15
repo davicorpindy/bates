@@ -3142,5 +3142,92 @@ describe('@bureauhaus/server', () => {
       expect(clearedCookie).toContain('Max-Age=0');
       expect(clearedCookie).toContain('Secure');
     });
+
+    it('allows mapped external Host ports in hosted Docker/proxy mode without injecting bootstrap tokens, while default loopback rejects mismatched ports', async () => {
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mapped-port-spa-'));
+      tempDirs.push(staticDir);
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><head><title>Mapped</title></head><body>UI</body></html>',
+        'utf8',
+      );
+
+      const hostedArtifactsDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-mapped-port-hosted-'),
+      );
+      tempDirs.push(hostedArtifactsDir);
+      const hostedSrv = createBureauhausServer({
+        store: new MemoryServerStore(),
+        artifactsDir: hostedArtifactsDir,
+        host: '0.0.0.0',
+        port: 0,
+        allowNonLoopback: true,
+        allowedHosts: ['lan', 'localhost', '127.0.0.1'],
+        bearerToken: 'mapped-port-secret',
+        staticDir,
+      });
+      servers.push(hostedSrv);
+      const hostedAddr = await hostedSrv.start();
+
+      for (const mappedHost of ['127.0.0.1:9001', '192.168.1.50:9001']) {
+        const healthRes = await sendRawRequest({
+          port: hostedAddr.port,
+          method: 'GET',
+          path: '/api/health',
+          headers: { Host: mappedHost },
+        });
+        expect(healthRes.statusCode).toBe(200);
+
+        const htmlRes = await sendRawRequest({
+          port: hostedAddr.port,
+          method: 'GET',
+          path: '/',
+          headers: { Host: mappedHost },
+        });
+        expect(htmlRes.statusCode).toBe(200);
+        const html = htmlRes.body.toString('utf8');
+        expect(html).not.toContain('<meta name="bureauhaus-token"');
+        expect(html).not.toContain('mapped-port-secret');
+      }
+
+      const localTokenMappedPortRes = await sendRawRequest({
+        port: hostedAddr.port,
+        method: 'GET',
+        path: '/api/auth/local-token',
+        headers: { Host: '127.0.0.1:9001' },
+      });
+      expect(localTokenMappedPortRes.statusCode).toBe(403);
+      expect(localTokenMappedPortRes.body.toString('utf8')).not.toContain('mapped-port-secret');
+
+      const evilMappedRes = await sendRawRequest({
+        port: hostedAddr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: 'evil.attacker.com:9001' },
+      });
+      expect(evilMappedRes.statusCode).toBe(403);
+
+      const localArtifactsDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-mapped-port-local-'),
+      );
+      tempDirs.push(localArtifactsDir);
+      const localSrv = createBureauhausServer({
+        store: new MemoryServerStore(),
+        artifactsDir: localArtifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        bearerToken: 'loopback-secret',
+      });
+      servers.push(localSrv);
+      const localAddr = await localSrv.start();
+
+      const mismatchedLocalRes = await sendRawRequest({
+        port: localAddr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: '127.0.0.1:9001' },
+      });
+      expect(mismatchedLocalRes.statusCode).toBe(403);
+    });
   });
 });

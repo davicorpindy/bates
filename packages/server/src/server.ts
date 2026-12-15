@@ -884,7 +884,13 @@ export function createBureauhausServer(
     const pathname = requestUrl.pathname;
 
     // 1. Strict DNS-rebinding & CSRF guards on EVERY incoming request
-    const allowedPorts = boundPort !== null ? [boundPort] : undefined;
+    const hasHostedNetworkMode = Boolean(
+      options.allowNonLoopback ||
+        options.trustProxy ||
+        (options.allowedHosts && options.allowedHosts.length > 0),
+    );
+    const allowedPorts =
+      !hasHostedNetworkMode && boundPort !== null ? [boundPort] : undefined;
     const parsedHost = validateHostHeader(
       req.headers.host,
       allowedPorts,
@@ -1728,9 +1734,13 @@ export function createBureauhausServer(
       !pathname.startsWith('/mcp/') &&
       options.staticDir !== undefined
     ) {
+      const isDirectBoundPort =
+        boundPort === null ||
+        (parsedHost.port !== null ? parsedHost.port === boundPort : boundPort === 80);
       const allowTokenBootstrap =
         isLoopbackRemoteAddress(req.socket?.remoteAddress) &&
         isLoopbackBindHost(parsedHost.hostname) &&
+        isDirectBoundPort &&
         !hasProxyHeaders;
       const served = await tryServeStaticSpa(
         req,
