@@ -60,7 +60,7 @@ See [docs/setup-agents.md](docs/setup-agents.md) for the complete intake checkli
 
 | Topology | Best For | Git Receipt Tier | Auth & Network Guard | Setup Guide |
 | --- | --- | --- | --- | --- |
-| **Local (macOS / Linux)** | Solo/local agents on one workstation | `verified` (direct local Git) | `127.0.0.1` loopback + `~/.bureauhaus/auth-token` | [06-zero-touch-setup.md](docs/06-zero-touch-setup.md) |
+| **Local (macOS / Linux)** | Solo/local agents on one workstation | `verified` (direct local Git) | `127.0.0.1` loopback + `~/.bureauhaus/auth-token` | [zero-touch-setup.md](docs/zero-touch-setup.md) |
 | **Local (Windows PS 5.1 & 7)** | Native Windows dev + Task Scheduler service | `verified` (direct local Git) | `127.0.0.1` loopback + `%USERPROFILE%\.bureauhaus\auth-token` | [windows-setup.md](docs/windows-setup.md) |
 | **Docker / LAN / Homelab** | Shared studio server on home/office LAN or Tailnet | `verified` (`/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`) or `client_attested` | `0.0.0.0` + `BUREAUHAUS_ALLOWED_HOSTS=lan` + `same-host` + Bearer token | [docker-hosting.md](docs/docker-hosting.md) |
 | **Public VPS (Caddy HTTPS)** | Remote teams & cloud-hosted boards behind TLS | `client_attested` (`--bridge`) &/or `verified_remote` (mirrors/GitHub API) | Internal port `8767`, Caddy TLS, `BUREAUHAUS_REQUIRE_AUTH_READ=1`, `HttpOnly` cookie | [docker-hosting.md](docs/docker-hosting.md) |
@@ -137,21 +137,11 @@ For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.e
 
 ## Documentation
 
-### Setup & Operations Guides
-
 - [docs/setup-agents.md](docs/setup-agents.md) — Universal AI agent install contract, mandatory pre-install intake, anti-footgun rules, and step-by-step playbooks for local, Windows, Docker/LAN, and VPS deployments
-- [docs/06-zero-touch-setup.md](docs/06-zero-touch-setup.md) — Harness-managed `stdio` MCP, OS background services (`launchd` / `systemd --user` / Task Scheduler), multi-project switching, and two-way Markdown feedback loop
+- [docs/zero-touch-setup.md](docs/zero-touch-setup.md) — Harness-managed `stdio` MCP, OS background services (`launchd` / `systemd --user` / Task Scheduler), multi-project switching, and two-way Markdown feedback loop
 - [docs/windows-setup.md](docs/windows-setup.md) — Windows PowerShell 5.1 & PowerShell 7 installation, `node.exe` MCP launcher, UTF-8 BOM safety, and non-admin Task Scheduler service
 - [docs/docker-hosting.md](docs/docker-hosting.md) — BuildKit layer-cached Docker builds, `/workspaces` multi-project hosting, Caddy HTTPS VPS overlay, `verified_remote` / `client_attested` receipts, and SQLite WAL backups
-
-### Architecture & Planning Docs
-
-- [docs/00-research-brief.html](docs/00-research-brief.html) — Original *Agent Kanban Studio Research* brief synthesizing the multi-agent control plane model and isometric studio concept
-- [docs/01-reframe.md](docs/01-reframe.md) — Problem reframe (`pstack` `/reframe`) establishing domain vocabulary, failure blind spots, and pull-based control plane invariants
-- [docs/02-sharpen.md](docs/02-sharpen.md) — Practitioner specification (`pstack` `/sharpen`) detailing SQLite WAL `STRICT` storage, CAS claim fencing tokens, DAG frontiers, and verification oracles
-- [docs/03-architecture.md](docs/03-architecture.md) — Design-it-Twice architecture decision record (TypeScript monorepo vs Go), frozen core contracts, MCP tools, and Pixel Studio architecture
-- [docs/04-implementation-plan.md](docs/04-implementation-plan.md) — Locked product decisions, Smart SemVer release train spec, and wave execution plan
-- [docs/05-dogfood-cutover.md](docs/05-dogfood-cutover.md) — Wave 2b migration runbook (`t_012`) cutting over from `/project-kanban` `board.json` to Bureauhaus's live SQLite + MCP board
+- [docs/architecture.md](docs/architecture.md) — Monorepo package DAG, SQLite WAL `STRICT` control plane, 15-tool dual-transport MCP server, 4-tier Git receipts, security model, policy compiler, and 2:1 Isometric Pixel Studio
 
 ## License
 
