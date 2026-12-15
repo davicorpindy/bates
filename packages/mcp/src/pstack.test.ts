@@ -27,6 +27,8 @@ it.each(['0','1'])('serves offline pstack with default guidance set to %s', asyn
     const brief = await client.getPrompt({name:'poteto-agent', arguments:{task:'Check the studio'}});
     expect(JSON.stringify(brief.messages)).toContain('Check the studio');
     expect(JSON.stringify(brief.messages)).toContain('operator');
+    expect(JSON.stringify(brief.messages)).toContain('post_progress');
+    expect(JSON.stringify(brief.messages)).toContain('~90 s');
     const invalid = await client.callTool({name:'pstack_skill',arguments:{name:'../bad'}});
     expect(invalid.isError).toBe(true);
   } finally {

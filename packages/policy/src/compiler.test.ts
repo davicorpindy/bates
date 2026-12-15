@@ -289,6 +289,7 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('next_task');
     expect(md).toContain('completion_summary');
     expect(md).toContain('request_review');
+    expect(md).toContain('Call `post_progress` (summary + `percent_complete`) at least every ~90 s and at each milestone; heartbeats alone show no progress.');
     expect(md).toContain('Call `complete_task` directly unless `requires_approval`');
     expect(md).toContain('keep sending heartbeats');
     expect(md).toContain('On denial revise and resubmit');
@@ -299,6 +300,9 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('update_available');
     expect(md).toContain('b8s update');
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
+    expect(
+      Buffer.byteLength(compileHarnessContractMarkdown({ harness: 'antigravity' }), 'utf8'),
+    ).toBeLessThan(2048);
   });
 
   it('idempotently inserts/updates managed blocks while preserving custom user content in AGENTS.md, CLAUDE.md, and GEMINI.md', async () => {

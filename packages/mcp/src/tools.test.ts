@@ -1864,4 +1864,123 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect(pmForceData.lease_status).toBe('released');
     expect(pmForceData.lease_token).toBe(claimData.lease_token);
   });
+
+  it('surfaces progress_hint on claim_task, heartbeat, and post_progress including stale message', async () => {
+    let nowMs = Date.parse('2026-12-15T14:00:00.000Z');
+    const harness = await createTestHarness({
+      now: () => new Date(nowMs),
+    });
+    activeHarnesses.push(harness);
+    const { client, store } = harness;
+
+    await store.createCard(
+      { id: 'c_mcp_hint', title: 'MCP progress hint', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+
+    const claimRes = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_mcp_hint',
+        agent_id: 'worker_hint',
+        session_id: 'sess_hint',
+      },
+    });
+    expect(claimRes.isError).not.toBe(true);
+    const claimData = parseToolJson<{
+      lease_token: number;
+      progress_hint?: {
+        last_progress_at: string | null;
+        seconds_since_progress: number;
+        recommended_interval_seconds: number;
+        message?: string;
+      };
+    }>(claimRes);
+    expect(claimData.progress_hint).toEqual({
+      last_progress_at: null,
+      seconds_since_progress: 0,
+      recommended_interval_seconds: 90,
+    });
+
+    // Advance 120s -> heartbeat returns stale progress_hint with message
+    nowMs += 120_000;
+    const staleHbRes = await client.callTool({
+      name: 'heartbeat',
+      arguments: {
+        card_id: 'c_mcp_hint',
+        agent_id: 'worker_hint',
+        session_id: 'sess_hint',
+        lease_token: claimData.lease_token,
+      },
+    });
+    expect(staleHbRes.isError).not.toBe(true);
+    const staleHbData = parseToolJson<{
+      progress_hint?: {
+        last_progress_at: string | null;
+        seconds_since_progress: number;
+        recommended_interval_seconds: number;
+        message?: string;
+      };
+    }>(staleHbRes);
+    expect(staleHbData.progress_hint).toEqual({
+      last_progress_at: null,
+      seconds_since_progress: 120,
+      recommended_interval_seconds: 90,
+      message: 'No progress note in 2 min — call post_progress with a short summary and percent_complete.',
+    });
+
+    // post_progress resets progress_hint and subsequent heartbeat is fresh
+    nowMs += 5_000;
+    const progRes = await client.callTool({
+      name: 'post_progress',
+      arguments: {
+        card_id: 'c_mcp_hint',
+        agent_id: 'worker_hint',
+        session_id: 'sess_hint',
+        lease_token: claimData.lease_token,
+        summary: 'Working through edge cases',
+        percent_complete: 75,
+      },
+    });
+    expect(progRes.isError).not.toBe(true);
+    const progData = parseToolJson<{
+      created_at: string;
+      progress_hint?: {
+        last_progress_at: string | null;
+        seconds_since_progress: number;
+        recommended_interval_seconds: number;
+        message?: string;
+      };
+    }>(progRes);
+    expect(progData.progress_hint).toEqual({
+      last_progress_at: progData.created_at,
+      seconds_since_progress: 0,
+      recommended_interval_seconds: 90,
+    });
+
+    nowMs += 30_000;
+    const freshHbRes = await client.callTool({
+      name: 'heartbeat',
+      arguments: {
+        card_id: 'c_mcp_hint',
+        agent_id: 'worker_hint',
+        session_id: 'sess_hint',
+        lease_token: claimData.lease_token,
+      },
+    });
+    expect(freshHbRes.isError).not.toBe(true);
+    const freshHbData = parseToolJson<{
+      progress_hint?: {
+        last_progress_at: string | null;
+        seconds_since_progress: number;
+        recommended_interval_seconds: number;
+        message?: string;
+      };
+    }>(freshHbRes);
+    expect(freshHbData.progress_hint).toEqual({
+      last_progress_at: progData.created_at,
+      seconds_since_progress: 30,
+      recommended_interval_seconds: 90,
+    });
+  });
 });

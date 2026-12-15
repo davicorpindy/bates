@@ -328,7 +328,7 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
       mcpActor,
     );
 
-    const frames = await sseConn.waitForFrames(3, 1000);
+    const frames = await sseConn.waitForFrames(4, 1000);
     const elapsedMs = Date.now() - startedAt;
     const receivedEvents = frames
       .filter((f) => f.data !== null)
@@ -338,15 +338,18 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
     expect(receivedEvents.map((e) => e.event_type)).toEqual([
       'card.created',
       'card.claimed',
+      'card.progress',
       'card.commented',
     ]);
     expect(receivedEvents.map((e) => e.entity_id)).toEqual([
       't_wal_1',
       't_wal_1',
       't_wal_1',
+      't_wal_1',
     ]);
     expect(receivedEvents[0]!.seq).toBeLessThan(receivedEvents[1]!.seq);
     expect(receivedEvents[1]!.seq).toBeLessThan(receivedEvents[2]!.seq);
+    expect(receivedEvents[2]!.seq).toBeLessThan(receivedEvents[3]!.seq);
 
     sseConn.req.emit('close');
     expect(ctx.sseHub.getClientCount()).toBe(0);
