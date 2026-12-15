@@ -176,6 +176,29 @@ describe('Docker BuildKit & Compose configuration', () => {
     );
   });
 
+  it('copies vendored pstack skills into runtime and preserves vendor/pstack/**/*.md in .dockerignore', async () => {
+    const [dockerfile, dockerignore] = await Promise.all([
+      readRepoFile('Dockerfile'),
+      readRepoFile('.dockerignore'),
+    ]);
+    const runtime = getStageBlock(dockerfile, 'runtime');
+    expect(runtime).toContain('COPY --chown=node:node vendor/pstack ./vendor/pstack');
+
+    const lines = dockerignore
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+    const mdIgnoreIdx = lines.indexOf('*.md');
+    const pstackIncludeIdx = lines.indexOf('!vendor/pstack/**/*.md');
+    expect(mdIgnoreIdx).toBeGreaterThanOrEqual(0);
+    expect(pstackIncludeIdx).toBeGreaterThan(mdIgnoreIdx);
+    expect(lines).not.toContain('vendor/pstack');
+    expect(lines).not.toContain('vendor/pstack/');
+    expect(lines).not.toContain('vendor/pstack/LICENSE');
+    expect(lines).not.toContain('vendor/pstack/lock.json');
+  });
+
   it('provides valid LAN and Caddy HTTPS VPS Compose configurations and no hardcoded secrets', async () => {
     const [lanRaw, vpsRaw, caddyRaw, envRaw] = await Promise.all([
       readRepoFile('docker-compose.yml'),
