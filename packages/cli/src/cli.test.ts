@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -946,5 +947,190 @@ describe('@bureauhaus/cli', () => {
       sseAbort.abort();
       await Promise.allSettled([server.stop(), store.close()]);
     }
+  });
+
+  it('supports serve hosted network flags and BUREAUHAUS_* env var fallbacks', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, 'hosted.db');
+    const artifactsDir = path.join(workDir, 'artifacts');
+
+    const sendHostRequest = (
+      port: number,
+      urlPath: string,
+      hostHeader: string,
+      auth?: string,
+    ): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'GET',
+            path: urlPath,
+            headers: {
+              Host: hostHeader,
+              ...(auth ? { Authorization: auth } : {}),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString('utf8'),
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    // 1. CLI flags: --host 0.0.0.0 --allow-non-loopback --allow-host lan,vps.example.com --allow-origin same-host --trust-proxy --require-auth-read
+    const flagController = new AbortController();
+    let resolveFlagPort!: (port: number) => void;
+    const flagPortPromise = new Promise<number>((resolve) => {
+      resolveFlagPort = resolve;
+    });
+
+    const flagServePromise = runCli(
+      [
+        'serve',
+        '--port',
+        '0',
+        '--host',
+        '0.0.0.0',
+        '--allow-non-loopback',
+        '--allow-host',
+        'lan,vps.example.com',
+        '--allow-origin',
+        'same-host',
+        '--trust-proxy',
+        '--require-auth-read',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--token',
+        'cli-hosted-token',
+      ],
+      {
+        cwd: workDir,
+        stdout: (line) => {
+          const m = /listening on http:\/\/0\.0\.0\.0:(\d+)/.exec(line);
+          if (m?.[1]) {
+            resolveFlagPort(Number(m[1]));
+          }
+        },
+        stderr: () => undefined,
+        signal: flagController.signal,
+      },
+    );
+
+    try {
+      const port = await flagPortPromise;
+      const vpsHealth = await sendHostRequest(port, '/api/health', 'vps.example.com');
+      expect(vpsHealth.status).toBe(200);
+      expect(JSON.parse(vpsHealth.body)).toMatchObject({
+        ok: true,
+        hosted: {
+          non_loopback: true,
+          require_auth_read: true,
+        },
+      });
+
+      const evilHost = await sendHostRequest(port, '/api/health', 'evil.attacker');
+      expect(evilHost.status).toBe(403);
+
+      const unauthBoard = await sendHostRequest(port, '/api/board', '100.80.1.5:' + String(port));
+      expect(unauthBoard.status).toBe(401);
+
+      const authBoard = await sendHostRequest(
+        port,
+        '/api/board',
+        '100.80.1.5:' + String(port),
+        'Bearer cli-hosted-token',
+      );
+      expect(authBoard.status).toBe(200);
+    } finally {
+      flagController.abort();
+    }
+    expect(await flagServePromise).toBe(0);
+
+    // 2. Env fallbacks: BUREAUHAUS_HOST, BUREAUHAUS_ALLOW_NON_LOOPBACK, BUREAUHAUS_ALLOWED_HOSTS, BUREAUHAUS_ALLOWED_ORIGINS, BUREAUHAUS_TRUST_PROXY, BUREAUHAUS_REQUIRE_AUTH_READ
+    const envKeys = [
+      'BUREAUHAUS_HOST',
+      'BUREAUHAUS_ALLOW_NON_LOOPBACK',
+      'BUREAUHAUS_ALLOWED_HOSTS',
+      'BUREAUHAUS_ALLOWED_ORIGINS',
+      'BUREAUHAUS_TRUST_PROXY',
+      'BUREAUHAUS_REQUIRE_AUTH_READ',
+    ] as const;
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+
+    process.env.BUREAUHAUS_HOST = '0.0.0.0';
+    process.env.BUREAUHAUS_ALLOW_NON_LOOPBACK = '1';
+    process.env.BUREAUHAUS_ALLOWED_HOSTS = 'lan,env.example.com';
+    process.env.BUREAUHAUS_ALLOWED_ORIGINS = 'same-host';
+    process.env.BUREAUHAUS_TRUST_PROXY = 'true';
+    process.env.BUREAUHAUS_REQUIRE_AUTH_READ = '1';
+
+    const envController = new AbortController();
+    let resolveEnvPort!: (port: number) => void;
+    const envPortPromise = new Promise<number>((resolve) => {
+      resolveEnvPort = resolve;
+    });
+
+    const envServePromise = runCli(
+      [
+        'serve',
+        '--port',
+        '0',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--token',
+        'env-hosted-token',
+      ],
+      {
+        cwd: workDir,
+        stdout: (line) => {
+          const m = /listening on http:\/\/0\.0\.0\.0:(\d+)/.exec(line);
+          if (m?.[1]) {
+            resolveEnvPort(Number(m[1]));
+          }
+        },
+        stderr: () => undefined,
+        signal: envController.signal,
+      },
+    );
+
+    try {
+      const port = await envPortPromise;
+      const envHealth = await sendHostRequest(port, '/api/health', 'env.example.com');
+      expect(envHealth.status).toBe(200);
+      expect(JSON.parse(envHealth.body)).toMatchObject({
+        ok: true,
+        hosted: {
+          non_loopback: true,
+          require_auth_read: true,
+        },
+      });
+      const unauthBoard = await sendHostRequest(port, '/api/board', 'env.example.com');
+      expect(unauthBoard.status).toBe(401);
+    } finally {
+      envController.abort();
+      for (const k of envKeys) {
+        const prev = savedEnv[k];
+        if (prev === undefined) {
+          delete process.env[k];
+        } else {
+          process.env[k] = prev;
+        }
+      }
+    }
+    expect(await envServePromise).toBe(0);
   });
 });

@@ -55,14 +55,19 @@ import {
 } from './project-manager.js';
 import {
   DEFAULT_BIND_HOST,
+  createSessionCookieValue,
+  formatSessionCookieHeader,
   generateBearerToken,
   injectLocalAuthBootstrapMeta,
+  isLoopbackBindHost,
+  isLoopbackRemoteAddress,
   requiresBearerAuth,
   validateBearerToken,
   validateBindHost,
   validateHostHeader,
   validateLocalTokenSameOrigin,
   validateOriginHeader,
+  verifySessionCookieHeader,
 } from './security.js';
 import type { SseHub } from './sse.js';
 
@@ -89,7 +94,10 @@ export interface BureauhausServerOptions {
   port?: number | undefined;
   allowNonLoopback?: boolean | undefined;
   bearerToken?: string | undefined;
+  allowedHosts?: ReadonlyArray<string> | undefined;
   allowedOrigins?: ReadonlyArray<string> | undefined;
+  trustProxy?: boolean | undefined;
+  requireAuthRead?: boolean | undefined;
   keepaliveIntervalMs?: number | undefined;
   walPollIntervalMs?: number | undefined;
   maxBodyBytes?: number | undefined;
@@ -692,6 +700,7 @@ async function tryServeStaticSpa(
   method: 'GET' | 'HEAD',
   staticDir: string,
   bearerToken: string,
+  allowTokenBootstrap: boolean,
 ): Promise<boolean> {
   if (staticDir.trim().length === 0) {
     return false;
@@ -763,12 +772,13 @@ async function tryServeStaticSpa(
 
     const isRootIndexHtml = path.relative(realRoot, realTarget) === 'index.html';
     const rawData = await fs.readFile(realTarget);
-    const data = isRootIndexHtml
-      ? Buffer.from(
-          injectLocalAuthBootstrapMeta(rawData.toString('utf8'), bearerToken),
-          'utf8',
-        )
-      : rawData;
+    const data =
+      isRootIndexHtml && allowTokenBootstrap
+        ? Buffer.from(
+            injectLocalAuthBootstrapMeta(rawData.toString('utf8'), bearerToken),
+            'utf8',
+          )
+        : rawData;
     res.statusCode = 200;
     res.setHeader('Content-Type', getStaticMimeType(realTarget));
     res.setHeader('Content-Length', String(data.byteLength));
@@ -875,12 +885,34 @@ export function createBureauhausServer(
 
     // 1. Strict DNS-rebinding & CSRF guards on EVERY incoming request
     const allowedPorts = boundPort !== null ? [boundPort] : undefined;
-    validateHostHeader(req.headers.host, allowedPorts);
+    const parsedHost = validateHostHeader(
+      req.headers.host,
+      allowedPorts,
+      options.allowedHosts,
+    );
 
     const originHeader = req.headers.origin;
-    validateOriginHeader(originHeader, method, options.allowedOrigins);
+    validateOriginHeader(
+      originHeader,
+      method,
+      options.allowedOrigins,
+      options.allowedHosts,
+      req.headers.host,
+    );
+
+    const hasProxyHeaders = Boolean(
+      options.trustProxy &&
+        (req.headers['x-forwarded-for'] !== undefined ||
+          req.headers['x-forwarded-host'] !== undefined),
+    );
 
     if (method === 'GET' && pathname === '/api/auth/local-token') {
+      if (hasProxyHeaders) {
+        throw errors.forbiddenOrigin(
+          'Local token endpoint is forbidden for proxied requests',
+          { proxied: true },
+        );
+      }
       validateLocalTokenSameOrigin({
         remoteAddress: req.socket?.remoteAddress,
         hostHeader: req.headers.host,
@@ -916,13 +948,46 @@ export function createBureauhausServer(
       return;
     }
 
-    // 2. Bearer token enforcement on /mcp and all mutating /api/* routes
-    if (requiresBearerAuth(method, pathname)) {
-      validateBearerToken(req.headers.authorization, token);
+    // 2. Bearer token / session cookie enforcement on /mcp and /api/* routes
+    if (
+      requiresBearerAuth(method, pathname, {
+        requireAuthRead: options.requireAuthRead,
+      })
+    ) {
+      const isReadMethod = method === 'GET' || method === 'HEAD';
+      const isApiPath = pathname === '/api' || pathname.startsWith('/api/');
+      if (options.requireAuthRead === true && isReadMethod && isApiPath) {
+        if (!verifySessionCookieHeader(req.headers.cookie, token)) {
+          validateBearerToken(req.headers.authorization, token);
+        }
+      } else {
+        validateBearerToken(req.headers.authorization, token);
+      }
     }
 
     // 3. Route dispatch
-    if (method === 'GET' && pathname === '/api/health') {
+    if (pathname === '/api/auth/session' && (method === 'POST' || method === 'DELETE')) {
+      const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+        .split(',')[0]
+        ?.trim()
+        .toLowerCase();
+      const isHttps = Boolean(options.trustProxy && forwardedProto === 'https');
+      const cookieHeader =
+        method === 'POST'
+          ? formatSessionCookieHeader(createSessionCookieValue(token), {
+              secure: isHttps,
+            })
+          : formatSessionCookieHeader('', {
+              secure: isHttps,
+              maxAgeSeconds: 0,
+            });
+      res.setHeader('Set-Cookie', cookieHeader);
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
       let update: HealthUpdateInfo | null = null;
       if (options.getUpdateStatus) {
         try {
@@ -931,13 +996,34 @@ export function createBureauhausServer(
           update = null;
         }
       }
-      sendJson(res, 200, {
+      const includeHostedHealth =
+        Boolean(options.allowNonLoopback) ||
+        !isLoopbackBindHost(bindHost) ||
+        Boolean(options.requireAuthRead);
+      const healthPayload = {
         ok: true,
         version: serverVersion,
         pid: process.pid,
         ...(effectiveUiBuildId ? { ui_build_id: effectiveUiBuildId } : {}),
         ...(update ? { update } : {}),
-      });
+        ...(includeHostedHealth
+          ? {
+              hosted: {
+                non_loopback: !isLoopbackBindHost(bindHost),
+                require_auth_read: Boolean(options.requireAuthRead),
+              },
+            }
+          : {}),
+      };
+      if (method === 'HEAD') {
+        const body = JSON.stringify(healthPayload);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Length', String(Buffer.byteLength(body, 'utf8')));
+        res.end();
+        return;
+      }
+      sendJson(res, 200, healthPayload);
       return;
     }
 
@@ -1642,7 +1728,18 @@ export function createBureauhausServer(
       !pathname.startsWith('/mcp/') &&
       options.staticDir !== undefined
     ) {
-      const served = await tryServeStaticSpa(req, res, method, options.staticDir, token);
+      const allowTokenBootstrap =
+        isLoopbackRemoteAddress(req.socket?.remoteAddress) &&
+        isLoopbackBindHost(parsedHost.hostname) &&
+        !hasProxyHeaders;
+      const served = await tryServeStaticSpa(
+        req,
+        res,
+        method,
+        options.staticDir,
+        token,
+        allowTokenBootstrap,
+      );
       if (served) {
         return;
       }
@@ -1660,6 +1757,9 @@ export function createBureauhausServer(
     });
   });
 
+  const urlHost =
+    bindHost.includes(':') && !bindHost.startsWith('[') ? `[${bindHost}]` : bindHost;
+
   return {
     server,
     uiBuildId: effectiveUiBuildId,
@@ -1669,7 +1769,7 @@ export function createBureauhausServer(
         return Promise.resolve({
           host: bindHost,
           port: boundPort,
-          url: `http://${bindHost}:${String(boundPort)}`,
+          url: `http://${urlHost}:${String(boundPort)}`,
         });
       }
 
@@ -1690,7 +1790,7 @@ export function createBureauhausServer(
           resolve({
             host: bindHost,
             port: boundPort,
-            url: `http://${bindHost}:${String(boundPort)}`,
+            url: `http://${urlHost}:${String(boundPort)}`,
           });
         };
 
