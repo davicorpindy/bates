@@ -1,6 +1,8 @@
 # Bureauhaus
 
-Local-first, passive, pull-based control plane for multi-vendor coding agents (Claude Code, Codex, Gemini, Antigravity).
+Local-first and self-hosted control plane for multi-vendor coding agents (**Antigravity**, **Claude Code**, **Codex**, and **Gemini CLI**).
+
+[Install with an AI Agent](#install-with-an-ai-agent) · [Deployments](#deployment-modes-at-a-glance) · [Manual Quickstart](#manual-quickstart) · [Packages](#monorepo-packages) · [Documentation](#documentation)
 
 | **Ops Board** | **Pixel Studio** |
 | :---: | :---: |
@@ -8,53 +10,92 @@ Local-first, passive, pull-based control plane for multi-vendor coding agents (C
 | **Decisions** | **Releases** |
 | ![Bureauhaus Decisions Governance](docs/assets/bureauhaus-decisions.png) | ![Bureauhaus Release Train](docs/assets/bureauhaus-releases.png) |
 
-## Overview
+## What Bureauhaus Does
 
-- **Event-Sourced Control Plane:** SQLite WAL (`STRICT` tables via Node 26 `node:sqlite`) with monotonic fencing tokens, CAS claim leases, idempotency keys, DAG topological frontier scheduling, and Git-verified proof-of-work receipts.
-- **15-Tool Dual-Transport MCP Server:** Token-frugal task & dynamic project-routing MCP tools (`list_projects`, `register_project`, `select_project`) alongside `board://`, `policy://`, and `ui://` resources served over `stdio` and stateless Streamable HTTP.
-- **Decisions & `AGENTS.md` Policy Compiler:** Compiles approved Decision cards into budget-checked `AGENTS.md` (with `CLAUDE.md` and `GEMINI.md` shims) and SHA-256 hash-drift detection.
-- **Deterministic Git Export:** Per-card Markdown + frontmatter, `board.toml`, and `board.json` projections with 3-way drift detection and `/project-kanban` migration support.
-- **Dark-Matte Ops Board & Pixel Studio:** Live SSE board projections with a custom Bayer `<DitherTransition>` and a 2:1 Isometric Cutaway Pixel Studio rendered on Canvas 2D with modular animated agent avatars.
+- **Event-Sourced SQLite Control Plane:** SQLite WAL (`STRICT` tables via Node `node:sqlite`) with atomic CAS claim leases, monotonic fencing tokens, idempotency keys, and DAG topological frontier scheduling.
+- **15-Tool Dual-Transport MCP Server:** Token-frugal task and workspace MCP served over `stdio` and stateless Streamable HTTP, with dynamic project routing (`list_projects`, `register_project`, `select_project`, `roots/list`) alongside `board://`, `policy://`, and `ui://` resources.
+- **4-Tier Git Proof-of-Work Receipts:** Verifies agent work with `verified` (local/mounted Git), `verified_remote` (bare mirrors or GitHub Commits API), `client_attested` (HMAC-SHA256 workstation bridge), and `agent_asserted` tiers enforced by per-project `receipt_policy` rules.
+- **Fail-Closed Governance & Policy Compiler:** Blocks claiming when global/repo decisions are pending, and compiles approved Decision cards into `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.cursor/rules/bureauhaus.mdc` with SHA-256 drift detection.
+- **Dark-Matte Ops Board & 2:1 Pixel Studio:** Live SSE board (`Backlog` -> `Done`), active work-hours tracking, Bayer `<DitherTransition>`, and an Open-Loft 2:1 Isometric Cutaway Pixel Studio with live time-of-day lighting and modular animated avatars.
+- **Self-Updating CLI (`bureauhaus` / `b8s`):** Cross-platform `b8s service` management (`launchd`, `systemd --user`, non-admin Windows Task Scheduler), `b8s update` with fail-closed restart verification, and automatic browser UI reload on server updates.
 
-## Packages
+## Install with an AI Agent
 
-| Package | Role |
-| --- | --- |
-| `@bureauhaus/core` | Domain types, Zod contracts, `Store` interface, `SqliteStore`, CAS leases, DAG engine, fractional indexing, Git receipt verifier |
-| `@bureauhaus/export` | Deterministic MD/TOML/JSON exporter, 3-way drift importer, `/project-kanban` migrator |
-| `@bureauhaus/policy` | Decision lifecycle, conflict detector, admission hooks, `AGENTS.md` compiler & drift reconciler |
-| `@bureauhaus/release` | Release train entities, Smart SemVer proposer, receipt changelog, config emitters |
-| `@bureauhaus/mcp` | Dual-transport MCP server (`stdio` + Streamable HTTP), dynamic project routing, & `ui://` MCP App resource |
-| `@bureauhaus/server` | `127.0.0.1` HTTP server, Host/Origin DNS-rebinding guard, bearer auth (`~/.bureauhaus/auth-token`), SSE stream, artifact store |
-| `@bureauhaus/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, 2:1 Isometric Cutaway Pixel Studio |
-| `@bureauhaus/cli` | `bureauhaus` / `b8s` CLI (`init`, `serve`, `mcp`, `projects`, `token`, `service`, `config`, `export`, `import`, `policy`, `status`, `update`) |
+Give this prompt to your coding agent (Antigravity, Claude Code, Codex, or Gemini CLI) inside this repository or from anywhere on your machine:
 
-## Primary Project Onboarding (Read First)
-
-> [!IMPORTANT]
-> **Track your project repository, not the Bureauhaus tool checkout.**
-> - When setting up Bureauhaus (or delegating setup to an AI agent), **always confirm which repository is your primary project first** before running `bureauhaus init` or `register_project`.
-> - **Never** silently initialize `.bureauhaus/bureauhaus.db` inside a cloned `bureauhaus` tool repository unless you are explicitly developing Bureauhaus itself.
-> - Keep global MCP configs workspace/registry-aware (`bureauhaus mcp`, or `node.exe <abs-cli-entry> mcp` on Windows) without hardcoding a `--db` path. See [docs/setup-agents.md](docs/setup-agents.md) for the full agent onboarding contract and copyable setup prompt.
-
-## Zero-Touch Setup (60 Seconds)
-
-Run these commands once to register your **primary project repository** and configure your agent harness—harnesses spawn workspace-aware `stdio` MCP on demand and auto-start the local Ops Board at `http://127.0.0.1:8767/`:
-
-```bash
-# 1. Register and initialize your primary project repository (from anywhere, without hardcoding --db)
-bureauhaus projects add /path/to/your-primary-repo --use
-
-# 2. Merge workspace-aware Bureauhaus MCP into your agent harness (antigravity | claude | codex | gemini)
-bureauhaus config antigravity --write
-
-# 3. Optional: keep the Ops Board service running across OS reboots
-bureauhaus service install
+```markdown
+Install Bureauhaus for me by following docs/setup-agents.md (and README.md).
+Before running any init, project registration, Docker, or config commands:
+1. Ask me which deployment topology I want (Local macOS/Linux, Local Windows PS 5.1/7, Docker LAN/Homelab, or Public VPS with Caddy HTTPS).
+2. Ask me which repository path is my primary project (and any extra repos to track) — do NOT initialize Bureauhaus inside the cloned bureauhaus tool repo unless I confirm I am developing Bureauhaus itself.
+3. Ask which agent harness(es) I use (antigravity, claude, codex, gemini) and my Git verification mode if hosting remotely.
+4. Follow every anti-footgun rule in docs/setup-agents.md, run post-install verification checks, and report exact outputs.
 ```
 
-### Windows Setup (PowerShell 5.1 & PowerShell 7)
+<details>
+<summary>Standalone fallback prompt (if your agent has not cloned Bureauhaus yet)</summary>
 
-Use [`scripts/install.ps1`](scripts/install.ps1) for native Windows bootstrapping (prompts for `-RepoPath` if omitted, writes BOM-free UTF-8 JSON MCP configs using `node.exe <abs-cli-entry> mcp`, and optionally installs the `BureauhausServer` Task Scheduler service):
+```markdown
+Clone https://github.com/davicorpindy/bureauhaus (or open my existing checkout), read docs/setup-agents.md first, ask me the 4 intake questions (target environment, primary repo path, agent harnesses, and remote Git verification mode if using Docker/VPS) before running setup commands, configure workspace-aware MCP without hardcoding --db, verify projects list / service status / auth token or health, and report exact results.
+```
+
+</details>
+
+### Agent Install Protocol (Read Before Running Anything)
+
+1. **Target environment:** Confirm **Local (macOS / Linux)**, **Local (Windows PS 5.1 / 7)**, **Docker on LAN / Homelab**, or **Public VPS (Caddy HTTPS)**.
+2. **Tracked repo(s):** Ask which repository is the user's primary project. **Never** silently run `b8s init` inside the cloned `bureauhaus` tool repo unless developing Bureauhaus itself.
+3. **Agent harness(es):** Confirm which clients to wire (`antigravity`, `claude`, `codex`, `gemini`).
+4. **Git proof-of-work mode:** Confirm **direct local Git** (`verified`), **Docker `/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`** (`verified`), **local `b8s mcp --remote` attestation bridge** (`client_attested`), or **VPS Git mirror / GitHub API** (`verified_remote`).
+5. **Anti-footgun rules:**
+   - Never hardcode `--db` in global MCP config unless intentionally pinning a single isolated board.
+   - On Windows, always launch `node.exe <abs-cli-entry> mcp` and write BOM-free UTF-8 JSON (`scripts/install.ps1` or `b8s config <client> --write`).
+   - Use **one shared multi-project container** mounting parent folders at `/workspaces` rather than one container per repository.
+   - Never expose `0.0.0.0` without explicit Host/Origin allowlists, strong bearer auth (`BUREAUHAUS_TOKEN`), and `BUREAUHAUS_REQUIRE_AUTH_READ=1` + HTTPS on untrusted networks.
+   - Always verify `projects list`, `service status` (or `/api/health`), and `token`/auth before reporting success.
+
+See [docs/setup-agents.md](docs/setup-agents.md) for the complete intake checklist, anti-footgun rules, and step-by-step playbooks for all four topologies.
+
+## Deployment Modes at a Glance
+
+| Topology | Best For | Git Receipt Tier | Auth & Network Guard | Setup Guide |
+| --- | --- | --- | --- | --- |
+| **Local (macOS / Linux)** | Solo/local agents on one workstation | `verified` (direct local Git) | `127.0.0.1` loopback + `~/.bureauhaus/auth-token` | [06-zero-touch-setup.md](docs/06-zero-touch-setup.md) |
+| **Local (Windows PS 5.1 & 7)** | Native Windows dev + Task Scheduler service | `verified` (direct local Git) | `127.0.0.1` loopback + `%USERPROFILE%\.bureauhaus\auth-token` | [windows-setup.md](docs/windows-setup.md) |
+| **Docker / LAN / Homelab** | Shared studio server on home/office LAN or Tailnet | `verified` (`/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`) or `client_attested` | `0.0.0.0` + `BUREAUHAUS_ALLOWED_HOSTS=lan` + `same-host` + Bearer token | [docker-hosting.md](docs/docker-hosting.md) |
+| **Public VPS (Caddy HTTPS)** | Remote teams & cloud-hosted boards behind TLS | `client_attested` (`--bridge`) &/or `verified_remote` (mirrors/GitHub API) | Internal port `8767`, Caddy TLS, `BUREAUHAUS_REQUIRE_AUTH_READ=1`, `HttpOnly` cookie | [docker-hosting.md](docs/docker-hosting.md) |
+
+## Manual Quickstart
+
+### Local macOS / Linux (From Source)
+
+Requires **Node `>=24.0.0`** (Node 26 `node:sqlite`) and `git`.
+
+```bash
+# 1. Install dependencies, build backend + Web UI, and link `bureauhaus` / `b8s` globally
+npm install
+npm run build
+npm run build:web
+npm link --workspace=@bureauhaus/cli
+
+# 2. Register your primary project repository (not the bureauhaus tool checkout)
+b8s projects add /path/to/your-primary-repo --use
+
+# 3. Wire workspace-aware stdio MCP into your harness (antigravity | claude | codex | gemini)
+b8s config antigravity --write
+
+# 4. Optional: install background Ops Board service (launchd / systemd --user)
+b8s service install
+
+# Useful day-2 commands:
+b8s token          # print ~/.bureauhaus/auth-token
+b8s status         # print board column counts and active leases
+b8s update         # pull, rebuild, and restart the running service
+```
+
+### Local Windows (PowerShell 5.1 & PowerShell 7)
+
+Run [`scripts/install.ps1`](scripts/install.ps1) after cloning (prompts for `-RepoPath` if omitted, writes BOM-free UTF-8 MCP configs using `node.exe`, and installs the non-admin `BureauhausServer` Task Scheduler service):
 
 ```powershell
 # Windows PowerShell 5.1
@@ -64,82 +105,53 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -R
 pwsh -NoProfile -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client all -InstallService
 ```
 
-See [docs/windows-setup.md](docs/windows-setup.md) for PowerShell 5.1/7 details, Task Scheduler artifacts, and UTF-8 BOM safety.
+See [docs/windows-setup.md](docs/windows-setup.md) for Task Scheduler artifacts, `--dry-run` previews, and UTF-8 BOM safety.
 
-### Docker, LAN & VPS Hosting
+### Docker (LAN / Homelab & Public VPS)
 
-Run Bureauhaus on a LAN/homelab host or behind automatic Caddy HTTPS on a public VPS, mount local Git repositories at `/workspaces`, and connect remote agents via Streamable HTTP (`b8s config <client> --server-url https://<domain>/mcp --token "$BUREAUHAUS_TOKEN" --write`). See [Docker, LAN & VPS Hosting](docs/docker-hosting.md).
-
-### MCP Dynamic Project Routing & Local Auth Token
-
-Global MCP sessions route dynamically across workspaces via `roots/list` and three built-in MCP tools—no per-repo `--db` flag required:
-
-- `list_projects` — list all registered projects, the active board, and the current session's bound project.
-- `register_project` — initialize and register `{ "repo_path": "/path/to/repo", "activate": true }`.
-- `select_project` — switch the active board and bind the current MCP session by `project_id` or `repo_path`.
-
-Manage additional repositories, auth tokens, and updates from the CLI at any time:
+Run a single multi-project container by mounting your host projects folder to `/workspaces` in [`docker-compose.yml`](docker-compose.yml) and setting `BUREAUHAUS_PATH_MAPPINGS` in [`.env.docker.example`](.env.docker.example) (copied to `.env`):
 
 ```bash
-bureauhaus projects list
-bureauhaus projects add /path/to/another-repo --use
-bureauhaus token          # print the shared ~/.bureauhaus/auth-token bearer token
-bureauhaus update
+cp .env.docker.example .env
+# Set BUREAUHAUS_TOKEN (e.g. `openssl rand -hex 32`) and BUREAUHAUS_PATH_MAPPINGS=/host/projects=/workspaces
+docker compose up -d --build
+
+# Connect a workstation agent via local stdio bridge with client_attested Git verification:
+b8s config claude --server-url https://board.example.com --token "$BUREAUHAUS_TOKEN" --attestation-secret "$BUREAUHAUS_ATTESTATION_SECRET" --bridge --sync-policy --write
 ```
 
-> [!NOTE]
-> The local HTTP/SSE server stores a single user-level bearer token at `~/.bureauhaus/auth-token` (`0o600`, overridable via `--token` or `BUREAUHAUS_TOKEN`), and the localhost Ops Board UI auto-resyncs on `401`. Run `bureauhaus token` whenever you need the token for external API calls.
+For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.example`), bare Git mirrors (`BUREAUHAUS_MIRRORS_DIR`), GitHub API verification, and SQLite WAL backups, see [docs/docker-hosting.md](docs/docker-hosting.md).
 
-See [docs/06-zero-touch-setup.md](docs/06-zero-touch-setup.md) for the full guide covering harness-managed MCP, `launchd`/`systemd --user` services, multi-project switching, the two-way Markdown feedback loop, and Release Train shipping.
+## Monorepo Packages
 
-## Quickstart (Building from Source)
+| Package | Role |
+| --- | --- |
+| `@bureauhaus/core` | Domain types, Zod contracts, `Store` interface, `SqliteStore`, CAS leases, DAG engine, fractional indexing, Git receipt verifier (`verified`, `verified_remote`, `client_attested`) |
+| `@bureauhaus/export` | Deterministic MD/TOML/JSON exporter, 3-way drift importer, `/project-kanban` migration |
+| `@bureauhaus/policy` | Decision lifecycle, conflict detector, admission hooks, `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursor` compiler & drift reconciler |
+| `@bureauhaus/release` | Release train entities, Smart SemVer proposer, receipt changelog, config emitters |
+| `@bureauhaus/mcp` | Dual-transport MCP (`stdio`, Streamable HTTP, `--remote` attestation bridge), dynamic project routing, `ui://` MCP App resource |
+| `@bureauhaus/server` | HTTP/SSE server, loopback/non-loopback Host & Origin guards, Bearer + `HttpOnly` session cookie auth, `/workspaces` repo discovery, artifact store |
+| `@bureauhaus/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, Open-Loft 2:1 Isometric Cutaway Pixel Studio |
+| `@bureauhaus/cli` | `bureauhaus` / `b8s` CLI (`init`, `serve`, `mcp`, `export`, `import`, `policy`, `status`, `config`, `projects`, `token`, `service`, `update`) |
 
-Requires Node `>=24.0.0` (Node 26 `node:sqlite`).
+## Documentation
 
-```bash
-npm install
-npm run build
-npm run build:web
-npm run typecheck
-npm run test:run
-```
+### Setup & Operations Guides
 
-Run `npm link --workspace=@bureauhaus/cli` after building to expose both `bureauhaus` and the `b8s` shorthand alias globally on your `PATH` (for example, `b8s status`, `b8s serve`, or `b8s projects list`).
+- [docs/setup-agents.md](docs/setup-agents.md) — Universal AI agent install contract, mandatory pre-install intake, anti-footgun rules, and step-by-step playbooks for local, Windows, Docker/LAN, and VPS deployments
+- [docs/06-zero-touch-setup.md](docs/06-zero-touch-setup.md) — Harness-managed `stdio` MCP, OS background services (`launchd` / `systemd --user` / Task Scheduler), multi-project switching, and two-way Markdown feedback loop
+- [docs/windows-setup.md](docs/windows-setup.md) — Windows PowerShell 5.1 & PowerShell 7 installation, `node.exe` MCP launcher, UTF-8 BOM safety, and non-admin Task Scheduler service
+- [docs/docker-hosting.md](docs/docker-hosting.md) — BuildKit layer-cached Docker builds, `/workspaces` multi-project hosting, Caddy HTTPS VPS overlay, `verified_remote` / `client_attested` receipts, and SQLite WAL backups
 
-Register your target repository (run `bureauhaus init` inside your target project directory, or use `projects add`), run the HTTP/SSE control plane or workspace-aware `stdio` MCP server, and inspect client MCP configs:
+### Architecture & Planning Docs
 
-```bash
-# Register and initialize a target project repository (never run inside the tool checkout unless developing Bureauhaus)
-npx bureauhaus projects add /path/to/your-primary-repo --use
-
-# Start the local HTTP/SSE + Streamable HTTP MCP server (default 127.0.0.1:8767)
-npx bureauhaus serve
-
-# Or start the workspace-aware MCP server over stdio
-npx bureauhaus mcp
-
-# Print the active local bearer token (~/.bureauhaus/auth-token)
-npx bureauhaus token
-
-# Generate workspace-aware MCP client configuration snippets
-npx bureauhaus config antigravity
-npx bureauhaus config claude
-npx bureauhaus config codex
-npx bureauhaus config gemini
-```
-
-## Architecture & Planning Docs
-
-- [setup-agents.md](docs/setup-agents.md) — Primary-repo onboarding contract & copyable agent setup prompt
-- [windows-setup.md](docs/windows-setup.md) — Windows PowerShell 5.1 & PowerShell 7 setup guide
-- [docker-hosting.md](docs/docker-hosting.md) — Docker, LAN/homelab, Caddy HTTPS VPS hosting, & SQLite WAL backups
-- [00-research-brief.html](docs/00-research-brief.html)
-- [01-reframe.md](docs/01-reframe.md)
-- [02-sharpen.md](docs/02-sharpen.md)
-- [03-architecture.md](docs/03-architecture.md)
-- [04-implementation-plan.md](docs/04-implementation-plan.md)
-- [05-dogfood-cutover.md](docs/05-dogfood-cutover.md)
-- [06-zero-touch-setup.md](docs/06-zero-touch-setup.md)
+- [docs/00-research-brief.html](docs/00-research-brief.html) — Original *Agent Kanban Studio Research* brief synthesizing the multi-agent control plane model and isometric studio concept
+- [docs/01-reframe.md](docs/01-reframe.md) — Problem reframe (`pstack` `/reframe`) establishing domain vocabulary, failure blind spots, and pull-based control plane invariants
+- [docs/02-sharpen.md](docs/02-sharpen.md) — Practitioner specification (`pstack` `/sharpen`) detailing SQLite WAL `STRICT` storage, CAS claim fencing tokens, DAG frontiers, and verification oracles
+- [docs/03-architecture.md](docs/03-architecture.md) — Design-it-Twice architecture decision record (TypeScript monorepo vs Go), frozen core contracts, MCP tools, and Pixel Studio architecture
+- [docs/04-implementation-plan.md](docs/04-implementation-plan.md) — Locked product decisions, Smart SemVer release train spec, and wave execution plan
+- [docs/05-dogfood-cutover.md](docs/05-dogfood-cutover.md) — Wave 2b migration runbook (`t_012`) cutting over from `/project-kanban` `board.json` to Bureauhaus's live SQLite + MCP board
 
 ## License
 
