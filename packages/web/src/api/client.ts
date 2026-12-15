@@ -376,6 +376,22 @@ export interface ReviewCardResponse {
   event_seq: number;
 }
 
+export interface ReleaseCardPayload {
+  target_column?: 'backlog' | 'ready' | 'blocked' | undefined;
+  reason?: string | undefined;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
+export interface ReleaseCardResponse {
+  card_id: string;
+  column: CardColumn;
+  version: number;
+  lease_token: number;
+  event_seq: number;
+}
+
 export interface ApiClientConfig {
   baseUrl: string;
   token: string;
@@ -2474,6 +2490,31 @@ export async function submitCardReview(
     comment: raw.comment,
     event_seq: raw.event_seq,
   };
+}
+
+export async function releaseCardLease(
+  baseUrl: string,
+  cardId: string,
+  payload: ReleaseCardPayload,
+  bearerToken: string,
+  projectId?: string | null,
+): Promise<ReleaseCardResponse> {
+  return fetchJson<ReleaseCardResponse>(
+    buildUrl(
+      baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/release`,
+      projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: bearerToken,
+      projectId,
+    },
+  );
 }
 
 export async function patchCardWithOcc(

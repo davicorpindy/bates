@@ -1244,4 +1244,118 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       await storeMain.close();
     }
   });
+
+  it('periodically sweeps expired leases across open project contexts and broadcasts card.lease_expired over SSE', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-sweeper-');
+    const store = new SqliteStore(':memory:');
+    const srv = createBureauhausServer({
+      store,
+      artifactsDir: path.join(dir, 'artifacts'),
+      host: '127.0.0.1',
+      port: 0,
+      keepaliveIntervalMs: 50,
+      walPollIntervalMs: 0,
+      leaseSweepIntervalMs: 25,
+    });
+
+    const abort = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const addr = await srv.start();
+      const userActor = { actor_type: 'user' as const, actor_id: 'operator' };
+      const agentActor = {
+        actor_type: 'agent' as const,
+        actor_id: 'worker-sweeper',
+        session_id: 'sess_sweep',
+      };
+
+      await store.createCard(
+        { id: 'c_sweep_1', title: 'Expired lease card', column: 'ready' },
+        userActor,
+      );
+      const claim = await store.claimCard(
+        {
+          card_id: 'c_sweep_1',
+          agent_id: 'worker-sweeper',
+          session_id: 'sess_sweep',
+          lease_ttl_seconds: 1,
+        },
+        agentActor,
+      );
+
+      const sseRes = await fetch(
+        `${addr.url}/api/events?since_seq=${String(claim.event_seq)}`,
+        { signal: abort.signal },
+      );
+      expect(sseRes.status).toBe(200);
+      reader = sseRes.body!.getReader();
+
+      // Force lease expiration in the past so the next periodic sweeper tick picks it up
+      const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+      db.prepare('UPDATE leases SET lease_expires_at = ? WHERE id = ?').run(
+        '2020-01-01T00:00:00.000Z',
+        claim.lease_id,
+      );
+
+      const decoder = new TextDecoder();
+      let sseBuf = '';
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !sseBuf.includes('event: card.lease_expired')) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        sseBuf += decoder.decode(value, { stream: true });
+      }
+
+      expect(sseBuf).toContain('event: card.lease_expired');
+      expect(sseBuf).toContain('"entity_id":"c_sweep_1"');
+
+      const cardAfter = await store.getCard('c_sweep_1');
+      expect(cardAfter?.column).toBe('ready');
+      expect(cardAfter?.reclaim_count).toBe(1);
+    } finally {
+      abort.abort();
+      await reader?.cancel().catch(() => undefined);
+      await srv.stop();
+      await store.close();
+    }
+  });
+
+  it('does not run background lease sweeping when leaseSweepIntervalMs <= 0', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-sweeper-off-');
+    const store = new SqliteStore(':memory:');
+    const manager = new ProjectStoreManager({
+      store,
+      artifactsDir: path.join(dir, 'artifacts'),
+      maxArtifactBytes: 1024 * 1024,
+      defaultActor: { actor_type: 'user', actor_id: 'operator' },
+      walPollIntervalMs: 0,
+      leaseSweepIntervalMs: 0,
+    });
+
+    try {
+      await store.createCard(
+        { id: 'c_sweep_off', title: 'Disabled sweeper card', column: 'ready' },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+      const claim = await store.claimCard(
+        { card_id: 'c_sweep_off', agent_id: 'worker-off', session_id: 'sess_off' },
+        { actor_type: 'agent', actor_id: 'worker-off', session_id: 'sess_off' },
+      );
+
+      const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+      db.prepare('UPDATE leases SET lease_expires_at = ? WHERE id = ?').run(
+        '2020-01-01T00:00:00.000Z',
+        claim.lease_id,
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const cardStillInProgress = await store.getCard('c_sweep_off');
+      expect(cardStillInProgress?.column).toBe('in_progress');
+    } finally {
+      await manager.close();
+      await store.close();
+    }
+  });
 });
