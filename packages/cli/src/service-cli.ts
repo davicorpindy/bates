@@ -1,10 +1,15 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type SpawnOptions } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  isProcessAlive,
+  readServerRuntime,
+  resolveServerRuntimePath,
+} from './server-runtime.js';
 
 export const MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
 export const LINUX_SERVICE_UNIT = 'bureauhaus.service';
@@ -15,6 +20,12 @@ export const WINDOWS_LAUNCHER_NAME = 'bureauhaus-launch.vbs';
 const DEFAULT_SERVER_HOST = '127.0.0.1';
 const DEFAULT_SERVER_PORT = 8767;
 const HEALTH_PROBE_TIMEOUT_MS = 300;
+const SHUTDOWN_HTTP_TIMEOUT_MS = 1000;
+const SHUTDOWN_GRACE_POLL_MS = 1000;
+const SIGTERM_POLL_MS = 2000;
+const HEALTH_DOWN_POLL_MS = 2500;
+const HEALTH_UP_POLL_MS = 5000;
+const POLL_INTERVAL_MS = 100;
 const DEFAULT_PATH_ENV = '/usr/local/bin:/usr/bin:/bin';
 
 export type SupportedServicePlatform = 'darwin' | 'linux' | 'win32';
@@ -93,6 +104,80 @@ export type ServiceExecRunner = (
   options?: { cwd?: string | undefined; env?: NodeJS.ProcessEnv | undefined },
 ) => Promise<ServiceExecResult>;
 
+export interface ServerRuntimeRecord {
+  pid: number;
+  host?: string | undefined;
+  port?: number | undefined;
+  db_path?: string | undefined;
+  artifacts_dir?: string | undefined;
+  static_dir?: string | undefined;
+  cli_entry_path?: string | undefined;
+  version?: string | undefined;
+  ui_build_id?: string | undefined;
+  started_at?: string | undefined;
+}
+
+export interface HealthProbeResult {
+  healthy: boolean;
+  version?: string | undefined;
+  pid?: number | undefined;
+  ui_build_id?: string | undefined;
+}
+
+export type RestartStrategy = 'service' | 'standalone' | 'none';
+
+export interface RestartRuntimeResult {
+  restarted: boolean;
+  strategy: RestartStrategy;
+  platform: SupportedServicePlatform;
+  installed: boolean;
+  healthy: boolean;
+  healthUrl: string;
+  host: string;
+  port: number;
+  previous_pid?: number | undefined;
+  pid?: number | undefined;
+  version?: string | undefined;
+  ui_build_id?: string | undefined;
+  warnings: string[];
+}
+
+export interface SpawnedProcessLike {
+  pid?: number | undefined;
+  unref?: (() => unknown) | undefined;
+  on?: ((event: 'error', listener: (err: Error) => void) => unknown) | undefined;
+}
+
+export type RestartSpawnFn = (
+  command: string,
+  args: string[],
+  options: SpawnOptions,
+) => SpawnedProcessLike;
+
+export interface RestartRuntimeOptions {
+  execRunner?: ServiceExecRunner | undefined;
+  fetchFn?: typeof fetch | undefined;
+  spawnFn?: RestartSpawnFn | undefined;
+  isPidAliveFn?: ((pid: number) => boolean) | undefined;
+  killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+  readRuntimeFn?:
+    | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
+    | undefined;
+  loadAuthTokenFn?: (() => Promise<string | null> | string | null) | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
+  platform?: NodeJS.Platform | string | undefined;
+  homeDir?: string | undefined;
+  uid?: number | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  cliEntryPath?: string | undefined;
+  nodeExecPath?: string | undefined;
+  staticDir?: string | undefined;
+  cwd?: string | undefined;
+  port?: number | undefined;
+  host?: string | undefined;
+  ifRunning?: boolean | undefined;
+}
+
 export interface ServiceCliOptions {
   cwd?: string | undefined;
   stdout?: ((line: string) => void) | undefined;
@@ -109,6 +194,14 @@ export interface ServiceCliOptions {
   pathEnv?: string | undefined;
   execRunner?: ServiceExecRunner | undefined;
   fetchFn?: typeof fetch | undefined;
+  spawnFn?: RestartSpawnFn | undefined;
+  isPidAliveFn?: ((pid: number) => boolean) | undefined;
+  killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+  readRuntimeFn?:
+    | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
+    | undefined;
+  loadAuthTokenFn?: (() => Promise<string | null> | string | null) | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
 }
 
 export interface ServiceStatusReport {
@@ -128,6 +221,7 @@ const SERVICE_HELP = [
   '  install    Install and start the Bureauhaus background OS service',
   '  uninstall  Stop, disable, and remove the Bureauhaus OS service',
   '  status     Check service installation, manager state, and /api/health',
+  '  restart    Restart the Bureauhaus OS service or running standalone server',
   '',
   'Install options:',
   `  --port <n>          HTTP server port (default: ${String(DEFAULT_SERVER_PORT)})`,
@@ -143,6 +237,12 @@ const SERVICE_HELP = [
   'Status options:',
   '  --json              Emit machine-readable status JSON',
   `  --port <n>          Port to probe on 127.0.0.1 (default: ${String(DEFAULT_SERVER_PORT)})`,
+  '',
+  'Restart options:',
+  '  --if-running        Only restart if the service or standalone server is currently running',
+  `  --port <n>          HTTP server port (default: runtime port or ${String(DEFAULT_SERVER_PORT)})`,
+  `  --host <host>       HTTP bind host (default: runtime host or ${DEFAULT_SERVER_HOST})`,
+  '  --json              Emit machine-readable restart JSON',
 ].join('\n');
 
 function assertSupportedPlatform(platform: string): SupportedServicePlatform {
@@ -668,7 +768,10 @@ function throwSchtasksError(
   throw new Error(formatExecError('schtasks.exe', args, result));
 }
 
-async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<boolean> {
+async function probeHealthDetails(
+  healthUrl: string,
+  fetchFn: typeof fetch,
+): Promise<HealthProbeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
@@ -676,21 +779,583 @@ async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<bo
   try {
     const response = await fetchFn(healthUrl, { signal: controller.signal });
     if (!response.ok) {
-      return false;
+      return { healthy: false };
     }
     try {
       const payload = (await response.json()) as unknown;
-      if (payload !== null && typeof payload === 'object' && 'ok' in payload) {
-        return (payload as { ok: unknown }).ok === true;
+      if (payload !== null && typeof payload === 'object') {
+        const record = payload as Record<string, unknown>;
+        if ('ok' in record && record.ok !== true) {
+          return { healthy: false };
+        }
+        const version =
+          typeof record.version === 'string' && record.version.trim().length > 0
+            ? record.version.trim()
+            : undefined;
+        const pid =
+          typeof record.pid === 'number' && Number.isInteger(record.pid) && record.pid > 0
+            ? record.pid
+            : undefined;
+        const uiBuildId =
+          typeof record.ui_build_id === 'string' && record.ui_build_id.trim().length > 0
+            ? record.ui_build_id.trim()
+            : undefined;
+        return {
+          healthy: true,
+          ...(version !== undefined ? { version } : {}),
+          ...(pid !== undefined ? { pid } : {}),
+          ...(uiBuildId !== undefined ? { ui_build_id: uiBuildId } : {}),
+        };
       }
     } catch {
       // Allow 200 OK responses without JSON body in tests
     }
-    return true;
+    return { healthy: true };
   } catch {
-    return false;
+    return { healthy: false };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<boolean> {
+  const probe = await probeHealthDetails(healthUrl, fetchFn);
+  return probe.healthy;
+}
+
+function defaultKillPid(pid: number, signal: NodeJS.Signals | number = 'SIGTERM'): void {
+  try {
+    process.kill(pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ESRCH') {
+      throw error;
+    }
+  }
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function defaultLoadAuthToken(
+  stateDir: string,
+  pathApi: typeof path,
+  env: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  const envToken = env.BUREAUHAUS_TOKEN?.trim();
+  if (envToken && envToken.length > 0) {
+    return envToken;
+  }
+  const envTokenDir = env.BUREAUHAUS_AUTH_TOKEN_DIR?.trim();
+  const tokenDir =
+    envTokenDir && envTokenDir.length > 0 ? pathApi.resolve(envTokenDir) : stateDir;
+  const tokenPath = pathApi.join(tokenDir, 'auth-token');
+  try {
+    const raw = await fs.readFile(tokenPath, 'utf8');
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDefaultStaticDir(
+  cwd: string,
+  cliEntryPath: string,
+): Promise<string | undefined> {
+  const cliDir = path.dirname(cliEntryPath);
+  const candidates = [
+    path.resolve(cliDir, '..', '..', 'web', 'dist-web'),
+    path.resolve(cliDir, '..', 'dist-web'),
+    path.resolve(cliDir, 'dist-web'),
+    path.resolve(cwd, 'packages', 'web', 'dist-web'),
+    path.resolve(cwd, 'packages', 'cli', 'dist-web'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const stat = await fs.stat(candidate);
+      if (stat.isDirectory()) {
+        return candidate;
+      }
+    } catch {
+      // Ignore missing static dir candidate
+    }
+  }
+  return undefined;
+}
+
+async function waitForHealthDown(
+  healthUrl: string,
+  fetchFn: typeof fetch,
+  sleepFn: (ms: number) => Promise<void>,
+  maxMs = HEALTH_DOWN_POLL_MS,
+): Promise<boolean> {
+  if (!(await probeHealthDetails(healthUrl, fetchFn)).healthy) {
+    return true;
+  }
+  for (let elapsed = 0; elapsed < maxMs; elapsed += POLL_INTERVAL_MS) {
+    await sleepFn(POLL_INTERVAL_MS);
+    if (!(await probeHealthDetails(healthUrl, fetchFn)).healthy) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function waitForHealthUp(
+  healthUrl: string,
+  fetchFn: typeof fetch,
+  sleepFn: (ms: number) => Promise<void>,
+  maxMs = HEALTH_UP_POLL_MS,
+): Promise<HealthProbeResult> {
+  for (let elapsed = 0; elapsed <= maxMs; elapsed += POLL_INTERVAL_MS) {
+    const probe = await probeHealthDetails(healthUrl, fetchFn);
+    if (probe.healthy) {
+      return probe;
+    }
+    if (elapsed < maxMs) {
+      await sleepFn(POLL_INTERVAL_MS);
+    }
+  }
+  return { healthy: false };
+}
+
+async function stopLiveServerProcess(params: {
+  platform: SupportedServicePlatform;
+  cwd: string;
+  host: string;
+  port: number;
+  healthUrl: string;
+  healthUp: boolean;
+  targetPid: number | undefined;
+  execRunner: ServiceExecRunner;
+  fetchFn: typeof fetch;
+  isPidAliveFn: (pid: number) => boolean;
+  killPidFn: (pid: number, signal?: NodeJS.Signals | number) => void;
+  loadAuthTokenFn: () => Promise<string | null> | string | null;
+  sleepFn: (ms: number) => Promise<void>;
+  warnings: string[];
+}): Promise<void> {
+  const {
+    platform,
+    cwd,
+    host,
+    port,
+    healthUrl,
+    healthUp,
+    targetPid,
+    execRunner,
+    fetchFn,
+    isPidAliveFn,
+    killPidFn,
+    loadAuthTokenFn,
+    sleepFn,
+    warnings,
+  } = params;
+
+  if (healthUp) {
+    let token: string | null = null;
+    try {
+      token = await loadAuthTokenFn();
+    } catch {
+      token = null;
+    }
+    if (token && token.trim().length > 0) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, SHUTDOWN_HTTP_TIMEOUT_MS);
+      try {
+        await fetchFn(`http://${host}:${String(port)}/api/system/shutdown`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token.trim()}` },
+          signal: controller.signal,
+        });
+      } catch {
+        // Ignore connection drop when server closes during shutdown
+      } finally {
+        clearTimeout(timer);
+      }
+
+      for (let elapsed = 0; elapsed < SHUTDOWN_GRACE_POLL_MS; elapsed += POLL_INTERVAL_MS) {
+        if (targetPid !== undefined && targetPid !== process.pid) {
+          if (!isPidAliveFn(targetPid)) {
+            break;
+          }
+        } else if (!(await probeHealthDetails(healthUrl, fetchFn)).healthy) {
+          break;
+        }
+        await sleepFn(POLL_INTERVAL_MS);
+      }
+    }
+  }
+
+  if (targetPid !== undefined && targetPid > 0) {
+    if (targetPid === process.pid) {
+      warnings.push(
+        `Refused to signal current process PID ${String(targetPid)} while stopping live server.`,
+      );
+    } else if (isPidAliveFn(targetPid)) {
+      if (platform === 'win32') {
+        try {
+          await execRunner(
+            'taskkill.exe',
+            ['/PID', String(targetPid), '/T', '/F'],
+            { cwd },
+          );
+        } catch {
+          // Fall back to killPidFn below if taskkill fails
+        }
+        if (isPidAliveFn(targetPid)) {
+          try {
+            killPidFn(targetPid, 'SIGTERM');
+          } catch {
+            // Ignore ESRCH / termination failures
+          }
+        }
+      } else {
+        try {
+          killPidFn(targetPid, 'SIGTERM');
+        } catch {
+          // Ignore ESRCH
+        }
+        for (let elapsed = 0; elapsed < SIGTERM_POLL_MS; elapsed += POLL_INTERVAL_MS) {
+          if (!isPidAliveFn(targetPid)) {
+            break;
+          }
+          await sleepFn(POLL_INTERVAL_MS);
+        }
+        if (isPidAliveFn(targetPid)) {
+          try {
+            killPidFn(targetPid, 'SIGKILL');
+          } catch {
+            // Ignore ESRCH
+          }
+        }
+      }
+    }
+  }
+
+  const released = await waitForHealthDown(healthUrl, fetchFn, sleepFn, HEALTH_DOWN_POLL_MS);
+  if (!released) {
+    warnings.push(
+      `Previous server at ${healthUrl} did not stop responding within ${String(HEALTH_DOWN_POLL_MS)}ms.`,
+    );
+  }
+}
+
+async function probeWin32TaskRunning(
+  execRunner: ServiceExecRunner,
+  cwd: string,
+): Promise<boolean> {
+  const res = await execRunner(
+    'schtasks.exe',
+    ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
+    { cwd },
+  );
+  if (res.exitCode !== 0) {
+    return false;
+  }
+  const statusMatch = res.stdout.match(/^Status:\s*(.+)$/im);
+  if (statusMatch) {
+    return statusMatch[1]!.trim().toLowerCase() === 'running';
+  }
+  return true;
+}
+
+/**
+ * Restarts the Bureauhaus background OS service (when installed) or an active
+ * standalone `bureauhaus serve` process, ensuring the port is released and
+ * waiting for `/api/health` to recover.
+ */
+export async function restartBureauhausRuntime(
+  options: RestartRuntimeOptions = {},
+): Promise<RestartRuntimeResult> {
+  const platform = assertSupportedPlatform(options.platform ?? process.platform);
+  const env = options.env ?? process.env;
+  const envHome =
+    options.env !== undefined
+      ? options.env.HOME?.trim() || options.env.USERPROFILE?.trim() || undefined
+      : undefined;
+  const paths = resolveServicePaths({
+    platform,
+    homeDir: options.homeDir ?? envHome,
+  });
+  const pathApi = getPathApi(platform, paths.stateDir);
+  const cwd = options.cwd ?? process.cwd();
+  const execRunner = options.execRunner ?? defaultExecRunner;
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const spawnFn: RestartSpawnFn =
+    options.spawnFn ??
+    ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
+  const isPidAliveFn = options.isPidAliveFn ?? isProcessAlive;
+  const killPidFn = options.killPidFn ?? defaultKillPid;
+  const envRuntimeFile = env.BUREAUHAUS_RUNTIME_FILE?.trim();
+  const fallbackRuntimePath =
+    !envRuntimeFile && (options.homeDir !== undefined || envHome !== undefined)
+      ? pathApi.join(paths.stateDir, 'server-runtime.json')
+      : undefined;
+  const runtimePath = resolveServerRuntimePath(fallbackRuntimePath, env);
+  const readRuntimeFn =
+    options.readRuntimeFn ?? (() => readServerRuntime(runtimePath));
+  const loadAuthTokenFn =
+    options.loadAuthTokenFn ?? (() => defaultLoadAuthToken(paths.stateDir, pathApi, env));
+  const sleepFn = options.sleepFn ?? defaultSleep;
+  const ifRunning = options.ifRunning === true;
+  const warnings: string[] = [];
+
+  const installed = await fileExists(paths.unitPath);
+  const runtime = await readRuntimeFn();
+
+  const explicitHost = options.host?.trim() ? options.host.trim() : undefined;
+  const explicitPort = options.port;
+  let effectiveHost = explicitHost ?? runtime?.host ?? DEFAULT_SERVER_HOST;
+  let effectivePort = explicitPort ?? runtime?.port ?? DEFAULT_SERVER_PORT;
+  let healthUrl = `http://${effectiveHost}:${String(effectivePort)}/api/health`;
+  let initialHealth = await probeHealthDetails(healthUrl, fetchFn);
+
+  if (
+    !initialHealth.healthy &&
+    explicitPort === undefined &&
+    runtime?.port !== undefined &&
+    runtime.port !== DEFAULT_SERVER_PORT
+  ) {
+    const fallbackHost = explicitHost ?? DEFAULT_SERVER_HOST;
+    const fallbackUrl = `http://${fallbackHost}:${String(DEFAULT_SERVER_PORT)}/api/health`;
+    const fallbackProbe = await probeHealthDetails(fallbackUrl, fetchFn);
+    if (fallbackProbe.healthy || !isPidAliveFn(runtime.pid)) {
+      effectiveHost = fallbackHost;
+      effectivePort = DEFAULT_SERVER_PORT;
+      healthUrl = fallbackUrl;
+      initialHealth = fallbackProbe;
+    }
+  }
+
+  const healthUp = initialHealth.healthy;
+  const targetPid =
+    initialHealth.pid ??
+    (runtime !== null &&
+    (runtime.port === undefined || runtime.port === effectivePort || !healthUp)
+      ? runtime.pid
+      : undefined);
+
+  const stopLive = async (): Promise<void> => {
+    await stopLiveServerProcess({
+      platform,
+      cwd,
+      host: effectiveHost,
+      port: effectivePort,
+      healthUrl,
+      healthUp,
+      targetPid,
+      execRunner,
+      fetchFn,
+      isPidAliveFn,
+      killPidFn,
+      loadAuthTokenFn,
+      sleepFn,
+      warnings,
+    });
+  };
+
+  if (installed) {
+    let didRestartService = false;
+
+    if (platform === 'darwin') {
+      const uid = resolveUserUid(options.uid);
+      const domain = `gui/${String(uid)}`;
+      const serviceTarget = `${domain}/${MACOS_SERVICE_LABEL}`;
+      const printRes = await execRunner('launchctl', ['print', serviceTarget], { cwd });
+      const isLoaded = printRes.exitCode === 0;
+
+      if (isLoaded) {
+        const kickstartArgs = ['kickstart', '-k', serviceTarget];
+        const kickstartRes = await execRunner('launchctl', kickstartArgs, { cwd });
+        if (kickstartRes.exitCode !== 0) {
+          throw new Error(formatExecError('launchctl', kickstartArgs, kickstartRes));
+        }
+        didRestartService = true;
+      } else if (!ifRunning || healthUp) {
+        if (healthUp || (targetPid !== undefined && isPidAliveFn(targetPid))) {
+          await stopLive();
+        }
+        const bootstrapArgs = ['bootstrap', domain, paths.unitPath];
+        const bootstrapRes = await execRunner('launchctl', bootstrapArgs, { cwd });
+        if (bootstrapRes.exitCode !== 0) {
+          throw new Error(formatExecError('launchctl', bootstrapArgs, bootstrapRes));
+        }
+        didRestartService = true;
+      }
+    } else if (platform === 'linux') {
+      const activeRes = await execRunner(
+        'systemctl',
+        ['--user', 'is-active', LINUX_SERVICE_UNIT],
+        { cwd },
+      );
+      const isLoaded = activeRes.exitCode === 0;
+      if (isLoaded || !ifRunning || healthUp) {
+        if (!isLoaded && (healthUp || (targetPid !== undefined && isPidAliveFn(targetPid)))) {
+          await stopLive();
+        }
+        const restartArgs = ['--user', 'restart', LINUX_SERVICE_UNIT];
+        const restartRes = await execRunner('systemctl', restartArgs, { cwd });
+        if (restartRes.exitCode !== 0) {
+          throw new Error(formatExecError('systemctl', restartArgs, restartRes));
+        }
+        didRestartService = true;
+      }
+    } else {
+      const isLoaded = await probeWin32TaskRunning(execRunner, cwd);
+      if (healthUp || !ifRunning || isLoaded) {
+        await stopLive();
+        await execRunner('schtasks.exe', ['/End', '/TN', WINDOWS_TASK_NAME], { cwd });
+        const runArgs = ['/Run', '/TN', WINDOWS_TASK_NAME];
+        const runRes = await execRunner('schtasks.exe', runArgs, { cwd });
+        if (runRes.exitCode !== 0) {
+          throw new Error(formatExecError('schtasks.exe', runArgs, runRes));
+        }
+        didRestartService = true;
+      }
+    }
+
+    if (!didRestartService) {
+      return {
+        restarted: false,
+        strategy: 'none',
+        platform,
+        installed: true,
+        healthy: false,
+        healthUrl,
+        host: effectiveHost,
+        port: effectivePort,
+        warnings,
+      };
+    }
+
+    const postHealth = await waitForHealthUp(healthUrl, fetchFn, sleepFn, HEALTH_UP_POLL_MS);
+    if (!postHealth.healthy) {
+      warnings.push(
+        `Bureauhaus service restarted, but ${healthUrl} did not respond healthy within ${String(HEALTH_UP_POLL_MS)}ms.`,
+      );
+    }
+
+    return {
+      restarted: true,
+      strategy: 'service',
+      platform,
+      installed: true,
+      healthy: postHealth.healthy,
+      healthUrl,
+      host: effectiveHost,
+      port: effectivePort,
+      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
+      ...(postHealth.pid !== undefined ? { pid: postHealth.pid } : {}),
+      ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
+      ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
+      warnings,
+    };
+  }
+
+  const standaloneRunning =
+    healthUp || (runtime !== null && isPidAliveFn(runtime.pid));
+
+  if (!standaloneRunning) {
+    return {
+      restarted: false,
+      strategy: 'none',
+      platform,
+      installed: false,
+      healthy: false,
+      healthUrl,
+      host: effectiveHost,
+      port: effectivePort,
+      warnings,
+    };
+  }
+
+  await stopLive();
+
+  const cliEntryPath = options.cliEntryPath ?? (await resolveDefaultCliEntryPath());
+  const nodeExecPath = options.nodeExecPath ?? process.execPath;
+  const staticDir =
+    options.staticDir ??
+    (await resolveDefaultStaticDir(cwd, cliEntryPath)) ??
+    runtime?.static_dir;
+  const dbPath = runtime?.db_path ?? pathApi.join(paths.stateDir, 'bureauhaus.db');
+  const artifactsDir =
+    runtime?.artifacts_dir ?? pathApi.join(paths.stateDir, 'artifacts');
+
+  const spawnArgs = [
+    cliEntryPath,
+    'serve',
+    '--port',
+    String(effectivePort),
+    '--host',
+    effectiveHost,
+    '--db',
+    dbPath,
+    '--artifacts',
+    artifactsDir,
+    ...(staticDir ? ['--static-dir', staticDir] : []),
+  ];
+
+  let outHandle: fs.FileHandle | undefined;
+  let errHandle: fs.FileHandle | undefined;
+  try {
+    try {
+      await fs.mkdir(pathApi.dirname(paths.logPath), { recursive: true });
+      outHandle = await fs.open(paths.logPath, 'a');
+      errHandle = await fs.open(paths.errLogPath, 'a');
+    } catch {
+      await outHandle?.close().catch(() => undefined);
+      await errHandle?.close().catch(() => undefined);
+      outHandle = undefined;
+      errHandle = undefined;
+    }
+
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...env,
+      ...(envRuntimeFile ? { BUREAUHAUS_RUNTIME_FILE: envRuntimeFile } : {}),
+    };
+
+    const child = spawnFn(nodeExecPath, spawnArgs, {
+      cwd,
+      env: spawnEnv,
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', outHandle ? outHandle.fd : 'ignore', errHandle ? errHandle.fd : 'ignore'],
+    });
+    child.on?.('error', () => undefined);
+    child.unref?.();
+
+    const postHealth = await waitForHealthUp(healthUrl, fetchFn, sleepFn, HEALTH_UP_POLL_MS);
+    if (!postHealth.healthy) {
+      warnings.push(
+        `Restarted standalone server, but ${healthUrl} did not respond healthy within ${String(HEALTH_UP_POLL_MS)}ms.`,
+      );
+    }
+
+    const pid = postHealth.pid ?? child.pid;
+    return {
+      restarted: true,
+      strategy: 'standalone',
+      platform,
+      installed: false,
+      healthy: postHealth.healthy,
+      healthUrl,
+      host: effectiveHost,
+      port: effectivePort,
+      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
+      ...(pid !== undefined ? { pid } : {}),
+      ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
+      ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
+      warnings,
+    };
+  } finally {
+    await outHandle?.close().catch(() => undefined);
+    await errHandle?.close().catch(() => undefined);
   }
 }
 
@@ -1050,8 +1715,106 @@ async function runServiceStatus(
   return 0;
 }
 
+async function runServiceRestart(
+  args: string[],
+  context: {
+    cwd: string;
+    platform: SupportedServicePlatform;
+    homeDir?: string | undefined;
+    uid?: number | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    cliEntryPath: string;
+    nodeExecPath: string;
+    staticDir?: string | undefined;
+    execRunner: ServiceExecRunner;
+    fetchFn: typeof fetch;
+    spawnFn?: RestartSpawnFn | undefined;
+    isPidAliveFn?: ((pid: number) => boolean) | undefined;
+    killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+    readRuntimeFn?:
+      | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
+      | undefined;
+    loadAuthTokenFn?: (() => Promise<string | null> | string | null) | undefined;
+    sleepFn?: ((ms: number) => Promise<void>) | undefined;
+    stdout: (line: string) => void;
+    stderr: (line: string) => void;
+  },
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      'if-running': { type: 'boolean', default: false },
+      port: { type: 'string' },
+      host: { type: 'string' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for service restart: ${positionals.join(' ')}`,
+    );
+  }
+
+  const port = values.port !== undefined ? parseServicePort(values.port) : undefined;
+  const host = values.host !== undefined ? values.host.trim() : undefined;
+  if (values.host !== undefined && (!host || host.length === 0)) {
+    throw new Error('Invalid --host: value cannot be empty');
+  }
+
+  const result = await restartBureauhausRuntime({
+    cwd: context.cwd,
+    platform: context.platform,
+    homeDir: context.homeDir,
+    uid: context.uid,
+    env: context.env,
+    cliEntryPath: context.cliEntryPath,
+    nodeExecPath: context.nodeExecPath,
+    staticDir: context.staticDir,
+    execRunner: context.execRunner,
+    fetchFn: context.fetchFn,
+    spawnFn: context.spawnFn,
+    isPidAliveFn: context.isPidAliveFn,
+    killPidFn: context.killPidFn,
+    readRuntimeFn: context.readRuntimeFn,
+    loadAuthTokenFn: context.loadAuthTokenFn,
+    sleepFn: context.sleepFn,
+    port,
+    host,
+    ifRunning: values['if-running'],
+  });
+
+  if (values.json) {
+    context.stdout(JSON.stringify(result, null, 2));
+    return 0;
+  }
+
+  for (const warning of result.warnings) {
+    context.stderr(`Warning: ${warning}`);
+  }
+
+  if (result.restarted) {
+    const label = result.strategy === 'service' ? 'service' : 'standalone server';
+    context.stdout(`Restarted Bureauhaus ${label} (${result.platform})`);
+    context.stdout(`  url: http://${result.host}:${String(result.port)}`);
+    context.stdout(`  healthy: ${result.healthy ? 'yes' : 'no'} (${result.healthUrl})`);
+    if (result.pid !== undefined) {
+      context.stdout(`  pid: ${String(result.pid)}`);
+    }
+    if (result.version !== undefined) {
+      context.stdout(`  version: v${result.version}`);
+    }
+  } else {
+    context.stdout(`Bureauhaus server is not running (${result.platform}); no restart needed.`);
+  }
+
+  return 0;
+}
+
 /**
- * Handles `bureauhaus service <install|uninstall|status>`.
+ * Handles `bureauhaus service <install|uninstall|status|restart>`.
  */
 export async function runServiceCommand(
   args: string[],
@@ -1066,11 +1829,16 @@ export async function runServiceCommand(
     return 0;
   }
 
-  if (subcommand !== 'install' && subcommand !== 'uninstall' && subcommand !== 'status') {
+  if (
+    subcommand !== 'install' &&
+    subcommand !== 'uninstall' &&
+    subcommand !== 'status' &&
+    subcommand !== 'restart'
+  ) {
     throw new Error(
       subcommand
-        ? `Unsupported service subcommand "${subcommand}". Usage: bureauhaus service <install|uninstall|status> [options]`
-        : 'Usage: bureauhaus service <install|uninstall|status> [options]',
+        ? `Unsupported service subcommand "${subcommand}". Usage: bureauhaus service <install|uninstall|status|restart> [options]`
+        : 'Usage: bureauhaus service <install|uninstall|status|restart> [options]',
     );
   }
 
@@ -1124,5 +1892,29 @@ export async function runServiceCommand(
         fetchFn,
         stdout,
       });
+    case 'restart': {
+      const cliEntryPath = options.cliEntryPath ?? (await resolveDefaultCliEntryPath());
+      const nodeExecPath = options.nodeExecPath ?? process.execPath;
+      return runServiceRestart(rest, {
+        cwd,
+        platform,
+        homeDir: options.homeDir,
+        uid: options.uid,
+        env: options.env,
+        cliEntryPath,
+        nodeExecPath,
+        staticDir: options.staticDir,
+        execRunner,
+        fetchFn,
+        spawnFn: options.spawnFn,
+        isPidAliveFn: options.isPidAliveFn,
+        killPidFn: options.killPidFn,
+        readRuntimeFn: options.readRuntimeFn,
+        loadAuthTokenFn: options.loadAuthTokenFn,
+        sleepFn: options.sleepFn,
+        stdout,
+        stderr,
+      });
+    }
   }
 }

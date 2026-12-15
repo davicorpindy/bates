@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1-dev]
+
+- **Server Runtime Tracking & Graceful Shutdown (`t_078`)**: Added live server runtime tracking (`~/.bureauhaus/server-runtime.json`), exposed `ui_build_id` and `pid` on `/api/health` and SSE `hello` events, and added bearer-protected `POST /api/system/shutdown` broadcasting `server.restarting` before shutting down cleanly.
+- **Universal Service & Server Restart Engine (`t_079`)**: Added `b8s service restart [--if-running]` across OS services (`launchd` / `systemd` / Windows Task Scheduler with detached `node.exe` teardown before `schtasks /Run`) and standalone `serve` processes, wired automatically into `b8s update`.
+- **Automatic Web UI Reload on Update (`t_080`)**: Added automatic browser GUI/UI reload when server `version` or `ui_build_id` changes, featuring fast health polling on `server.restarting`, a modal-open safety guard, and a `Cancel` option.
+
 ## [0.10.0-dev]
 
 - **Open-Loft Pixel Studio Redesign (`t_077`)**: Redesigned Pixel Studio into an open-loft cutaway diorama (`design/studio-loft`) with panoramic skyline glazing, open suites, and layered floor/wall lighting while preserving single celestial/cloud drift direction (`t_049`) and calm avatars/nameplates (`t_050`).

@@ -1,7 +1,11 @@
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isProcessAlive, readServerRuntime } from './server-runtime.js';
 import {
   LINUX_SERVICE_UNIT,
   MACOS_SERVICE_LABEL,
@@ -15,7 +19,10 @@ import {
   renderWindowsTaskXml,
   resolveServicePaths,
   resolveWindowsTaskUserId,
+  restartBureauhausRuntime,
   runServiceCommand,
+  type RestartRuntimeResult,
+  type ServerRuntimeRecord,
   type ServiceExecResult,
   type ServiceExecRunner,
   type ServiceStatusReport,
@@ -758,8 +765,8 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const homeDir = await makeTempHome();
 
     await expect(
-      runServiceCommand(['restart'], { platform: 'darwin', homeDir }),
-    ).rejects.toThrow(/Unsupported service subcommand "restart"/);
+      runServiceCommand(['bogus'], { platform: 'darwin', homeDir }),
+    ).rejects.toThrow(/Unsupported service subcommand "bogus"/);
 
     await expect(
       runServiceCommand([], { platform: 'darwin', homeDir }),
@@ -824,4 +831,773 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       }),
     ).rejects.toThrow(/launchctl bootstrap .* failed \(exit 5\)/);
   });
+});
+
+describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
+  it('restarts loaded and unloaded darwin OS services and honors --if-running', async () => {
+    const homeDir = await makeTempHome();
+    const paths = resolveServicePaths({ platform: 'darwin', homeDir });
+    await fs.mkdir(path.dirname(paths.unitPath), { recursive: true });
+    await fs.writeFile(paths.unitPath, '<plist/>', 'utf8');
+
+    const calls: Array<{ command: string; args: string[] }> = [];
+    let printExitCode = 0;
+    const execRunner: ServiceExecRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (command === 'launchctl' && args[0] === 'print') {
+        return { exitCode: printExitCode, stdout: '', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    let healthCalls = 0;
+    const fetchFn: typeof fetch = async () => {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        return new Response(
+          JSON.stringify({ ok: true, version: '0.9.0', pid: 1111, ui_build_id: 'old-ui' }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, version: '0.10.0', pid: 2222, ui_build_id: 'new-ui' }),
+        { status: 200 },
+      );
+    };
+
+    // 1. Loaded darwin service -> launchctl kickstart -k
+    const kickstartRes = await restartBureauhausRuntime({
+      platform: 'darwin',
+      homeDir,
+      cwd: homeDir,
+      uid: 501,
+      ifRunning: true,
+      execRunner,
+      fetchFn,
+      sleepFn: async () => undefined,
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+    });
+    expect(kickstartRes).toEqual({
+      restarted: true,
+      strategy: 'service',
+      platform: 'darwin',
+      installed: true,
+      healthy: true,
+      healthUrl: 'http://127.0.0.1:8767/api/health',
+      host: '127.0.0.1',
+      port: 8767,
+      previous_pid: 1111,
+      pid: 2222,
+      version: '0.10.0',
+      ui_build_id: 'new-ui',
+      warnings: [],
+    });
+    expect(calls).toEqual([
+      { command: 'launchctl', args: ['print', `gui/501/${MACOS_SERVICE_LABEL}`] },
+      { command: 'launchctl', args: ['kickstart', '-k', `gui/501/${MACOS_SERVICE_LABEL}`] },
+    ]);
+
+    // 2. Unloaded darwin service + ifRunning + down health -> no-op
+    calls.length = 0;
+    printExitCode = 1;
+    const noopRes = await restartBureauhausRuntime({
+      platform: 'darwin',
+      homeDir,
+      cwd: homeDir,
+      uid: 501,
+      ifRunning: true,
+      execRunner,
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      sleepFn: async () => undefined,
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+    });
+    expect(noopRes.restarted).toBe(false);
+    expect(noopRes.strategy).toBe('none');
+    expect(noopRes.installed).toBe(true);
+    expect(calls).toEqual([
+      { command: 'launchctl', args: ['print', `gui/501/${MACOS_SERVICE_LABEL}`] },
+    ]);
+
+    // 3. Unloaded darwin service + !ifRunning -> launchctl bootstrap
+    calls.length = 0;
+    let postBoot = false;
+    const bootRes = await restartBureauhausRuntime({
+      platform: 'darwin',
+      homeDir,
+      cwd: homeDir,
+      uid: 501,
+      ifRunning: false,
+      execRunner: async (command, args) => {
+        calls.push({ command, args });
+        if (command === 'launchctl' && args[0] === 'print') {
+          return { exitCode: 1, stdout: '', stderr: '' };
+        }
+        if (command === 'launchctl' && args[0] === 'bootstrap') {
+          postBoot = true;
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      fetchFn: async () => {
+        if (!postBoot) {
+          throw new Error('ECONNREFUSED');
+        }
+        return new Response(JSON.stringify({ ok: true, version: '0.10.0', pid: 3333 }), {
+          status: 200,
+        });
+      },
+      sleepFn: async () => undefined,
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+    });
+    expect(bootRes.restarted).toBe(true);
+    expect(bootRes.strategy).toBe('service');
+    expect(bootRes.pid).toBe(3333);
+    expect(calls).toEqual([
+      { command: 'launchctl', args: ['print', `gui/501/${MACOS_SERVICE_LABEL}`] },
+      { command: 'launchctl', args: ['bootstrap', 'gui/501', paths.unitPath] },
+    ]);
+  });
+
+  it('restarts active linux systemd --user service and skips inactive when --if-running', async () => {
+    const homeDir = await makeTempHome();
+    const paths = resolveServicePaths({ platform: 'linux', homeDir });
+    await fs.mkdir(path.dirname(paths.unitPath), { recursive: true });
+    await fs.writeFile(paths.unitPath, '[Service]\n', 'utf8');
+
+    const calls: Array<{ command: string; args: string[] }> = [];
+    let isActiveExit = 0;
+    const execRunner: ServiceExecRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (command === 'systemctl' && args[1] === 'is-active') {
+        return {
+          exitCode: isActiveExit,
+          stdout: isActiveExit === 0 ? 'active\n' : 'inactive\n',
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const activeRes = await restartBureauhausRuntime({
+      platform: 'linux',
+      homeDir,
+      cwd: homeDir,
+      ifRunning: true,
+      execRunner,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, version: '0.10.0', pid: 4444 }), { status: 200 }),
+      sleepFn: async () => undefined,
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+    });
+    expect(activeRes.restarted).toBe(true);
+    expect(activeRes.strategy).toBe('service');
+    expect(activeRes.healthy).toBe(true);
+    expect(calls).toEqual([
+      { command: 'systemctl', args: ['--user', 'is-active', LINUX_SERVICE_UNIT] },
+      { command: 'systemctl', args: ['--user', 'restart', LINUX_SERVICE_UNIT] },
+    ]);
+
+    calls.length = 0;
+    isActiveExit = 3;
+    const inactiveNoop = await restartBureauhausRuntime({
+      platform: 'linux',
+      homeDir,
+      cwd: homeDir,
+      ifRunning: true,
+      execRunner,
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      sleepFn: async () => undefined,
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+    });
+    expect(inactiveNoop.restarted).toBe(false);
+    expect(inactiveNoop.strategy).toBe('none');
+    expect(calls).toEqual([
+      { command: 'systemctl', args: ['--user', 'is-active', LINUX_SERVICE_UNIT] },
+    ]);
+  });
+
+  it('on win32 service restart kills live node.exe with taskkill before schtasks /End and /Run', async () => {
+    const homeDir = await makeTempHome();
+    const paths = resolveServicePaths({ platform: 'win32', homeDir });
+    await fs.mkdir(path.dirname(paths.unitPath), { recursive: true });
+    await fs.writeFile(paths.unitPath, '<Task/>', 'utf8');
+
+    const sequence: string[] = [];
+    let pidAlive = true;
+    let healthUp = true;
+
+    const execRunner: ServiceExecRunner = async (command, args) => {
+      sequence.push(`exec:${command} ${args.join(' ')}`);
+      if (command === 'schtasks.exe' && args[0] === '/Query') {
+        return {
+          exitCode: 0,
+          stdout: `TaskName: \\${WINDOWS_TASK_NAME}\r\nStatus: Running\r\n`,
+          stderr: '',
+        };
+      }
+      if (command === 'taskkill.exe') {
+        pidAlive = false;
+        healthUp = false;
+        return { exitCode: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      if (command === 'schtasks.exe' && args[0] === '/End') {
+        // /End often returns non-zero when task already exited after taskkill
+        return { exitCode: 1, stdout: '', stderr: 'not running' };
+      }
+      if (command === 'schtasks.exe' && args[0] === '/Run') {
+        healthUp = true;
+        return { exitCode: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      sequence.push(`fetch:${init?.method ?? 'GET'} ${url}`);
+      if (url.endsWith('/api/system/shutdown')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (!healthUp) {
+        throw new Error('ECONNREFUSED');
+      }
+      return new Response(
+        JSON.stringify({ ok: true, version: '0.10.0', pid: pidAlive ? 4321 : 5432 }),
+        { status: 200 },
+      );
+    };
+
+    const res = await restartBureauhausRuntime({
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      ifRunning: true,
+      execRunner,
+      fetchFn,
+      isPidAliveFn: () => pidAlive,
+      loadAuthTokenFn: async () => 'secret-token',
+      readRuntimeFn: async () => null,
+      sleepFn: async () => undefined,
+    });
+
+    expect(res.restarted).toBe(true);
+    expect(res.strategy).toBe('service');
+    expect(res.healthy).toBe(true);
+    expect(res.pid).toBe(5432);
+
+    const taskkillIdx = sequence.findIndex((s) =>
+      s.startsWith('exec:taskkill.exe /PID 4321 /T /F'),
+    );
+    const endIdx = sequence.findIndex((s) =>
+      s.startsWith(`exec:schtasks.exe /End /TN ${WINDOWS_TASK_NAME}`),
+    );
+    const runIdx = sequence.findIndex((s) =>
+      s.startsWith(`exec:schtasks.exe /Run /TN ${WINDOWS_TASK_NAME}`),
+    );
+    expect(taskkillIdx).toBeGreaterThan(-1);
+    expect(endIdx).toBeGreaterThan(taskkillIdx);
+    expect(runIdx).toBeGreaterThan(endIdx);
+  });
+
+  it('restarts standalone server: reads runtime JSON, sends graceful shutdown or SIGTERM->SIGKILL, and spawns with new staticDir', async () => {
+    const homeDir = await makeTempHome();
+    const repoDir = await makeTempHome('bureauhaus-repo-');
+    const freshCliEntry = path.join(repoDir, 'packages', 'cli', 'dist', 'index.js');
+    const freshStaticDir = path.join(repoDir, 'packages', 'web', 'dist-web');
+    await fs.mkdir(path.dirname(freshCliEntry), { recursive: true });
+    await fs.mkdir(freshStaticDir, { recursive: true });
+    await fs.writeFile(freshCliEntry, '// cli entry', 'utf8');
+
+    const runtimePath = path.join(homeDir, '.bureauhaus', 'server-runtime.json');
+    await fs.mkdir(path.dirname(runtimePath), { recursive: true });
+    const runtimeRecord: ServerRuntimeRecord = {
+      pid: 7777,
+      host: '127.0.0.1',
+      port: 8890,
+      db_path: path.join(repoDir, '.bureauhaus', 'bureauhaus.db'),
+      artifacts_dir: path.join(repoDir, '.bureauhaus', 'artifacts'),
+      static_dir: '/old/stale/dist-web',
+      cli_entry_path: freshCliEntry,
+      version: '0.9.0',
+      ui_build_id: 'old-build',
+      started_at: '2026-12-15T00:00:00.000Z',
+    };
+    await fs.writeFile(runtimePath, JSON.stringify(runtimeRecord), 'utf8');
+
+    const tokenPath = path.join(homeDir, '.bureauhaus', 'auth-token');
+    await fs.writeFile(tokenPath, 'abc123token\n', 'utf8');
+
+    let serverPhase: 'old' | 'down' | 'new' = 'old';
+    let oldPidAlive = true;
+    const shutdownHeaders: Array<string | null> = [];
+    const killSignals: Array<{ pid: number; signal: NodeJS.Signals | number | undefined }> = [];
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/system/shutdown')) {
+        const headers = new Headers(init?.headers);
+        shutdownHeaders.push(headers.get('authorization'));
+        // Simulate stubborn process that ignores HTTP shutdown and SIGTERM until SIGKILL
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (serverPhase === 'down') {
+        throw new Error('ECONNREFUSED');
+      }
+      if (serverPhase === 'old') {
+        return new Response(
+          JSON.stringify({ ok: true, version: '0.9.0', pid: 7777, ui_build_id: 'old-build' }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, version: '0.10.0', pid: 8888, ui_build_id: 'new-build' }),
+        { status: 200 },
+      );
+    };
+
+    const killPidFn = (pid: number, signal?: NodeJS.Signals | number): void => {
+      killSignals.push({ pid, signal });
+      if (signal === 'SIGKILL') {
+        oldPidAlive = false;
+        serverPhase = 'down';
+      }
+    };
+
+    const spawnCalls: Array<{
+      cmd: string;
+      args: string[];
+      detached: boolean | undefined;
+      windowsHide: boolean | undefined;
+      unrefCalled: boolean;
+    }> = [];
+    const spawnFn = (
+      cmd: string,
+      args: string[],
+      spawnOptions: { detached?: boolean | undefined; windowsHide?: boolean | undefined },
+    ) => {
+      const record = {
+        cmd,
+        args,
+        detached: spawnOptions.detached,
+        windowsHide: spawnOptions.windowsHide,
+        unrefCalled: false,
+      };
+      spawnCalls.push(record);
+      serverPhase = 'new';
+      return {
+        pid: 8888,
+        unref: () => {
+          record.unrefCalled = true;
+        },
+        on: () => undefined,
+      };
+    };
+
+    const res = await restartBureauhausRuntime({
+      platform: 'linux',
+      homeDir,
+      cwd: repoDir,
+      cliEntryPath: freshCliEntry,
+      nodeExecPath: '/usr/local/bin/node',
+      ifRunning: true,
+      fetchFn,
+      isPidAliveFn: (pid) => (pid === 7777 ? oldPidAlive : false),
+      killPidFn,
+      spawnFn,
+      sleepFn: async () => undefined,
+    });
+
+    expect(shutdownHeaders).toEqual(['Bearer abc123token']);
+    expect(killSignals).toEqual([
+      { pid: 7777, signal: 'SIGTERM' },
+      { pid: 7777, signal: 'SIGKILL' },
+    ]);
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]).toEqual({
+      cmd: '/usr/local/bin/node',
+      args: [
+        freshCliEntry,
+        'serve',
+        '--port',
+        '8890',
+        '--host',
+        '127.0.0.1',
+        '--db',
+        runtimeRecord.db_path!,
+        '--artifacts',
+        runtimeRecord.artifacts_dir!,
+        '--static-dir',
+        freshStaticDir,
+      ],
+      detached: true,
+      windowsHide: true,
+      unrefCalled: true,
+    });
+    expect(res).toEqual({
+      restarted: true,
+      strategy: 'standalone',
+      platform: 'linux',
+      installed: false,
+      healthy: true,
+      healthUrl: 'http://127.0.0.1:8890/api/health',
+      host: '127.0.0.1',
+      port: 8890,
+      previous_pid: 7777,
+      pid: 8888,
+      version: '0.10.0',
+      ui_build_id: 'new-build',
+      warnings: [],
+    });
+  });
+
+  it('supports runServiceCommand restart --if-running --json as a clean no-op when nothing is running', async () => {
+    const homeDir = await makeTempHome();
+    const out: string[] = [];
+    const err: string[] = [];
+
+    const code = await runServiceCommand(['restart', '--if-running', '--json'], {
+      platform: 'darwin',
+      homeDir,
+      cwd: homeDir,
+      uid: 501,
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      readRuntimeFn: async () => null,
+      sleepFn: async () => undefined,
+      stdout: (line) => out.push(line),
+      stderr: (line) => err.push(line),
+    });
+
+    expect(code).toBe(0);
+    expect(err).toEqual([]);
+    const parsed = JSON.parse(out.join('\n')) as RestartRuntimeResult;
+    expect(parsed).toEqual({
+      restarted: false,
+      strategy: 'none',
+      platform: 'darwin',
+      installed: false,
+      healthy: false,
+      healthUrl: 'http://127.0.0.1:8767/api/health',
+      host: '127.0.0.1',
+      port: 8767,
+      warnings: [],
+    });
+
+    const helpOut: string[] = [];
+    const helpCode = await runServiceCommand(['--help'], {
+      stdout: (line) => helpOut.push(line),
+    });
+    expect(helpCode).toBe(0);
+    expect(helpOut.join('\n')).toContain('restart');
+    expect(helpOut.join('\n')).toContain('--if-running');
+
+    // Text mode output when not running
+    const textNoopOut: string[] = [];
+    const textNoopCode = await runServiceCommand(['restart', '--if-running'], {
+      platform: 'darwin',
+      homeDir,
+      cwd: homeDir,
+      uid: 501,
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      readRuntimeFn: async () => null,
+      sleepFn: async () => undefined,
+      stdout: (line) => textNoopOut.push(line),
+    });
+    expect(textNoopCode).toBe(0);
+    expect(textNoopOut.join('\n')).toContain('Bureauhaus server is not running (darwin); no restart needed.');
+  });
+
+  it('reads BUREAUHAUS_RUNTIME_FILE, uses BUREAUHAUS_TOKEN for shutdown, falls back to runtime.static_dir, and prints text mode summary', async () => {
+    const homeDir = await makeTempHome();
+    const customRuntimeFile = path.join(homeDir, 'custom-runtime.json');
+    await fs.writeFile(
+      customRuntimeFile,
+      JSON.stringify({
+        pid: 6161,
+        host: '127.0.0.1',
+        port: 8911,
+        db_path: path.join(homeDir, 'proj.db'),
+        artifacts_dir: path.join(homeDir, 'artifacts'),
+        static_dir: path.join(homeDir, 'fallback-dist-web'),
+        cli_entry_path: path.join(homeDir, 'dist', 'index.js'),
+        version: '0.9.0',
+        started_at: '2026-12-15T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+
+    let phase: 'old' | 'down' | 'new' = 'old';
+    let alive = true;
+    const authHeaders: Array<string | null> = [];
+    const spawnArgsSeen: string[][] = [];
+
+    const out: string[] = [];
+    const code = await runServiceCommand(['restart'], {
+      platform: 'linux',
+      homeDir,
+      cwd: homeDir,
+      env: {
+        BUREAUHAUS_RUNTIME_FILE: customRuntimeFile,
+        BUREAUHAUS_TOKEN: 'env-bearer-token',
+      },
+      cliEntryPath: path.join(homeDir, 'nonexistent-dir', 'index.js'),
+      nodeExecPath: '/usr/bin/node',
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:8911/api/system/shutdown') {
+          authHeaders.push(new Headers(init?.headers).get('authorization'));
+          alive = false;
+          phase = 'down';
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (phase === 'down') {
+          throw new Error('ECONNREFUSED');
+        }
+        if (phase === 'old') {
+          return new Response(JSON.stringify({ ok: true, pid: 6161, version: '0.9.0' }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, pid: 6262, version: '0.10.0' }), {
+          status: 200,
+        });
+      },
+      isPidAliveFn: (pid) => (pid === 6161 ? alive : false),
+      killPidFn: () => {
+        throw new Error('should not kill when graceful /api/system/shutdown exited PID');
+      },
+      spawnFn: (_cmd, args) => {
+        spawnArgsSeen.push(args);
+        phase = 'new';
+        return { pid: 6262, unref: () => undefined, on: () => undefined };
+      },
+      sleepFn: async () => undefined,
+      stdout: (line) => out.push(line),
+    });
+
+    expect(code).toBe(0);
+    expect(authHeaders).toEqual(['Bearer env-bearer-token']);
+    expect(spawnArgsSeen[0]).toContain(path.join(homeDir, 'fallback-dist-web'));
+    const text = out.join('\n');
+    expect(text).toContain('Restarted Bureauhaus standalone server (linux)');
+    expect(text).toContain('url: http://127.0.0.1:8911');
+    expect(text).toContain('healthy: yes');
+    expect(text).toContain('pid: 6262');
+    expect(text).toContain('version: v0.10.0');
+  });
+
+  it('performs real subprocess live restart: writes runtime file, shuts down cleanly, spawns replacement with new ui_build_id, and cleans up on shutdown', async () => {
+    const cliEntryPath = path.resolve(import.meta.dirname, '..', 'dist', 'index.js');
+    expect(fsSync.existsSync(cliEntryPath)).toBe(true);
+
+    const getFreePort = async (): Promise<number> =>
+      new Promise<number>((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          if (!addr || typeof addr === 'string') {
+            srv.close(() => reject(new Error('Expected TCP AddressInfo')));
+            return;
+          }
+          const freePort = addr.port;
+          srv.close((err) => {
+            if (err) reject(err);
+            else resolve(freePort);
+          });
+        });
+      });
+
+    const tmpHome = await makeTempHome('bureauhaus-live-restart-');
+    const workDir = path.join(tmpHome, 'repo');
+    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+    const artifactsDir = path.join(workDir, '.bureauhaus', 'artifacts');
+    const staticDir = path.join(workDir, 'dist-web');
+    const runtimeFile = path.join(tmpHome, 'server-runtime.json');
+    const projectsFile = path.join(tmpHome, 'projects.json');
+    const authTokenDir = path.join(tmpHome, '.bureauhaus');
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>Bureauhaus Live Restart v1</body></html>',
+      'utf8',
+    );
+
+    const port = await getFreePort();
+    const healthUrl = `http://127.0.0.1:${String(port)}/api/health`;
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      BUREAUHAUS_RUNTIME_FILE: runtimeFile,
+      BUREAUHAUS_PROJECTS_FILE: projectsFile,
+      BUREAUHAUS_AUTH_TOKEN_DIR: authTokenDir,
+      BUREAUHAUS_NO_UPDATE_CHECK: '1',
+      BUREAUHAUS_NO_AUTO_UI: '1',
+      BUREAUHAUS_TOKEN: 'test-restart-token',
+    };
+
+    const child = spawn(
+      process.execPath,
+      [
+        cliEntryPath,
+        'serve',
+        '--port',
+        String(port),
+        '--host',
+        '127.0.0.1',
+        '--db',
+        dbPath,
+        '--artifacts',
+        artifactsDir,
+        '--static-dir',
+        staticDir,
+        '--quiet',
+      ],
+      {
+        cwd: workDir,
+        env: isolatedEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+
+    let childStderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      childStderr += chunk.toString('utf8');
+    });
+
+    const firstPid = child.pid;
+    expect(typeof firstPid).toBe('number');
+
+    let replacementPid: number | undefined;
+    try {
+      let health1: { ok?: boolean; pid?: number; ui_build_id?: string } | null = null;
+      let runtime1: Awaited<ReturnType<typeof readServerRuntime>> = null;
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null) {
+          throw new Error(
+            `Initial serve process exited early (${String(child.exitCode)}): ${childStderr}`,
+          );
+        }
+        try {
+          const res = await fetch(healthUrl);
+          if (res.status === 200) {
+            health1 = (await res.json()) as { ok?: boolean; pid?: number; ui_build_id?: string };
+            runtime1 = await readServerRuntime(runtimeFile);
+            if (runtime1 !== null) {
+              break;
+            }
+          }
+        } catch {
+          // Server still starting
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+
+      expect(health1).not.toBeNull();
+      expect(health1?.ok).toBe(true);
+      expect(health1?.pid).toBe(firstPid);
+      expect(typeof health1?.ui_build_id).toBe('string');
+      expect(health1?.ui_build_id?.length).toBeGreaterThan(0);
+
+      expect(runtime1).toMatchObject({
+        pid: firstPid,
+        host: '127.0.0.1',
+        port,
+        db_path: dbPath,
+        artifacts_dir: artifactsDir,
+        static_dir: staticDir,
+        cli_entry_path: cliEntryPath,
+        ui_build_id: health1?.ui_build_id,
+      });
+
+      // Mutate static bundle to force a new ui_build_id on restart
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><body>Bureauhaus Live Restart v2</body></html>',
+        'utf8',
+      );
+
+      const restartRes = await restartBureauhausRuntime({
+        ifRunning: true,
+        host: '127.0.0.1',
+        port,
+        cliEntryPath,
+        staticDir,
+        env: isolatedEnv,
+        homeDir: tmpHome,
+        cwd: workDir,
+        platform: process.platform,
+      });
+
+      replacementPid = restartRes.pid;
+      expect(restartRes.restarted).toBe(true);
+      expect(restartRes.strategy).toBe('standalone');
+      expect(restartRes.healthy).toBe(true);
+      expect(restartRes.previous_pid).toBe(firstPid);
+      expect(typeof restartRes.pid).toBe('number');
+      expect(restartRes.pid).not.toBe(firstPid);
+
+      const health2Res = await fetch(healthUrl);
+      expect(health2Res.status).toBe(200);
+      const health2 = (await health2Res.json()) as {
+        ok?: boolean;
+        pid?: number;
+        ui_build_id?: string;
+      };
+      expect(health2.ok).toBe(true);
+      expect(health2.pid).toBe(restartRes.pid);
+      expect(typeof health2.ui_build_id).toBe('string');
+      expect(health2.ui_build_id).not.toBe(health1?.ui_build_id);
+
+      const runtime2 = await readServerRuntime(runtimeFile);
+      expect(runtime2?.pid).toBe(restartRes.pid);
+      expect(runtime2?.ui_build_id).toBe(health2.ui_build_id);
+
+      const indexRes = await fetch(`http://127.0.0.1:${String(port)}/`);
+      expect(indexRes.status).toBe(200);
+      expect(await indexRes.text()).toContain('Bureauhaus Live Restart v2');
+    } finally {
+      if (replacementPid !== undefined) {
+        try {
+          await fetch(`http://127.0.0.1:${String(port)}/api/system/shutdown`, {
+            method: 'POST',
+            headers: { Authorization: 'Bearer test-restart-token' },
+          });
+        } catch {
+          // Ignore if already stopped
+        }
+        const exitDeadline = Date.now() + 4000;
+        while (Date.now() < exitDeadline && isProcessAlive(replacementPid)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        if (isProcessAlive(replacementPid)) {
+          try {
+            process.kill(replacementPid, 'SIGKILL');
+          } catch {
+            // Ignore ESRCH
+          }
+        }
+        expect(await readServerRuntime(runtimeFile)).toBeNull();
+      }
+      if (firstPid !== undefined && isProcessAlive(firstPid)) {
+        try {
+          process.kill(firstPid, 'SIGKILL');
+        } catch {
+          // Ignore ESRCH
+        }
+      }
+    }
+  }, 15_000);
 });

@@ -130,6 +130,7 @@ export interface ProjectStoreManagerOptions {
   keepaliveIntervalMs?: number | undefined;
   walPollIntervalMs?: number | undefined;
   serverVersion?: string | undefined;
+  uiBuildId?: string | undefined;
   defaultActor: ActorContext;
   enableProjectRegistry?: boolean | undefined;
   projectsRegistryPath?: string | undefined;
@@ -204,6 +205,7 @@ export class ProjectStoreManager {
   private readonly keepaliveIntervalMs: number | undefined;
   private readonly walPollIntervalMs: number;
   private readonly serverVersion: string | undefined;
+  private readonly uiBuildId: string | undefined;
   private readonly defaultActor: ActorContext;
   private readonly hasExplicitDefaultRepo: boolean;
   private readonly defaultContext: ProjectContext;
@@ -238,6 +240,7 @@ export class ProjectStoreManager {
         ? options.walPollIntervalMs
         : DEFAULT_WAL_POLL_INTERVAL_MS;
     this.serverVersion = options.serverVersion;
+    this.uiBuildId = options.uiBuildId;
     this.defaultActor = options.defaultActor;
     this.mcpHandlerFactory = options.mcpHandlerFactory;
 
@@ -412,6 +415,7 @@ export class ProjectStoreManager {
       store: params.store,
       keepaliveIntervalMs: this.keepaliveIntervalMs,
       serverVersion: this.serverVersion,
+      uiBuildId: this.uiBuildId,
       onBroadcast: (event) => {
         if (
           tailerState.lastSeenEventSeq === null ||
@@ -550,6 +554,10 @@ export class ProjectStoreManager {
 
   getDefaultContext(): ProjectContext {
     return this.defaultContext;
+  }
+
+  listContexts(): ProjectContext[] {
+    return Array.from(new Set(this.openedContexts.values()));
   }
 
   private matchesDefaultEntry(entry: ProjectEntry): boolean {
