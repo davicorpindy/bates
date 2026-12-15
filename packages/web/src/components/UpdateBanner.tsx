@@ -21,7 +21,10 @@ export interface UpdateBannerProps {
   serverVersion?: string | null | undefined;
   updateInfo?: UpdateBannerInfo | null | undefined;
   versionMismatchDetected?: boolean | undefined;
+  restarting?: boolean | undefined;
+  autoReloadScheduled?: boolean | undefined;
   onReload?: (() => void) | undefined;
+  onCancelAutoReload?: (() => void) | undefined;
 }
 
 export type UpdateBannerMode = 'hidden' | 'reload' | 'update';
@@ -61,7 +64,10 @@ export function UpdateBanner({
   serverVersion,
   updateInfo,
   versionMismatchDetected = false,
+  restarting = false,
+  autoReloadScheduled = false,
   onReload,
+  onCancelAutoReload,
 }: UpdateBannerProps) {
   const [copiedTarget, setCopiedTarget] = useState<'command' | 'prompt' | null>(
     null,
@@ -77,9 +83,6 @@ export function UpdateBanner({
   }, []);
 
   const mode = resolveUpdateBannerMode({ versionMismatchDetected, updateInfo });
-  if (mode === 'hidden') {
-    return null;
-  }
 
   if (mode === 'reload') {
     const versionTag = formatVersionTag(serverVersion);
@@ -92,18 +95,48 @@ export function UpdateBanner({
       >
         <span className="h-1.5 w-1.5 rounded-full bg-[#e0a63e]" />
         <span className="font-medium">
-          Server updated{versionTag ? ` (${versionTag})` : ''} — Reload UI
+          Server updated{versionTag ? ` (${versionTag})` : ''} —{' '}
+          {autoReloadScheduled ? 'Refreshing UI…' : 'Reload UI'}
         </span>
         <button
           type="button"
           onClick={() => onReload?.()}
           className="inline-flex items-center gap-1 rounded border border-[#e0a63e]/60 bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e] transition-colors hover:bg-[#e0a63e]/20"
         >
-          <RefreshCw className="h-3 w-3" />
-          Reload
+          <RefreshCw
+            className={`h-3 w-3${autoReloadScheduled ? ' animate-spin' : ''}`}
+          />
+          {autoReloadScheduled ? 'Reload Now' : 'Reload'}
         </button>
+        {autoReloadScheduled ? (
+          <button
+            type="button"
+            onClick={() => onCancelAutoReload?.()}
+            className="inline-flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
+          >
+            Cancel
+          </button>
+        ) : null}
       </div>
     );
+  }
+
+  if (restarting) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="inline-flex items-center gap-1.5 rounded border border-[#e0a63e]/50 bg-[#e0a63e]/10 px-2.5 py-1 text-[11px] text-[#e0a63e]"
+        style={{ fontFamily: 'var(--bh-font-mono)' }}
+      >
+        <RefreshCw className="h-3 w-3 shrink-0 animate-spin" />
+        <span className="font-medium">Server restarting for update…</span>
+      </div>
+    );
+  }
+
+  if (mode === 'hidden') {
+    return null;
   }
 
   const latestTag = formatVersionTag(updateInfo?.latest_version);
