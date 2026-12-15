@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
+import { createStatelessHttpMcpHandler } from '@bureauhaus/mcp';
 import { createBureauhausServer } from '@bureauhaus/server';
 import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
 import { readServerRuntime } from './server-runtime.js';
@@ -585,7 +586,7 @@ describe('@bureauhaus/cli', () => {
     expect(verRes.code).toBe(0);
     expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
-    expect(verRes.stdout[0]).toBe('0.11.0-dev');
+    expect(verRes.stdout[0]).toBe('0.12.0-dev');
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -840,9 +841,9 @@ describe('@bureauhaus/cli', () => {
       cachePath,
       JSON.stringify({
         current_version: BUREAUHAUS_CLI_VERSION,
-        latest_version: '0.11.0-rc.1',
+        latest_version: '0.12.0-rc.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.11.0-rc.1',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.12.0-rc.1',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -872,7 +873,7 @@ describe('@bureauhaus/cli', () => {
       expect(parsed.exitCode).toBe(0);
       expect(parsed.updated).toBe(false);
       expect(parsed.check.current_version).toBe(BUREAUHAUS_CLI_VERSION);
-      expect(parsed.check.latest_version).toBe('0.11.0-rc.1');
+      expect(parsed.check.latest_version).toBe('0.12.0-rc.1');
       expect(parsed.check.update_available).toBe(true);
       expect(parsed.check.source).toBe('cache');
     } finally {
@@ -909,7 +910,7 @@ describe('@bureauhaus/cli', () => {
       const addr = await server.start();
       const healthRes = await fetch(`${addr.url}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.11.0-dev' });
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.12.0-dev' });
 
       const sseRes = await fetch(`${addr.url}/api/events`, {
         headers: { Authorization: 'Bearer sse-update-token' },
@@ -1132,5 +1133,148 @@ describe('@bureauhaus/cli', () => {
       }
     }
     expect(await envServePromise).toBe(0);
+  });
+
+  it('supports config --bridge and mcp --remote with --sync-policy against a live HTTP server', async () => {
+    const workDir = await makeTempDir();
+    const localRepo = path.join(workDir, 'local-workstation-repo');
+    await fs.mkdir(localRepo, { recursive: true });
+
+    // 1. config --bridge generates stdio mcp --remote command
+    const cfgBridge = await execCli(
+      [
+        'config',
+        'claude',
+        '--server-url',
+        'https://b8s.example.com',
+        '--bridge',
+        '--repo',
+        localRepo,
+        '--project',
+        'demo-proj',
+        '--token',
+        'bridge-tok',
+        '--sync-policy',
+        '--use-node',
+      ],
+      workDir,
+    );
+    expect(cfgBridge.code).toBe(0);
+    expect(cfgBridge.stderr).toEqual([]);
+    const cfgParsed = JSON.parse(cfgBridge.stdout.join('\n')) as {
+      mcpServers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(cfgParsed.mcpServers.bureauhaus.command).toBe('node');
+    expect(cfgParsed.mcpServers.bureauhaus.args.slice(1)).toEqual([
+      'mcp',
+      '--remote',
+      'https://b8s.example.com/mcp',
+      '--repo',
+      localRepo,
+      '--project',
+      'demo-proj',
+      '--token',
+      'bridge-tok',
+      '--sync-policy',
+    ]);
+
+    // 2. config --bridge and mcp --remote fail closed on conflicting/missing flags
+    const badBridge = await execCli(['config', 'claude', '--bridge'], workDir);
+    expect(badBridge.code).toBe(1);
+    expect(badBridge.stderr.join('\n')).toContain('--bridge requires --server-url');
+
+    const badRemoteMix = await execCli(
+      ['mcp', '--db', path.join(workDir, 'a.db'), '--remote', 'https://b8s.example.com'],
+      workDir,
+    );
+    expect(badRemoteMix.code).toBe(1);
+    expect(badRemoteMix.stderr.join('\n')).toContain('Cannot specify both --db and --remote');
+
+    const badSyncNoRemote = await execCli(['mcp', '--sync-policy'], workDir);
+    expect(badSyncNoRemote.code).toBe(1);
+    expect(badSyncNoRemote.stderr.join('\n')).toContain('require --remote');
+
+    // 3. mcp --remote --sync-policy syncs remote active policy to local repo
+    const dbPath = path.join(workDir, 'remote-server.db');
+    const artifactsDir = path.join(workDir, 'remote-artifacts');
+    await fs.mkdir(artifactsDir, { recursive: true });
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const actor = { actor_type: 'user', actor_id: 'cli-remote-op' } as const;
+    const proposed = await store.proposeDecision(
+      {
+        id: 'dec_cli_remote_sync',
+        title: 'Sync remote policy over bridge',
+        rationale: 'Local workstation AGENTS.md stays aligned with remote server.',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'remote_policy_sync',
+        rule_value: 'enabled',
+      },
+      actor,
+    );
+    await store.updateDecision(
+      {
+        id: proposed.decision.id,
+        expected_version: proposed.decision.version,
+        status: 'active',
+        approved_by: actor.actor_id,
+        approved_at: new Date().toISOString(),
+      },
+      actor,
+    );
+
+    const server = createBureauhausServer({
+      store,
+      artifactsDir,
+      port: 0,
+      bearerToken: 'cli-remote-bearer',
+      enableProjectRegistry: false,
+      mcpHandler: createStatelessHttpMcpHandler(store),
+    });
+    try {
+      const addr = await server.start();
+      const mcpController = new AbortController();
+      const bridgePromise = execCli(
+        [
+          'mcp',
+          '--remote',
+          addr.url,
+          '--repo',
+          localRepo,
+          '--token',
+          'cli-remote-bearer',
+          '--sync-policy',
+        ],
+        workDir,
+        mcpController.signal,
+      );
+
+      // Wait for AGENTS.md to be written by --sync-policy, then abort cleanly
+      const deadline = Date.now() + 3_000;
+      let agentsSynced = false;
+      while (Date.now() < deadline) {
+        try {
+          const content = await fs.readFile(path.join(localRepo, 'AGENTS.md'), 'utf8');
+          if (content.includes('remote_policy_sync')) {
+            agentsSynced = true;
+            break;
+          }
+        } catch {
+          // Not written yet
+        }
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      mcpController.abort();
+      const bridgeRes = await bridgePromise;
+
+      expect(agentsSynced).toBe(true);
+      expect(bridgeRes.code).toBe(0);
+      expect(bridgeRes.stderr).toEqual([]);
+    } finally {
+      await Promise.allSettled([server.stop(), store.close()]);
+    }
   });
 });

@@ -390,6 +390,13 @@ export function formatBumpBadge(bump: SemverBump | ReleaseBump): BumpBadgeMeta {
  * Select the authoritative receipt deterministically:
  * prefers the latest `'verified'` receipt, falling back to the latest receipt overall.
  */
+export const VERIFICATION_TRUST_RANK: Readonly<Record<Receipt['verification_mode'], number>> = {
+  verified: 4,
+  verified_remote: 3,
+  client_attested: 2,
+  agent_asserted: 1,
+};
+
 export function selectAuthoritativeReceipt(
   receipts: ReadonlyArray<Receipt> | undefined,
 ): Receipt | null {
@@ -398,16 +405,15 @@ export function selectAuthoritativeReceipt(
   }
 
   const sorted = [...receipts].sort((a, b) => {
+    const rankCmp =
+      VERIFICATION_TRUST_RANK[a.verification_mode] -
+      VERIFICATION_TRUST_RANK[b.verification_mode];
+    if (rankCmp !== 0) {
+      return rankCmp;
+    }
     const createdCmp = compareAscii(a.created_at, b.created_at);
     return createdCmp !== 0 ? createdCmp : compareAscii(a.id, b.id);
   });
-
-  for (let i = sorted.length - 1; i >= 0; i -= 1) {
-    const candidate = sorted[i];
-    if (candidate && candidate.verification_mode === 'verified') {
-      return candidate;
-    }
-  }
 
   return sorted[sorted.length - 1] ?? null;
 }
@@ -425,8 +431,17 @@ function formatShortShas(commitShas: ReadonlyArray<string>): string {
 
 function formatReceiptVerificationBadge(
   mode: Receipt['verification_mode'],
-): '[VERIFIED]' | '[AGENT_ASSERTED]' {
-  return mode === 'verified' ? '[VERIFIED]' : '[AGENT_ASSERTED]';
+): '[VERIFIED]' | '[VERIFIED_REMOTE]' | '[CLIENT_ATTESTED]' | '[AGENT_ASSERTED]' {
+  switch (mode) {
+    case 'verified':
+      return '[VERIFIED]';
+    case 'verified_remote':
+      return '[VERIFIED_REMOTE]';
+    case 'client_attested':
+      return '[CLIENT_ATTESTED]';
+    case 'agent_asserted':
+      return '[AGENT_ASSERTED]';
+  }
 }
 
 /**
@@ -2251,7 +2266,17 @@ export function ReleaseTrain({
                 const rcpt = selectAuthoritativeReceipt(
                   effectiveReceiptsByCardId.get(card.id),
                 );
-                return !rcpt || rcpt.verification_mode !== 'verified';
+                if (!rcpt) {
+                  return true;
+                }
+                switch (rcpt.verification_mode) {
+                  case 'verified':
+                  case 'verified_remote':
+                    return false;
+                  case 'client_attested':
+                  case 'agent_asserted':
+                    return true;
+                }
               }).length;
 
               const selectedActions =
@@ -2448,10 +2473,50 @@ export function ReleaseTrain({
                             const receipt = selectAuthoritativeReceipt(
                               effectiveReceiptsByCardId.get(card.id),
                             );
-                            const isVerified =
-                              receipt?.verification_mode === 'verified';
-                            const isAgentAsserted =
-                              receipt?.verification_mode === 'agent_asserted';
+                            const receiptVisual = (() => {
+                              switch (receipt?.verification_mode) {
+                                case 'verified':
+                                  return {
+                                    borderColor: 'rgba(43, 179, 163, 0.4)',
+                                    backgroundColor: 'rgba(43, 179, 163, 0.12)',
+                                    color: '#2bb3a3',
+                                    label: 'VERIFIED',
+                                    kind: 'shield' as const,
+                                  };
+                                case 'verified_remote':
+                                  return {
+                                    borderColor: 'rgba(111, 168, 220, 0.4)',
+                                    backgroundColor: 'rgba(111, 168, 220, 0.12)',
+                                    color: '#6fa8dc',
+                                    label: 'VERIFIED_REMOTE',
+                                    kind: 'shield' as const,
+                                  };
+                                case 'client_attested':
+                                  return {
+                                    borderColor: 'rgba(163, 148, 232, 0.4)',
+                                    backgroundColor: 'rgba(163, 148, 232, 0.12)',
+                                    color: '#a394e8',
+                                    label: 'CLIENT_ATTESTED',
+                                    kind: 'shield' as const,
+                                  };
+                                case 'agent_asserted':
+                                  return {
+                                    borderColor: 'rgba(224, 166, 62, 0.45)',
+                                    backgroundColor: 'rgba(224, 166, 62, 0.12)',
+                                    color: '#e0a63e',
+                                    label: 'AGENT_ASSERTED',
+                                    kind: 'warn' as const,
+                                  };
+                                case undefined:
+                                  return {
+                                    borderColor: 'rgba(224, 122, 99, 0.4)',
+                                    backgroundColor: 'rgba(224, 122, 99, 0.12)',
+                                    color: '#e07a63',
+                                    label: 'UNVERIFIED',
+                                    kind: 'alert' as const,
+                                  };
+                              }
+                            })();
 
                             const cardCelebrationKey = `${release.id}:${card.id}:shipped:${shippedSuffix}`;
                             const animateCardOnMount =
@@ -2508,35 +2573,19 @@ export function ReleaseTrain({
                                     className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] uppercase"
                                     style={{
                                       fontFamily: 'var(--bh-font-mono)',
-                                      borderColor: isVerified
-                                        ? 'rgba(43, 179, 163, 0.4)'
-                                        : isAgentAsserted
-                                          ? 'rgba(224, 166, 62, 0.45)'
-                                          : 'rgba(224, 122, 99, 0.4)',
-                                      backgroundColor: isVerified
-                                        ? 'rgba(43, 179, 163, 0.12)'
-                                        : isAgentAsserted
-                                          ? 'rgba(224, 166, 62, 0.12)'
-                                          : 'rgba(224, 122, 99, 0.12)',
-                                      color: isVerified
-                                        ? '#2bb3a3'
-                                        : isAgentAsserted
-                                          ? '#e0a63e'
-                                          : '#e07a63',
+                                      borderColor: receiptVisual.borderColor,
+                                      backgroundColor: receiptVisual.backgroundColor,
+                                      color: receiptVisual.color,
                                     }}
                                   >
-                                    {isVerified ? (
+                                    {receiptVisual.kind === 'shield' ? (
                                       <ShieldCheck className="h-3 w-3" />
-                                    ) : isAgentAsserted ? (
+                                    ) : receiptVisual.kind === 'warn' ? (
                                       <AlertTriangle className="h-3 w-3" />
                                     ) : (
                                       <ShieldAlert className="h-3 w-3" />
                                     )}
-                                    {isVerified
-                                      ? 'VERIFIED'
-                                      : isAgentAsserted
-                                        ? 'AGENT_ASSERTED'
-                                        : 'UNVERIFIED'}
+                                    {receiptVisual.label}
                                   </span>
                                 </div>
 

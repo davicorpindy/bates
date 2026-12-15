@@ -22,7 +22,12 @@ export const ACTOR_TYPES = ['user', 'agent', 'system'] as const;
 
 export const LEASE_STATUSES = ['active', 'released', 'expired', 'completed'] as const;
 
-export const VERIFICATION_MODES = ['verified', 'agent_asserted'] as const;
+export const VERIFICATION_MODES = [
+  'verified',
+  'verified_remote',
+  'client_attested',
+  'agent_asserted',
+] as const;
 
 export const DECISION_SCOPES = ['global', 'repo', 'department', 'model'] as const;
 
@@ -267,6 +272,43 @@ export const LeaseSchema = z.object({
   created_at: IsoTimestampSchema,
 });
 
+export const ReceiptAttestationSchema = z.object({
+  mode: z.literal('client_attested'),
+  branch: NonEmptyStringSchema,
+  commit_shas: z.array(NonEmptyStringSchema).min(1),
+  diffstat: z.string(),
+  verified_at: IsoTimestampSchema,
+  nonce: NonEmptyStringSchema,
+  signature: NonEmptyStringSchema,
+  signer_id: NonEmptyStringSchema.optional(),
+  repo_fingerprint: NonEmptyStringSchema.optional(),
+  worktree_hint: NonEmptyStringSchema.optional(),
+});
+
+export const ReceiptTrustPolicySchema = z.object({
+  allowed_modes: z.array(VerificationModeSchema).min(1),
+  require_verified_for_release: z.boolean().optional(),
+});
+
+export const RemoteGitBoardConfigSchema = z
+  .object({
+    remote_url: NonEmptyStringSchema.optional(),
+    remoteUrl: NonEmptyStringSchema.optional(),
+    mirrors_dir: NonEmptyStringSchema.optional(),
+    mirrorsDir: NonEmptyStringSchema.optional(),
+    github_repo: NonEmptyStringSchema.optional(),
+    githubRepo: NonEmptyStringSchema.optional(),
+    github_token: NonEmptyStringSchema.optional(),
+    githubToken: NonEmptyStringSchema.optional(),
+    project_slug: NonEmptyStringSchema.optional(),
+    projectSlug: NonEmptyStringSchema.optional(),
+    verify_branch_ref: z.boolean().optional(),
+    verifyBranchRef: z.boolean().optional(),
+    timeout_ms: z.number().int().positive().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
 export const ReceiptSubmissionSchema = z.object({
   branch: NonEmptyStringSchema,
   commit_shas: z.array(NonEmptyStringSchema).min(1),
@@ -277,6 +319,7 @@ export const ReceiptSubmissionSchema = z.object({
   artifact_ids: z.array(NonEmptyStringSchema).optional(),
   repo_path: NonEmptyStringSchema.optional(),
   worktree_path: NonEmptyStringSchema.optional(),
+  attestation: ReceiptAttestationSchema.optional(),
 });
 
 export const ReceiptSchema = z.object({

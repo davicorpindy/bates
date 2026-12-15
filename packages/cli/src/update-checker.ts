@@ -497,9 +497,11 @@ export function resolveUpdateRepoCwd(cwd?: string): string | undefined {
   return findBureauhausRepoFromModule() ?? cwd;
 }
 
+type PackageNameMatch = 'any' | 'root-only' | 'root-or-cli';
+
 function readBureauhausPackageVersion(
   pkgPath: string,
-  requireNameMatch: boolean,
+  nameMatch: PackageNameMatch,
 ): string | null {
   try {
     if (!fsSync.existsSync(pkgPath)) {
@@ -509,8 +511,11 @@ function readBureauhausPackageVersion(
       name?: unknown;
       version?: unknown;
     };
+    if (nameMatch === 'root-only' && pkg.name !== 'bureauhaus') {
+      return null;
+    }
     if (
-      requireNameMatch &&
+      nameMatch === 'root-or-cli' &&
       pkg.name !== 'bureauhaus' &&
       pkg.name !== NPM_PACKAGE_NAME
     ) {
@@ -523,6 +528,28 @@ function readBureauhausPackageVersion(
   } catch {
     return null;
   }
+}
+
+function findPackageVersionInParents(
+  startDir: string,
+  nameMatch: 'root-only' | 'root-or-cli',
+): string | null {
+  let cursor = startDir;
+  for (let i = 0; i < 6; i += 1) {
+    const version = readBureauhausPackageVersion(
+      path.join(cursor, 'package.json'),
+      nameMatch,
+    );
+    if (version !== null) {
+      return version;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+  return null;
 }
 
 function findBureauhausRepoFromModule(): string | null {
@@ -553,7 +580,7 @@ export function resolveInstalledVersion(
     if (repoDir !== null) {
       const repoVersion = readBureauhausPackageVersion(
         path.join(repoDir, 'package.json'),
-        false,
+        'any',
       );
       if (repoVersion !== null) {
         return repoVersion;
@@ -561,23 +588,13 @@ export function resolveInstalledVersion(
     }
   }
 
-  let cursor = startDir ?? path.dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 6; i += 1) {
-    const version = readBureauhausPackageVersion(
-      path.join(cursor, 'package.json'),
-      true,
-    );
-    if (version !== null) {
-      return version;
-    }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      break;
-    }
-    cursor = parent;
+  const walkStart = startDir ?? path.dirname(fileURLToPath(import.meta.url));
+  const rootVersion = findPackageVersionInParents(walkStart, 'root-only');
+  if (rootVersion !== null) {
+    return rootVersion;
   }
 
-  return fallback;
+  return findPackageVersionInParents(walkStart, 'root-or-cli') ?? fallback;
 }
 
 /**
@@ -1217,7 +1234,7 @@ export async function runSelfUpdate(
 
     const diskVersion = readBureauhausPackageVersion(
       path.join(repoCwd, 'package.json'),
-      false,
+      'any',
     );
     const newVersion =
       diskVersion && (diskVersion !== normalizedCurrent || !check.update_available)

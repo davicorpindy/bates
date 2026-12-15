@@ -580,7 +580,7 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('resolves installed version, global cache path, and configurable TTL', async () => {
-    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.11.0-dev');
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.12.0-dev');
 
     const pkgDir = await makeTempDir('bureauhaus-ver-');
     await fs.writeFile(
@@ -606,6 +606,35 @@ describe('@bureauhaus/cli update-checker', () => {
     );
   });
 
+  it('prefers root bureauhaus package.json over workspace @bureauhaus/cli in .git-less monorepo layouts and falls back to @bureauhaus/cli for npm installs', async () => {
+    const monorepoRoot = await makeTempDir('bureauhaus-docker-monorepo-');
+    const cliDistDir = path.join(monorepoRoot, 'packages', 'cli', 'dist');
+    await fs.mkdir(cliDistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(monorepoRoot, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.11.0-dev' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(monorepoRoot, 'packages', 'cli', 'package.json'),
+      JSON.stringify({ name: '@bureauhaus/cli', version: '0.1.0-dev' }),
+      'utf8',
+    );
+
+    expect(resolveInstalledVersion('0.0.0-dev', cliDistDir)).toBe('0.11.0-dev');
+
+    const standalonePkgDir = await makeTempDir('bureauhaus-standalone-npm-');
+    const standaloneDistDir = path.join(standalonePkgDir, 'dist');
+    await fs.mkdir(standaloneDistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(standalonePkgDir, 'package.json'),
+      JSON.stringify({ name: '@bureauhaus/cli', version: '0.11.0' }),
+      'utf8',
+    );
+
+    expect(resolveInstalledVersion('0.0.0-dev', standaloneDistDir)).toBe('0.11.0');
+  });
+
   it('supports `bureauhaus update --check` through CLI using cached release metadata', async () => {
     const workDir = await makeTempDir('bureauhaus-cli-upd-');
     const cachePath = path.join(workDir, '.bureauhaus', 'update-check.json');
@@ -614,9 +643,9 @@ describe('@bureauhaus/cli update-checker', () => {
       cachePath,
       JSON.stringify({
         current_version: BUREAUHAUS_CLI_VERSION,
-        latest_version: '0.11.0',
+        latest_version: '0.12.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.11.0',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.12.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -637,7 +666,7 @@ describe('@bureauhaus/cli update-checker', () => {
       expect(code).toBe(0);
       expect(stderr).toEqual([]);
       expect(stdout.join('\n')).toContain(
-        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.11.0`,
+        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.12.0`,
       );
     } finally {
       if (prevDisable !== undefined) {

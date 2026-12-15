@@ -30,6 +30,8 @@ import {
   type EntityType,
   type EventRecord,
   type ListCardsFilter,
+  type PathMapping,
+  type RemoteGitConfig,
   type Store,
   type UpdateCardInput,
   type WorkMetricsFilter,
@@ -118,6 +120,10 @@ export interface BureauhausServerOptions {
   defaultProjectName?: string | undefined;
   defaultRepoPath?: string | undefined;
   defaultDbPath?: string | undefined;
+  pathMappings?: readonly PathMapping[] | undefined;
+  workspaceRoots?: string[] | undefined;
+  attestationSecret?: string | undefined;
+  remoteGit?: RemoteGitConfig | undefined;
 }
 
 export interface BureauhausServerAddress {
@@ -869,6 +875,10 @@ export function createBureauhausServer(
     defaultDbPath: options.defaultDbPath,
     mcpHandler: options.mcpHandler,
     mcpHandlerFactory: options.mcpHandlerFactory,
+    pathMappings: options.pathMappings,
+    workspaceRoots: options.workspaceRoots,
+    attestationSecret: options.attestationSecret,
+    remoteGit: options.remoteGit,
   });
 
   let boundPort: number | null = null;
@@ -1074,6 +1084,12 @@ export function createBureauhausServer(
 
     if (method === 'GET' && pathname === '/api/projects') {
       const result = await projectManager.listProjects();
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/projects/discover') {
+      const result = await projectManager.discoverProjects();
       sendJson(res, 200, result);
       return;
     }

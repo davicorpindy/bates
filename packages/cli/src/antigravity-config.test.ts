@@ -824,4 +824,69 @@ describe('@bureauhaus/cli config-writer', () => {
       },
     });
   });
+
+  it('generates stdio remote-bridge configs when bridge=true across all clients and fails closed on invalid options', () => {
+    const antigravityBridge = JSON.parse(
+      generateClientMcpConfig('antigravity', {
+        serverUrl: 'https://vps.example.com',
+        bridge: true,
+        repoPath: '/work/repo',
+        project: 'my-proj',
+        bearerToken: 'tok-bridge-1',
+        syncPolicy: true,
+        attestationSecret: 'sec-123',
+      }),
+    ) as { mcpServers: { bureauhaus: { command: string; args: string[] } } };
+
+    expect(antigravityBridge.mcpServers.bureauhaus).toEqual({
+      command: 'bureauhaus',
+      args: [
+        'mcp',
+        '--remote',
+        'https://vps.example.com/mcp',
+        '--repo',
+        '/work/repo',
+        '--project',
+        'my-proj',
+        '--token',
+        'tok-bridge-1',
+        '--sync-policy',
+        '--attestation-secret',
+        'sec-123',
+      ],
+    });
+
+    const codexBridgeToml = generateClientMcpConfig('codex', {
+      serverUrl: 'https://vps.example.com/team/',
+      bridge: true,
+      cliEntryPath: '/opt/b8s/dist/index.js',
+      repoPath: '/work/repo',
+    });
+    const codexBridge = parseToml(codexBridgeToml) as {
+      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+    };
+    expect(codexBridge.mcp_servers.bureauhaus).toEqual({
+      command: 'node',
+      args: [
+        '/opt/b8s/dist/index.js',
+        'mcp',
+        '--remote',
+        'https://vps.example.com/team/mcp',
+        '--repo',
+        '/work/repo',
+      ],
+    });
+
+    expect(() =>
+      generateClientMcpConfig('claude', { bridge: true }),
+    ).toThrow(/--bridge requires --server-url/i);
+
+    expect(() =>
+      generateClientMcpConfig('gemini', {
+        serverUrl: 'https://vps.example.com',
+        bridge: true,
+        dbPath: '/tmp/bh.db',
+      }),
+    ).toThrow(/Cannot specify --db with --bridge/i);
+  });
 });

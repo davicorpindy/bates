@@ -12,11 +12,14 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   inferProjectName,
+  loadPathMappingsFromEnv,
   loadProjectsRegistry,
   registerProject,
   resolveProjectsRegistryPath,
   type ActorContext,
+  type GitReceiptVerifierOptions,
   type ProjectEntry,
+  type RemoteGitConfig,
 } from '@bureauhaus/core';
 import {
   BUREAUHAUS_EXPORT_VERSION,
@@ -28,7 +31,10 @@ import {
   BUREAUHAUS_MCP_VERSION,
   createRegistryProjectRouter,
   createStatelessHttpMcpHandler,
+  normalizeRemoteMcpUrl,
+  startRemoteMcpStdioBridge,
   startStdioMcpServer,
+  syncRemotePolicyToLocalRepo,
   type BureauhausMcpProjectRouter,
   type McpProjectIdentity,
 } from '@bureauhaus/mcp';
@@ -107,7 +113,7 @@ const HELP_TEXT = [
   'Commands:',
   '  init      Initialize a local .bureauhaus board database',
   '  serve     Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
-  '  mcp       Start the MCP server over stdio',
+  '  mcp       Start the MCP server over stdio (or --remote stdio bridge)',
   '  export    Deterministically export board state to disk',
   '  import    Import exported board files or migrate /project-kanban board.json',
   '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
@@ -132,10 +138,42 @@ const HELP_TEXT = [
   '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BUREAUHAUS_REQUIRE_AUTH_READ)',
 ].join('\n');
 
+function resolveVerifierOptionsFromEnv(): GitReceiptVerifierOptions | undefined {
+  const pathMappings = loadPathMappingsFromEnv();
+  const attestationSecret = process.env.BUREAUHAUS_ATTESTATION_SECRET?.trim() || undefined;
+  const mirrorsDir = process.env.BUREAUHAUS_MIRRORS_DIR?.trim() || undefined;
+  const githubToken =
+    process.env.BUREAUHAUS_GITHUB_TOKEN?.trim() ||
+    process.env.GITHUB_TOKEN?.trim() ||
+    undefined;
+
+  const remoteGit: RemoteGitConfig | undefined =
+    mirrorsDir !== undefined || githubToken !== undefined
+      ? {
+          ...(mirrorsDir !== undefined ? { mirrorsDir } : {}),
+          ...(githubToken !== undefined ? { githubToken } : {}),
+        }
+      : undefined;
+
+  if (
+    pathMappings.length === 0 &&
+    attestationSecret === undefined &&
+    remoteGit === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(pathMappings.length > 0 ? { pathMappings } : {}),
+    ...(attestationSecret !== undefined ? { attestationSecret } : {}),
+    ...(remoteGit !== undefined ? { remoteGit } : {}),
+  };
+}
+
 function openStore(dbPath: string): SqliteStore {
   return new SqliteStore(dbPath, {
     dag_engine: new DefaultDagEngine(),
-    receipt_verifier: new GitReceiptVerifier(),
+    receipt_verifier: new GitReceiptVerifier(resolveVerifierOptionsFromEnv()),
     policy_evaluator: new DefaultPolicyEvaluator(),
   });
 }
@@ -421,6 +459,7 @@ async function runServe(
     }
   }
 
+  const verifierEnvOptions = resolveVerifierOptionsFromEnv();
   server = createBureauhausServer({
     store,
     artifactsDir,
@@ -449,6 +488,9 @@ async function runServe(
     defaultProjectName: registeredProject?.name,
     defaultRepoPath: registeredProject?.repo_path,
     defaultDbPath: registeredProject?.db_path,
+    pathMappings: verifierEnvOptions?.pathMappings,
+    attestationSecret: verifierEnvOptions?.attestationSecret,
+    remoteGit: verifierEnvOptions?.remoteGit,
     onShutdown: triggerShutdown,
   });
 
@@ -547,6 +589,10 @@ async function runMcp(
       db: { type: 'string' },
       repo: { type: 'string' },
       project: { type: 'string' },
+      remote: { type: 'string' },
+      token: { type: 'string' },
+      'attestation-secret': { type: 'string' },
+      'sync-policy': { type: 'boolean', default: false },
       'no-ui': { type: 'boolean', default: false },
       port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
     },
@@ -566,6 +612,16 @@ async function runMcp(
   const hasExplicitProject = args.some(
     (arg) => arg === '--project' || arg.startsWith('--project='),
   );
+  const hasExplicitRemote = args.some(
+    (arg) => arg === '--remote' || arg.startsWith('--remote='),
+  );
+  const hasExplicitToken = args.some(
+    (arg) => arg === '--token' || arg.startsWith('--token='),
+  );
+  const hasExplicitAttestationSecret = args.some(
+    (arg) =>
+      arg === '--attestation-secret' || arg.startsWith('--attestation-secret='),
+  );
 
   if (hasExplicitDb && (!values.db || values.db.trim().length === 0)) {
     throw new Error('Option --db requires a non-empty path');
@@ -576,8 +632,75 @@ async function runMcp(
   if (hasExplicitProject && (!values.project || values.project.trim().length === 0)) {
     throw new Error('Option --project requires a non-empty project id');
   }
+  if (hasExplicitRemote && (!values.remote || values.remote.trim().length === 0)) {
+    throw new Error('Option --remote requires a non-empty http(s) URL');
+  }
+  if (hasExplicitToken && (!values.token || values.token.trim().length === 0)) {
+    throw new Error('Option --token requires a non-empty bearer token');
+  }
+  if (
+    hasExplicitAttestationSecret &&
+    (!values['attestation-secret'] || values['attestation-secret'].trim().length === 0)
+  ) {
+    throw new Error('Option --attestation-secret requires a non-empty secret');
+  }
+  if (hasExplicitDb && hasExplicitRemote) {
+    throw new Error('Cannot specify both --db and --remote');
+  }
+  if (!hasExplicitRemote && (values['sync-policy'] || hasExplicitAttestationSecret || hasExplicitToken)) {
+    throw new Error('Options --token, --attestation-secret, and --sync-policy require --remote');
+  }
   if (hasExplicitDb && hasExplicitProject) {
     throw new Error('Cannot specify both --db and --project');
+  }
+
+  if (hasExplicitRemote) {
+    const remoteUrl = normalizeRemoteMcpUrl(values.remote!);
+    const repoPath = values.repo ? path.resolve(cwd, values.repo) : undefined;
+    const project = values.project?.trim() || undefined;
+    const token =
+      values.token?.trim() || process.env.BUREAUHAUS_TOKEN?.trim() || undefined;
+    const attestationSecret =
+      values['attestation-secret']?.trim() ||
+      process.env.BUREAUHAUS_ATTESTATION_SECRET?.trim() ||
+      undefined;
+
+    if (values['sync-policy']) {
+      await syncRemotePolicyToLocalRepo({
+        remoteUrl,
+        repoPath: repoPath ?? cwd,
+        token,
+        project,
+      });
+    }
+
+    const bridgeHandle = await startRemoteMcpStdioBridge({
+      remoteUrl,
+      token,
+      repoPath,
+      project,
+      attestationSecret,
+    });
+
+    try {
+      await waitForShutdownSignal(signal, (trigger) => {
+        const prevOnClose = bridgeHandle.transport.onclose;
+        bridgeHandle.transport.onclose = () => {
+          prevOnClose?.();
+          trigger();
+        };
+        return () => {
+          if (prevOnClose) {
+            bridgeHandle.transport.onclose = prevOnClose;
+          } else {
+            delete bridgeHandle.transport.onclose;
+          }
+        };
+      });
+      return 0;
+    } finally {
+      await bridgeHandle.close();
+    }
   }
 
   const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
@@ -964,6 +1087,10 @@ async function runConfig(
       token: { type: 'string' },
       db: { type: 'string' },
       repo: { type: 'string' },
+      project: { type: 'string' },
+      bridge: { type: 'boolean', default: false },
+      'sync-policy': { type: 'boolean', default: false },
+      'attestation-secret': { type: 'string' },
       write: { type: 'boolean', default: false },
       out: { type: 'string' },
       name: { type: 'string' },
@@ -974,7 +1101,7 @@ async function runConfig(
 
   if (positionals.length !== 1) {
     throw new Error(
-      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--write] [--out <path>] [--name <server>] [--use-node] [--cli-entry <path>] [--server-url <url>] [--token <token>] [--db <path>] [--repo <dir>]`,
+      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--write] [--out <path>] [--name <server>] [--use-node] [--cli-entry <path>] [--server-url <url>] [--bridge] [--project <id>] [--sync-policy] [--attestation-secret <secret>] [--token <token>] [--db <path>] [--repo <dir>]`,
     );
   }
 
@@ -994,6 +1121,15 @@ async function runConfig(
   if (values['cli-entry'] !== undefined && values['cli-entry'].trim().length === 0) {
     throw new Error('Option --cli-entry requires a non-empty path');
   }
+  if (values.bridge && (!values['server-url'] || values['server-url'].trim().length === 0)) {
+    throw new Error('Option --bridge requires --server-url');
+  }
+  if (values.bridge && values.db !== undefined) {
+    throw new Error('Cannot specify both --db and --bridge');
+  }
+  if ((values['sync-policy'] || values['attestation-secret'] !== undefined) && !values.bridge) {
+    throw new Error('Options --sync-policy and --attestation-secret require --bridge');
+  }
 
   const cliEntryPath =
     values['cli-entry'] !== undefined
@@ -1008,6 +1144,10 @@ async function runConfig(
       bearerToken: values.token,
       dbPath: values.db,
       repoPath: values.repo,
+      project: values.project,
+      bridge: values.bridge,
+      syncPolicy: values['sync-policy'],
+      attestationSecret: values['attestation-secret'],
       cliEntryPath,
       serverName: values.name,
       targetPath:
@@ -1024,6 +1164,10 @@ async function runConfig(
     bearerToken: values.token,
     dbPath: values.db,
     repoPath: values.repo,
+    project: values.project,
+    bridge: values.bridge,
+    syncPolicy: values['sync-policy'],
+    attestationSecret: values['attestation-secret'],
     cliEntryPath,
     serverName: values.name,
   });

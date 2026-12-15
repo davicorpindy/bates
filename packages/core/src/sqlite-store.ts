@@ -12,6 +12,7 @@ import {
   leaseSupersededError,
   notFoundError,
   policyDeniedError,
+  policyViolationError,
   receiptInvalidError,
   receiptRequiredError,
   validationError,
@@ -19,7 +20,14 @@ import {
   wipLimitExceededError,
 } from './errors.js';
 import { applyMigrations } from './migrations.js';
-import { CommentKindSchema, EVENT_TYPES, ReceiptSubmissionSchema } from './schemas.js';
+import {
+  CommentKindSchema,
+  EVENT_TYPES,
+  ReceiptSubmissionSchema,
+  ReceiptTrustPolicySchema,
+  RemoteGitBoardConfigSchema,
+} from './schemas.js';
+import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
   AddDependencyInput,
   AdmissionAction,
@@ -98,12 +106,14 @@ import type {
   ProposeDecisionOutput,
   Receipt,
   ReceiptSubmission,
+  ReceiptTrustPolicy,
   Release,
   ReleaseStatus,
   ReleaseTaskInput,
   ReleaseTaskOutput,
   RequestReviewInput,
   RequestReviewOutput,
+  VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
   WorkState,
@@ -759,6 +769,90 @@ export class SqliteStore implements Store {
       return parsed?.enforce_decision_gate !== false;
     } catch {
       return true;
+    }
+  }
+
+  private readBoardConfigObjectSync(context: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare('SELECT config_json FROM board_meta ORDER BY created_at ASC LIMIT 1')
+      .get() as { config_json: string } | undefined;
+    if (!row) {
+      return null;
+    }
+    let parsedConfig: unknown;
+    try {
+      parsedConfig = JSON.parse(row.config_json);
+    } catch {
+      throw policyViolationError(`Board config_json is invalid JSON while ${context}`);
+    }
+    if (typeof parsedConfig !== 'object' || parsedConfig === null || Array.isArray(parsedConfig)) {
+      return null;
+    }
+    return parsedConfig as Record<string, unknown>;
+  }
+
+  private getReceiptTrustPolicySync(): ReceiptTrustPolicy | null {
+    const parsedConfig = this.readBoardConfigObjectSync('evaluating receipt_policy');
+    if (!parsedConfig || !('receipt_policy' in parsedConfig)) {
+      return null;
+    }
+    const rawPolicy = parsedConfig.receipt_policy;
+    if (rawPolicy === undefined || rawPolicy === null) {
+      return null;
+    }
+    const parsedPolicy = ReceiptTrustPolicySchema.safeParse(rawPolicy);
+    if (!parsedPolicy.success) {
+      throw policyViolationError('Board config_json contains invalid receipt_policy', {
+        issues: parsedPolicy.error.issues,
+      });
+    }
+    return parsedPolicy.data;
+  }
+
+  private getRemoteGitConfigSync(): RemoteGitConfig | undefined {
+    const parsedConfig = this.readBoardConfigObjectSync('reading remote_git config');
+    if (!parsedConfig || !('remote_git' in parsedConfig)) {
+      return undefined;
+    }
+    const rawRemote = parsedConfig.remote_git;
+    if (rawRemote === undefined || rawRemote === null) {
+      return undefined;
+    }
+    const parsedRemote = RemoteGitBoardConfigSchema.safeParse(rawRemote);
+    if (!parsedRemote.success) {
+      throw policyViolationError('Board config_json contains invalid remote_git configuration', {
+        issues: parsedRemote.error.issues,
+      });
+    }
+    const data = parsedRemote.data;
+    return {
+      remoteUrl: data.remote_url ?? data.remoteUrl,
+      mirrorsDir: data.mirrors_dir ?? data.mirrorsDir,
+      githubRepo: data.github_repo ?? data.githubRepo,
+      githubToken: data.github_token ?? data.githubToken,
+      projectSlug: data.project_slug ?? data.projectSlug,
+      verifyBranchRef: data.verify_branch_ref ?? data.verifyBranchRef,
+      timeoutMs: data.timeout_ms ?? data.timeoutMs,
+    };
+  }
+
+  private assertReceiptTrustPolicySync(
+    cardId: string,
+    verificationMode: VerificationMode,
+  ): void {
+    const policy = this.getReceiptTrustPolicySync();
+    if (!policy) {
+      return;
+    }
+    if (!policy.allowed_modes.includes(verificationMode)) {
+      throw policyViolationError(
+        `Receipt verification_mode '${verificationMode}' is disallowed by board receipt_policy (allowed_modes: ${policy.allowed_modes.join(', ')})`,
+        {
+          card_id: cardId,
+          verification_mode: verificationMode,
+          allowed_modes: policy.allowed_modes,
+        },
+      );
     }
   }
 
@@ -3133,12 +3227,14 @@ export class SqliteStore implements Store {
       }
       parsedReceipt = parsed.data;
       if (this.deps.receipt_verifier) {
+        const remoteGit = this.getRemoteGitConfigSync();
         verification = await this.deps.receipt_verifier.verify({
           card: preCard,
           submission: parsedReceipt,
           repo_path: parsedReceipt.repo_path,
           worktree_path:
             parsedReceipt.worktree_path ?? preCard.worktree_path ?? undefined,
+          ...(remoteGit !== undefined ? { remote_git: remoteGit } : {}),
         });
         if (!verification.valid) {
           throw receiptInvalidError(
@@ -3147,6 +3243,10 @@ export class SqliteStore implements Store {
           );
         }
       }
+      this.assertReceiptTrustPolicySync(
+        preCard.id,
+        verification?.verification_mode ?? 'agent_asserted',
+      );
     }
 
     if (this.deps.policy_evaluator) {
@@ -3208,6 +3308,10 @@ export class SqliteStore implements Store {
 
       let receiptId: string | null = null;
       if (parsedReceipt) {
+        this.assertReceiptTrustPolicySync(
+          card.id,
+          verification?.verification_mode ?? 'agent_asserted',
+        );
         const receipt = this.insertReceiptInTx(
           card.id,
           input.agent_id,
@@ -3442,11 +3546,13 @@ export class SqliteStore implements Store {
 
     let verification: ReceiptVerificationResult | undefined;
     if (this.deps.receipt_verifier) {
+      const remoteGit = this.getRemoteGitConfigSync();
       verification = await this.deps.receipt_verifier.verify({
         card: preCard,
         submission,
         repo_path: submission.repo_path,
         worktree_path: submission.worktree_path ?? preCard.worktree_path ?? undefined,
+        ...(remoteGit !== undefined ? { remote_git: remoteGit } : {}),
       });
       if (!verification.valid) {
         throw receiptInvalidError(
@@ -3458,6 +3564,11 @@ export class SqliteStore implements Store {
         );
       }
     }
+
+    this.assertReceiptTrustPolicySync(
+      preCard.id,
+      verification?.verification_mode ?? 'agent_asserted',
+    );
 
     if (this.deps.policy_evaluator) {
       const dept = preCard.department
@@ -3516,6 +3627,11 @@ export class SqliteStore implements Store {
         input.last_seen_seq,
       );
 
+      this.assertReceiptTrustPolicySync(
+        card.id,
+        verification?.verification_mode ?? 'agent_asserted',
+      );
+
       const receipt = this.insertReceiptInTx(
         card.id,
         input.agent_id,
@@ -3568,7 +3684,7 @@ export class SqliteStore implements Store {
       const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
       this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso, 'idle', actor);
 
-      if (receipt.verification_mode === 'verified') {
+      if (receipt.verification_mode !== 'agent_asserted') {
         this.appendEventInTx({
           event_type: EVENT_TYPES.RECEIPT_VERIFIED,
           entity_type: 'receipt',

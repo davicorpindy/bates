@@ -57,13 +57,16 @@ import type {
   PrioritySchema,
   ProposeDecisionInputSchema,
   ProposeDecisionOutputSchema,
+  ReceiptAttestationSchema,
   ReceiptSchema,
   ReceiptSubmissionSchema,
+  ReceiptTrustPolicySchema,
   ReleaseBumpSchema,
   ReleaseSchema,
   ReleaseStatusSchema,
   ReleaseTaskInputSchema,
   ReleaseTaskOutputSchema,
+  RemoteGitBoardConfigSchema,
   RequestReviewInputSchema,
   RequestReviewOutputSchema,
   RoomZoneSchema,
@@ -100,6 +103,9 @@ export type WorkMetricsOutput = z.infer<typeof WorkMetricsOutputSchema>;
 export type PendingDecisionSummary = z.infer<typeof PendingDecisionSummarySchema>;
 export type CardDependency = z.infer<typeof CardDependencySchema>;
 export type Lease = z.infer<typeof LeaseSchema>;
+export type ReceiptAttestation = z.infer<typeof ReceiptAttestationSchema>;
+export type ReceiptTrustPolicy = z.infer<typeof ReceiptTrustPolicySchema>;
+export type RemoteGitBoardConfig = z.infer<typeof RemoteGitBoardConfigSchema>;
 export type ReceiptSubmission = z.infer<typeof ReceiptSubmissionSchema>;
 export type Receipt = z.infer<typeof ReceiptSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0-dev]
+
+- **Dynamic `/workspaces` Repo Discovery & Path-Mapping Git Verification (`t_086`)**: Added `GET /api/projects/discover` and the "Discover Mounted Repos" workflow in `ProjectManagerModal` for multi-project Docker `/workspaces` discovery, plus `BUREAUHAUS_PATH_MAPPINGS` host-to-container Git verification translation.
+- **4-Tier Receipt Verification Trust Model (`t_087`)**: Added the 4-tier receipt verification model (`verified`, `verified_remote`, `client_attested`, `agent_asserted`), SQLite migration `005_receipt_verification_tiers`, HMAC-SHA256 client attestation signing/verification, per-project `receipt_policy.allowed_modes` enforcement, and Web UI trust-tier badges.
+- **Remote MCP Stdio Bridge (`t_088`)**: Added the local `b8s mcp --remote <url>` stdio bridge with workstation Git verification, HMAC `client_attested` receipt signing, remote policy sync (`--sync-policy`), and `b8s config <harness> --server-url <url> --bridge`.
+- **VPS Remote Git Mirror & GitHub API Verifier (`t_089`)**: Added server-side `verified_remote` proof-of-work verification via bare Git mirrors (`BUREAUHAUS_MIRRORS_DIR`) and GitHub Commits API (`BUREAUHAUS_GITHUB_TOKEN`), strict URL safety and secret redaction, and updated VPS Docker Compose/docs.
+- **`.git`-less Container Version Resolution (`t_090`)**: Fixed `resolveInstalledVersion()` inside `.git`-less Docker containers so it resolves the root monorepo `package.json` instead of falling back to `packages/cli/package.json`.
+
 ## [0.11.0-dev]
 
 - **Windows & POSIX Port-PID Restart Fallback & Fail-Closed Update Verification (`t_081`)**: Added Windows (`netstat.exe -ano -p TCP`) and POSIX (`lsof`) port-listener PID fallback termination to `b8s service restart`, `--expected-version` fail-closed restart verification, live version and PID reporting in `b8s service status`, and module-repo resolution in `b8s update`.

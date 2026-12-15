@@ -260,7 +260,20 @@ export async function proposeSemverRelease(
     const authoritative = selectAuthoritativeReceipt(
       receiptsByCardId.get(card.id),
     );
-    if (!authoritative || authoritative.verification_mode !== 'verified') {
+    const isVerifiedMode = (() => {
+      if (!authoritative) {
+        return false;
+      }
+      switch (authoritative.verification_mode) {
+        case 'verified':
+        case 'verified_remote':
+          return true;
+        case 'client_attested':
+        case 'agent_asserted':
+          return false;
+      }
+    })();
+    if (!isVerifiedMode) {
       unverifiedCount += 1;
     }
   }

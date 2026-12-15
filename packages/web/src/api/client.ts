@@ -238,6 +238,19 @@ export interface ProjectsListResponse {
   projects: ProjectSummary[];
 }
 
+export interface DiscoveredWorkspaceCandidate {
+  repo_path: string;
+  name: string;
+  already_registered: boolean;
+  existing_project_id: string | null;
+  has_bureauhaus_db: boolean;
+}
+
+export interface WorkspaceDiscoveryResponse {
+  roots: string[];
+  candidates: DiscoveredWorkspaceCandidate[];
+}
+
 export interface RegisterProjectPayload {
   repo_path: string;
   name?: string | undefined;
@@ -519,11 +532,79 @@ export function parseDiffstatCounts(diffstat: string): {
   };
 }
 
+export interface VerificationTierMeta {
+  mode: VerificationMode;
+  label: 'Verified Local' | 'Verified Remote' | 'Client Attested' | 'Agent Asserted';
+  shortLabel: 'VERIFIED' | 'VERIFIED_REMOTE' | 'CLIENT_ATTESTED' | 'AGENT_ASSERTED';
+  description: string;
+  accent: string;
+  bg: string;
+  border: string;
+}
+
+export function getVerificationTierMeta(mode: VerificationMode): VerificationTierMeta {
+  switch (mode) {
+    case 'verified':
+      return {
+        mode,
+        label: 'Verified Local',
+        shortLabel: 'VERIFIED',
+        description: 'Verified directly against local git commits and diffstat.',
+        accent: '#2bb3a3',
+        bg: 'rgba(43, 179, 163, 0.14)',
+        border: 'rgba(43, 179, 163, 0.4)',
+      };
+    case 'verified_remote':
+      return {
+        mode,
+        label: 'Verified Remote',
+        shortLabel: 'VERIFIED_REMOTE',
+        description: 'Verified against a remote git repository.',
+        accent: '#6fa8dc',
+        bg: 'rgba(111, 168, 220, 0.14)',
+        border: 'rgba(111, 168, 220, 0.4)',
+      };
+    case 'client_attested':
+      return {
+        mode,
+        label: 'Client Attested',
+        shortLabel: 'CLIENT_ATTESTED',
+        description: 'Signed with a client HMAC-SHA256 attestation.',
+        accent: '#a394e8',
+        bg: 'rgba(163, 148, 232, 0.14)',
+        border: 'rgba(163, 148, 232, 0.4)',
+      };
+    case 'agent_asserted':
+      return {
+        mode,
+        label: 'Agent Asserted',
+        shortLabel: 'AGENT_ASSERTED',
+        description: 'Self-reported by the agent without git or cryptographic verification.',
+        accent: '#e0a63e',
+        bg: 'rgba(224, 166, 62, 0.14)',
+        border: 'rgba(224, 166, 62, 0.4)',
+      };
+  }
+}
+
+export function parseVerificationMode(value: unknown): VerificationMode {
+  switch (value) {
+    case 'verified':
+    case 'verified_remote':
+    case 'client_attested':
+    case 'agent_asserted':
+      return value;
+    default:
+      return 'agent_asserted';
+  }
+}
+
 export function formatReceiptBadge(receipt: Receipt): ReceiptBadgeInfo {
   const diff = parseDiffstatCounts(receipt.diffstat);
+  const tier = getVerificationTierMeta(receipt.verification_mode);
   return {
     mode: receipt.verification_mode,
-    label: receipt.verification_mode === 'verified' ? 'VERIFIED' : 'AGENT_ASSERTED',
+    label: tier.shortLabel,
     commitCount: receipt.commit_shas.length,
     diffstatSummary: diff.compact,
     additions: diff.additions,
@@ -963,8 +1044,7 @@ export function applySseEventToSnapshot(
       artifact_ids: Array.isArray(afterObj.artifact_ids)
         ? afterObj.artifact_ids.filter((s): s is string => typeof s === 'string')
         : [],
-      verification_mode:
-        afterObj.verification_mode === 'verified' ? 'verified' : 'agent_asserted',
+      verification_mode: parseVerificationMode(afterObj.verification_mode),
       verification_details: null,
       verified_at: typeof afterObj.verified_at === 'string' ? afterObj.verified_at : null,
       created_at: typeof afterObj.created_at === 'string' ? afterObj.created_at : event.created_at,
@@ -1708,6 +1788,18 @@ export async function fetchProjects(
   return fetchJson<ProjectsListResponse>(buildUrl(apiBaseUrl, '/api/projects'), {
     token: authToken,
   });
+}
+
+export async function fetchDiscoveredProjects(
+  apiBaseUrl: string,
+  authToken?: string,
+): Promise<WorkspaceDiscoveryResponse> {
+  return fetchJson<WorkspaceDiscoveryResponse>(
+    buildUrl(apiBaseUrl, '/api/projects/discover'),
+    {
+      token: authToken,
+    },
+  );
 }
 
 export async function fetchHealthStatus(
