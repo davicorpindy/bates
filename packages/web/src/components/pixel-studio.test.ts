@@ -3,6 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PixelStudio } from './PixelStudio.js';
 import {
+  attachStudioSimulation,
+  detachStudioSimulation,
+  getStudioSimulation,
   resetStudioSimulationRegistry,
   resolveStudioViewKey,
   setStudioViewState,
@@ -71,5 +74,61 @@ describe('PixelStudio lighting clock default & persistent view state', () => {
     expect(mountedB).toMatch(
       /<button[^>]*aria-pressed="true"[^>]*>(?:(?!<\/button>).)*Live Clock<\/button>/,
     );
+  });
+
+  it('does not reset live registry actors during initial render on remount and renders crew role subtitles', () => {
+    const nowMs = new Date(2026, 5, 1, 9, 30, 0).getTime();
+    const first = attachStudioSimulation('proj-live', { nowMs: 1_000 });
+    first.simulation.sync({
+      snapshot: {
+        counts: {
+          backlog: 0,
+          ready: 0,
+          in_progress: 1,
+          review: 0,
+          blocked: 0,
+          done: 0,
+          archived: 0,
+        },
+        cards: [],
+        ready_count: 0,
+        active_agents: [
+          {
+            id: 'core-engineer',
+            display_name: 'core-engineer',
+            department_id: 'core',
+            status: 'working',
+            current_card_id: null,
+            role: 'subagent',
+          },
+          {
+            id: 'idle-walker',
+            display_name: 'idle-walker',
+            department_id: 'sound',
+            status: 'idle',
+            current_card_id: null,
+            role: 'subagent',
+          },
+        ],
+        latest_event_seq: 0,
+        truncated: false,
+      },
+    });
+    first.simulation.step(12);
+    const walkerBefore = first.simulation.getActor('idle-walker')!;
+    detachStudioSimulation('proj-live', { nowMs: 2_000 });
+
+    const remountMarkup = renderToStaticMarkup(
+      createElement(PixelStudio, { projectId: 'proj-live', nowMs }),
+    );
+    const simAfter = getStudioSimulation('proj-live')!;
+    const walkerAfter = simAfter.getActor('idle-walker')!;
+
+    expect(simAfter).toBe(first.simulation);
+    expect(simAfter.getActors()).toHaveLength(2);
+    expect(simAfter.getTick()).toBe(12);
+    expect(walkerAfter.tileX).toBe(walkerBefore.tileX);
+    expect(walkerAfter.tileY).toBe(walkerBefore.tileY);
+    expect(remountMarkup).toContain('Ada · Core Engineer');
   });
 });

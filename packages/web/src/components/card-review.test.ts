@@ -11,6 +11,7 @@ import {
 } from '../api/client.js';
 import { ActivityLog } from './ActivityLog.js';
 import { CardModal } from './CardModal.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 
 function makeCardView(overrides: Partial<BoardCardView> = {}): BoardCardView {
   const base = cardToView({
@@ -645,6 +646,8 @@ describe('CardModal Progress Timeline & ActivityLog heartbeat collapsing', () =>
     expect(markup).not.toContain('dateTime="2026-12-15T19:08:00.000Z"');
     expect(markup).not.toContain('dateTime="2026-12-15T19:07:00.000Z"');
     expect(markup).toContain('Checking CSS transitions');
-    expect(markup).toContain('agent-b');
+    const agentBName = resolveDisplayName('agent-b', 'agent-b');
+    expect(markup).toContain(`title="${agentBName} · ${resolveRoleLabel('agent-b')}"`);
+    expect(markup).toContain('dateTime="2026-12-15T19:05:00.000Z"');
   });
 });
