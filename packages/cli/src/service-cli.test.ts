@@ -13,6 +13,9 @@ import {
   WINDOWS_TASK_NAME,
   WINDOWS_TASK_XML,
   encodeWindowsTaskXml,
+  findListeningPidsByPort,
+  parsePosixLsofPids,
+  parseWindowsNetstatListeningPids,
   renderLaunchdPlist,
   renderSystemdUnit,
   renderWindowsHiddenLauncher,
@@ -398,6 +401,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       loaded: true,
       healthy: true,
       healthUrl: 'http://127.0.0.1:8899/api/health',
+      version: '0.6.0-dev',
       logPath: expectedPaths.logPath,
     });
 
@@ -602,6 +606,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       loaded: true,
       healthy: true,
       healthUrl: 'http://127.0.0.1:8877/api/health',
+      version: '0.9.0-dev',
       logPath: expectedPaths.logPath,
     });
 
@@ -970,6 +975,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
 
     const calls: Array<{ command: string; args: string[] }> = [];
     let isActiveExit = 0;
+    let restarted = false;
     const execRunner: ServiceExecRunner = async (command, args) => {
       calls.push({ command, args });
       if (command === 'systemctl' && args[1] === 'is-active') {
@@ -978,6 +984,9 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
           stdout: isActiveExit === 0 ? 'active\n' : 'inactive\n',
           stderr: '',
         };
+      }
+      if (command === 'systemctl' && args[1] === 'restart') {
+        restarted = true;
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     };
@@ -989,7 +998,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       ifRunning: true,
       execRunner,
       fetchFn: async () =>
-        new Response(JSON.stringify({ ok: true, version: '0.10.0', pid: 4444 }), { status: 200 }),
+        new Response(JSON.stringify({ ok: true, version: '0.10.0', pid: restarted ? 4445 : 4444 }), { status: 200 }),
       sleepFn: async () => undefined,
       readRuntimeFn: async () => null,
       loadAuthTokenFn: async () => null,
@@ -1600,4 +1609,314 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       }
     }
   }, 15_000);
+
+  it('parses netstat and lsof listening PIDs and handles command errors cleanly', async () => {
+    const netstatOut = [
+      'Active Connections',
+      '',
+      '  Proto  Local Address          Foreign Address        State           PID',
+      '  TCP    0.0.0.0:8767           0.0.0.0:0              LISTENING       0',
+      '  TCP    127.0.0.1:8767         0.0.0.0:0              LISTENING       4120',
+      '  TCP    [::1]:8767             [::]:0                 listening       4120',
+      '  TCP    [::]:8767              [::]:0                 LISTENING       5508',
+      '  TCP    127.0.0.1:87670        0.0.0.0:0              LISTENING       9999',
+      '  TCP    127.0.0.1:8767         127.0.0.1:50123        ESTABLISHED     6111',
+      '  TCP    fe80::8767             [::]:0                 LISTENING       7222',
+      '  UDP    127.0.0.1:8767         *:*                                    8333',
+      '',
+    ].join('\r\n');
+    expect(parseWindowsNetstatListeningPids(netstatOut, 8767)).toEqual([4120, 5508]);
+    expect(parseWindowsNetstatListeningPids(netstatOut, 0)).toEqual([]);
+
+    expect(parsePosixLsofPids('  1234 \n0\n-5\nabc\n1234\n5678\n')).toEqual([1234, 5678]);
+
+    const winCalls: Array<{ cmd: string; args: string[] }> = [];
+    expect(
+      await findListeningPidsByPort(
+        'win32',
+        8767,
+        async (cmd, args) => {
+          winCalls.push({ cmd, args });
+          return { exitCode: 0, stdout: netstatOut, stderr: '' };
+        },
+        '.',
+      ),
+    ).toEqual([4120, 5508]);
+    expect(winCalls).toEqual([{ cmd: 'netstat.exe', args: ['-ano', '-p', 'TCP'] }]);
+
+    const posixCalls: Array<{ cmd: string; args: string[] }> = [];
+    expect(
+      await findListeningPidsByPort(
+        'darwin',
+        8767,
+        async (cmd, args) => {
+          posixCalls.push({ cmd, args });
+          return { exitCode: 0, stdout: '2345\n', stderr: '' };
+        },
+        '.',
+      ),
+    ).toEqual([2345]);
+    expect(posixCalls).toEqual([
+      { cmd: 'lsof', args: ['-nP', '-iTCP:8767', '-sTCP:LISTEN', '-t'] },
+    ]);
+
+    expect(
+      await findListeningPidsByPort(
+        'linux',
+        8767,
+        async () => {
+          throw new Error('ENOENT');
+        },
+        '.',
+      ),
+    ).toEqual([]);
+  });
+
+  it('discovers legacy win32 pre-v0.10.1 server PID via netstat when health has no pid and restarts via schtasks', async () => {
+    const homeDir = await makeTempHome();
+    const paths = resolveServicePaths({ platform: 'win32', homeDir });
+    await fs.mkdir(path.dirname(paths.unitPath), { recursive: true });
+    await fs.writeFile(paths.unitPath, '<Task/>', 'utf8');
+
+    const sequence: string[] = [];
+    let phase: 'legacy-old' | 'down' | 'new' = 'legacy-old';
+
+    const execRunner: ServiceExecRunner = async (command, args) => {
+      sequence.push(`${command} ${args.join(' ')}`);
+      if (command === 'schtasks.exe' && args[0] === '/Query') {
+        return {
+          exitCode: 0,
+          stdout: `TaskName: \\${WINDOWS_TASK_NAME}\r\nStatus: Ready\r\n`,
+          stderr: '',
+        };
+      }
+      if (command === 'netstat.exe') {
+        return {
+          exitCode: 0,
+          stdout: '  TCP    127.0.0.1:8767         0.0.0.0:0              LISTENING       9876\r\n',
+          stderr: '',
+        };
+      }
+      if (command === 'taskkill.exe' && args[1] === '9876') {
+        phase = 'down';
+        return { exitCode: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      if (command === 'schtasks.exe' && args[0] === '/End') {
+        return { exitCode: 1, stdout: '', stderr: 'not running' };
+      }
+      if (command === 'schtasks.exe' && args[0] === '/Run') {
+        phase = 'new';
+        return { exitCode: 0, stdout: 'SUCCESS', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const fetchFn: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/system/shutdown')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (phase === 'down') {
+        throw new Error('ECONNREFUSED');
+      }
+      if (phase === 'legacy-old') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, version: '0.10.2-dev', pid: 12345 }), {
+        status: 200,
+      });
+    };
+
+    const res = await restartBureauhausRuntime({
+      platform: 'win32',
+      homeDir,
+      cwd: homeDir,
+      ifRunning: true,
+      expectedVersion: '0.10.2-dev',
+      execRunner,
+      fetchFn,
+      loadAuthTokenFn: async () => 'secret-token',
+      readRuntimeFn: async () => null,
+      sleepFn: async () => undefined,
+    });
+
+    expect(res.restarted).toBe(true);
+    expect(res.strategy).toBe('service');
+    expect(res.healthy).toBe(true);
+    expect(res.version).toBe('0.10.2-dev');
+    expect(res.pid).toBe(12345);
+    expect(res.error).toBeUndefined();
+    expect(sequence).toContain('netstat.exe -ano -p TCP');
+    expect(sequence).toContain('taskkill.exe /PID 9876 /T /F');
+    const taskkillIdx = sequence.indexOf('taskkill.exe /PID 9876 /T /F');
+    const runIdx = sequence.indexOf(`schtasks.exe /Run /TN ${WINDOWS_TASK_NAME}`);
+    expect(taskkillIdx).toBeGreaterThan(-1);
+    expect(runIdx).toBeGreaterThan(taskkillIdx);
+  });
+
+  it('fails closed when previous server does not stop, when expected version mismatches, or when PID stays identical', async () => {
+    // 1. Old win32 server refuses to stop -> does NOT invoke schtasks /Run and exits 1 with JSON
+    const winHome = await makeTempHome();
+    const winPaths = resolveServicePaths({ platform: 'win32', homeDir: winHome });
+    await fs.mkdir(path.dirname(winPaths.unitPath), { recursive: true });
+    await fs.writeFile(winPaths.unitPath, '<Task/>', 'utf8');
+
+    const winCalls: string[] = [];
+    const stuckOut: string[] = [];
+    const stuckErr: string[] = [];
+    const stuckCode = await runServiceCommand(['restart', '--if-running', '--json'], {
+      platform: 'win32',
+      homeDir: winHome,
+      cwd: winHome,
+      execRunner: async (cmd, args) => {
+        winCalls.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'schtasks.exe' && args[0] === '/Query') {
+          return { exitCode: 0, stdout: 'Status: Running\r\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, version: '0.10.0', pid: 4444 }), { status: 200 }),
+      isPidAliveFn: () => true,
+      killPidFn: () => undefined,
+      findListeningPidsFn: () => [4444],
+      loadAuthTokenFn: async () => null,
+      readRuntimeFn: async () => null,
+      sleepFn: async () => undefined,
+      stdout: (line) => stuckOut.push(line),
+      stderr: (line) => stuckErr.push(line),
+    });
+
+    expect(stuckCode).toBe(1);
+    expect(stuckErr).toEqual([]);
+    expect(winCalls.some((c) => c.includes('/Run'))).toBe(false);
+    const stuckParsed = JSON.parse(stuckOut.join('\n')) as RestartRuntimeResult;
+    expect(stuckParsed.restarted).toBe(false);
+    expect(stuckParsed.healthy).toBe(true);
+    expect(stuckParsed.previous_version).toBe('0.10.0');
+    expect(stuckParsed.previous_pid).toBe(4444);
+    expect(stuckParsed.error).toContain('did not stop');
+
+    // 2. Standalone fails closed before spawning when old server refuses to stop
+    const standaloneHome = await makeTempHome();
+    const spawnFn = vi.fn();
+    const standaloneStuck = await restartBureauhausRuntime({
+      platform: 'linux',
+      homeDir: standaloneHome,
+      cwd: standaloneHome,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, version: '0.9.0' }), { status: 200 }),
+      findListeningPidsFn: () => [],
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+      spawnFn,
+      sleepFn: async () => undefined,
+    });
+    expect(standaloneStuck.restarted).toBe(false);
+    expect(standaloneStuck.error).toContain('did not stop');
+    expect(spawnFn).not.toHaveBeenCalled();
+
+    // 3. Version mismatch after restart fails closed and suggests b8s service install
+    const mismatchHome = await makeTempHome();
+    const mismatchPaths = resolveServicePaths({ platform: 'darwin', homeDir: mismatchHome });
+    await fs.mkdir(path.dirname(mismatchPaths.unitPath), { recursive: true });
+    await fs.writeFile(mismatchPaths.unitPath, '<plist/>', 'utf8');
+
+    let mismatchPhase = 'old';
+    const mismatchOut: string[] = [];
+    const mismatchCode = await runServiceCommand(
+      ['restart', '--expected-version', 'v0.10.2', '--json'],
+      {
+        platform: 'darwin',
+        homeDir: mismatchHome,
+        cwd: mismatchHome,
+        uid: 501,
+        execRunner: async (_cmd, args) => {
+          if (args[0] === 'kickstart') {
+            mismatchPhase = 'new';
+          }
+          return { exitCode: 0, stdout: '', stderr: '' };
+        },
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              version: '0.10.0',
+              pid: mismatchPhase === 'old' ? 1001 : 1002,
+            }),
+            { status: 200 },
+          ),
+        readRuntimeFn: async () => null,
+        loadAuthTokenFn: async () => null,
+        sleepFn: async () => undefined,
+        stdout: (line) => mismatchOut.push(line),
+      },
+    );
+    expect(mismatchCode).toBe(1);
+    const mismatchParsed = JSON.parse(mismatchOut.join('\n')) as RestartRuntimeResult;
+    expect(mismatchParsed.restarted).toBe(false);
+    expect(mismatchParsed.error).toContain('is still serving v0.10.0 instead of expected v0.10.2');
+    expect(mismatchParsed.error).toContain('b8s service install');
+
+    // 4. Same PID after restart fails closed
+    const samePidRes = await restartBureauhausRuntime({
+      platform: 'darwin',
+      homeDir: mismatchHome,
+      cwd: mismatchHome,
+      uid: 501,
+      expectedVersion: 'v0.10.2',
+      execRunner: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, version: '0.10.2', pid: 7007 }), { status: 200 }),
+      readRuntimeFn: async () => null,
+      loadAuthTokenFn: async () => null,
+      sleepFn: async () => undefined,
+    });
+    expect(samePidRes.restarted).toBe(false);
+    expect(samePidRes.error).toContain('still running old PID 7007');
+  });
+
+  it('includes version and pid in service status text and JSON output when healthy', async () => {
+    const homeDir = await makeTempHome();
+    const statusTextOut: string[] = [];
+    const statusJsonOut: string[] = [];
+
+    const execRunner: ServiceExecRunner = async () => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: '',
+    });
+    const fetchFn: typeof fetch = async () =>
+      new Response(JSON.stringify({ ok: true, version: '0.10.2-dev', pid: 12345 }), {
+        status: 200,
+      });
+
+    expect(
+      await runServiceCommand(['status'], {
+        platform: 'linux',
+        homeDir,
+        cwd: homeDir,
+        execRunner,
+        fetchFn,
+        stdout: (line) => statusTextOut.push(line),
+      }),
+    ).toBe(0);
+    expect(statusTextOut.join('\n')).toContain(
+      'healthy: yes (http://127.0.0.1:8767/api/health, v0.10.2-dev, pid 12345)',
+    );
+
+    expect(
+      await runServiceCommand(['status', '--json'], {
+        platform: 'linux',
+        homeDir,
+        cwd: homeDir,
+        execRunner,
+        fetchFn,
+        stdout: (line) => statusJsonOut.push(line),
+      }),
+    ).toBe(0);
+    const parsed = JSON.parse(statusJsonOut.join('\n')) as ServiceStatusReport;
+    expect(parsed.version).toBe('0.10.2-dev');
+    expect(parsed.pid).toBe(12345);
+  });
 });

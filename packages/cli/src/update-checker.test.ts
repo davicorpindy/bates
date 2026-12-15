@@ -10,14 +10,17 @@ import {
   UPDATE_CHECK_CACHE_TTL_MS,
   checkForUpdates,
   createDefaultCommandRunner,
+  defaultRestartViaBuiltCli,
   detectInstallMode,
   formatUpdateNotice,
   hasUnsafeShellMetacharacters,
+  isBureauhausGitDir,
   isNewerSemver,
   needsWindowsShell,
   resolveGlobalUpdateCachePath,
   resolveInstalledVersion,
   resolveUpdateCacheTtlMs,
+  resolveUpdateRepoCwd,
   runSelfUpdate,
   type CommandRunner,
   type ExecFileFn,
@@ -1026,10 +1029,19 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(err).toEqual([]);
     expect(calls).toContainEqual({
       cmd: '/custom/node',
-      args: [builtCliEntry, 'service', 'restart', '--if-running', '--json'],
+      args: [
+        builtCliEntry,
+        'service',
+        'restart',
+        '--if-running',
+        '--json',
+        '--expected-version',
+        '0.10.0',
+      ],
       cwd: gitCloneDir,
     });
     const outText = out.join('\n');
+    expect(outText).toContain(`Repository: ${gitCloneDir}`);
     expect(outText).toContain(
       'Restarted Bureauhaus server & UI (v0.10.0) — open browser tabs will auto-refresh.',
     );
@@ -1158,5 +1170,133 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(out.join('\n')).toContain(
       'Restarted Bureauhaus server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
     );
+  });
+
+  it('prints pid on restart success, fails closed on stale-version restart errors, and resolves repo cwd when invoked outside clone', async () => {
+    const gitCloneDir = await makeTempDir('bureauhaus-git-ver-');
+    await fs.mkdir(path.join(gitCloneDir, '.git'));
+    await fs.writeFile(
+      path.join(gitCloneDir, 'package.json'),
+      JSON.stringify({ name: 'bureauhaus', version: '0.10.2' }),
+      'utf8',
+    );
+    const builtCliEntry = path.join(gitCloneDir, 'packages', 'cli', 'dist', 'index.js');
+    await fs.mkdir(path.dirname(builtCliEntry), { recursive: true });
+    await fs.writeFile(builtCliEntry, '// built cli entry\n', 'utf8');
+
+    // 1. Prints (v<version>, pid <pid>) when JSON stdout includes both
+    const okOut: string[] = [];
+    const okErr: string[] = [];
+    const okRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.10.1',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      nodeExecPath: '/custom/node',
+      runCmd: async (cmd, args) => {
+        if (cmd === '/custom/node' && args[1] === 'service') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              restarted: true,
+              strategy: 'service',
+              version: '0.10.2',
+              pid: 12345,
+              warnings: [],
+            }),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: (line) => okOut.push(line),
+      stderr: (line) => okErr.push(line),
+    });
+    expect(okRes.restarted).toBe(true);
+    expect(okErr).toEqual([]);
+    expect(okOut.join('\n')).toContain(
+      'Restarted Bureauhaus server & UI (v0.10.2, pid 12345) — open browser tabs will auto-refresh.',
+    );
+
+    // 2. Stale-version or non-zero restart failure emits warning and NEVER prints fake restart success
+    const failOut: string[] = [];
+    const failErr: string[] = [];
+    const failRes = await runSelfUpdate({
+      cwd: gitCloneDir,
+      currentVersion: '0.10.1',
+      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      allowRestartInTest: true,
+      nodeExecPath: '/custom/node',
+      runCmd: async (cmd, args) => {
+        if (cmd === '/custom/node' && args[1] === 'service') {
+          return {
+            exitCode: 1,
+            stdout: JSON.stringify({
+              restarted: false,
+              strategy: 'service',
+              version: '0.10.0',
+              pid: 9999,
+              error:
+                'Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bureauhaus clone, run `b8s service install` from this repo and retry.',
+              warnings: ['Previous server reported stale version.'],
+            }),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: (line) => failOut.push(line),
+      stderr: (line) => failErr.push(line),
+    });
+    expect(failRes.exitCode).toBe(0);
+    expect(failRes.updated).toBe(true);
+    expect(failRes.restarted).toBe(false);
+    expect(failRes.warnings).toEqual([
+      'Warning: Previous server reported stale version.',
+      'Warning: Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bureauhaus clone, run `b8s service install` from this repo and retry.',
+    ]);
+    expect(failErr.join('\n')).toContain('still serving v0.10.0 instead of expected v0.10.2');
+    expect(failOut.join('\n')).not.toContain('Restarted Bureauhaus server & UI');
+    expect(failOut.join('\n')).toContain(
+      'Updated to v0.10.2. Restart any open MCP or serve sessions to load the new build.',
+    );
+
+    // 3. resolveUpdateRepoCwd & isBureauhausGitDir resolve git-clone repo even from unrelated cwd
+    const unrelatedDir = await makeTempDir('unrelated-project-');
+    expect(isBureauhausGitDir(gitCloneDir)).toBe(true);
+    expect(isBureauhausGitDir(unrelatedDir)).toBe(false);
+    expect(resolveUpdateRepoCwd(gitCloneDir)).toBe(gitCloneDir);
+
+    const expectedModuleRepo = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      '..',
+    );
+    expect(resolveUpdateRepoCwd(unrelatedDir)).toBe(expectedModuleRepo);
+
+    // 4. defaultRestartViaBuiltCli surfaces errors cleanly
+    const directWarnings: string[] = [];
+    const directAttempt = await defaultRestartViaBuiltCli({
+      runCmd: async () => ({
+        exitCode: 1,
+        stdout: JSON.stringify({
+          restarted: true,
+          error: 'Simulated error',
+          warnings: ['Warn one'],
+        }),
+        stderr: '',
+      }),
+      cwd: gitCloneDir,
+      command: '/custom/node',
+      args: [builtCliEntry, 'service', 'restart', '--if-running', '--json'],
+      onWarning: (w) => directWarnings.push(w),
+    });
+    expect(directAttempt).toMatchObject({
+      handled: true,
+      restarted: false,
+      error: 'Simulated error',
+    });
+    expect(directWarnings).toEqual(['Warn one', 'Simulated error']);
   });
 });

@@ -136,9 +136,11 @@ export interface RestartRuntimeResult {
   host: string;
   port: number;
   previous_pid?: number | undefined;
+  previous_version?: string | undefined;
   pid?: number | undefined;
   version?: string | undefined;
   ui_build_id?: string | undefined;
+  error?: string | undefined;
   warnings: string[];
 }
 
@@ -160,6 +162,7 @@ export interface RestartRuntimeOptions {
   spawnFn?: RestartSpawnFn | undefined;
   isPidAliveFn?: ((pid: number) => boolean) | undefined;
   killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+  findListeningPidsFn?: ((port: number) => Promise<number[]> | number[]) | undefined;
   readRuntimeFn?:
     | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
     | undefined;
@@ -176,6 +179,7 @@ export interface RestartRuntimeOptions {
   port?: number | undefined;
   host?: string | undefined;
   ifRunning?: boolean | undefined;
+  expectedVersion?: string | undefined;
 }
 
 export interface ServiceCliOptions {
@@ -197,6 +201,7 @@ export interface ServiceCliOptions {
   spawnFn?: RestartSpawnFn | undefined;
   isPidAliveFn?: ((pid: number) => boolean) | undefined;
   killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+  findListeningPidsFn?: ((port: number) => Promise<number[]> | number[]) | undefined;
   readRuntimeFn?:
     | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
     | undefined;
@@ -211,6 +216,8 @@ export interface ServiceStatusReport {
   loaded: boolean;
   healthy: boolean;
   healthUrl: string;
+  version?: string | undefined;
+  pid?: number | undefined;
   logPath: string;
 }
 
@@ -239,10 +246,11 @@ const SERVICE_HELP = [
   `  --port <n>          Port to probe on 127.0.0.1 (default: ${String(DEFAULT_SERVER_PORT)})`,
   '',
   'Restart options:',
-  '  --if-running        Only restart if the service or standalone server is currently running',
-  `  --port <n>          HTTP server port (default: runtime port or ${String(DEFAULT_SERVER_PORT)})`,
-  `  --host <host>       HTTP bind host (default: runtime host or ${DEFAULT_SERVER_HOST})`,
-  '  --json              Emit machine-readable restart JSON',
+  '  --if-running            Only restart if the service or standalone server is currently running',
+  `  --port <n>              HTTP server port (default: runtime port or ${String(DEFAULT_SERVER_PORT)})`,
+  `  --host <host>           HTTP bind host (default: runtime host or ${DEFAULT_SERVER_HOST})`,
+  '  --expected-version <v>  Fail if restarted server reports a different version',
+  '  --json                  Emit machine-readable restart JSON',
 ].join('\n');
 
 function assertSupportedPlatform(platform: string): SupportedServicePlatform {
@@ -818,9 +826,105 @@ async function probeHealthDetails(
   }
 }
 
-async function probeHealth(healthUrl: string, fetchFn: typeof fetch): Promise<boolean> {
-  const probe = await probeHealthDetails(healthUrl, fetchFn);
-  return probe.healthy;
+function normalizeVersionTag(raw: string): string {
+  return raw.trim().replace(/^v/i, '');
+}
+
+/**
+ * Parses `netstat.exe -ano -p TCP` stdout and returns unique positive integer PIDs
+ * listening on `:<port>` (IPv4 or IPv6), excluding PID 0.
+ */
+export function parseWindowsNetstatListeningPids(stdout: string, port: number): number[] {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return [];
+  }
+  const suffix = `:${String(port)}`;
+  const pids = new Set<number>();
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 5) {
+      continue;
+    }
+    const proto = parts[0]!.toUpperCase();
+    if (proto !== 'TCP' && proto !== 'TCPV6') {
+      continue;
+    }
+    const localAddress = parts[1]!;
+    const state = parts[3]!.toUpperCase();
+    const rawPid = parts[4]!;
+    if (state !== 'LISTENING' || !localAddress.endsWith(suffix)) {
+      continue;
+    }
+    const hostPart = localAddress.slice(0, -suffix.length);
+    if (hostPart.length === 0) {
+      continue;
+    }
+    if (hostPart.includes(':') && !(hostPart.startsWith('[') && hostPart.endsWith(']'))) {
+      continue;
+    }
+    if (!/^\d+$/.test(rawPid)) {
+      continue;
+    }
+    const pid = Number(rawPid);
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      pids.add(pid);
+    }
+  }
+
+  return Array.from(pids);
+}
+
+/**
+ * Parses newline-separated PIDs from `lsof -nP -iTCP:<port> -sTCP:LISTEN -t`,
+ * returning unique positive integer PIDs.
+ */
+export function parsePosixLsofPids(stdout: string): number[] {
+  const pids = new Set<number>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      continue;
+    }
+    const pid = Number(trimmed);
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      pids.add(pid);
+    }
+  }
+  return Array.from(pids);
+}
+
+/**
+ * Discovers OS PIDs currently listening on `port` (`netstat.exe` on win32, `lsof` on POSIX).
+ * Returns `[]` on command execution failure.
+ */
+export async function findListeningPidsByPort(
+  platform: SupportedServicePlatform,
+  port: number,
+  execRunner: ServiceExecRunner,
+  cwd: string,
+): Promise<number[]> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return [];
+  }
+  try {
+    if (platform === 'win32') {
+      const res = await execRunner('netstat.exe', ['-ano', '-p', 'TCP'], { cwd });
+      return res.exitCode === 0 ? parseWindowsNetstatListeningPids(res.stdout, port) : [];
+    }
+    const res = await execRunner(
+      'lsof',
+      ['-nP', `-iTCP:${String(port)}`, '-sTCP:LISTEN', '-t'],
+      { cwd },
+    );
+    return res.exitCode === 0 ? parsePosixLsofPids(res.stdout) : [];
+  } catch {
+    return [];
+  }
 }
 
 function defaultKillPid(pid: number, signal: NodeJS.Signals | number = 'SIGTERM'): void {
@@ -922,6 +1026,78 @@ async function waitForHealthUp(
   return { healthy: false };
 }
 
+async function terminatePid(params: {
+  pid: number;
+  checkAliveFirst: boolean;
+  platform: SupportedServicePlatform;
+  cwd: string;
+  execRunner: ServiceExecRunner;
+  isPidAliveFn: (pid: number) => boolean;
+  killPidFn: (pid: number, signal?: NodeJS.Signals | number) => void;
+  sleepFn: (ms: number) => Promise<void>;
+  warnings: string[];
+}): Promise<void> {
+  const {
+    pid,
+    checkAliveFirst,
+    platform,
+    cwd,
+    execRunner,
+    isPidAliveFn,
+    killPidFn,
+    sleepFn,
+    warnings,
+  } = params;
+
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  if (pid === process.pid) {
+    warnings.push(
+      `Refused to signal current process PID ${String(pid)} while stopping live server.`,
+    );
+    return;
+  }
+  if (checkAliveFirst && !isPidAliveFn(pid)) {
+    return;
+  }
+
+  if (platform === 'win32') {
+    try {
+      await execRunner('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { cwd });
+    } catch {
+      // Fall back to killPidFn below if taskkill fails
+    }
+    if (isPidAliveFn(pid)) {
+      try {
+        killPidFn(pid, 'SIGTERM');
+      } catch {
+        // Ignore ESRCH / termination failures
+      }
+    }
+    return;
+  }
+
+  try {
+    killPidFn(pid, 'SIGTERM');
+  } catch {
+    // Ignore ESRCH
+  }
+  for (let elapsed = 0; elapsed < SIGTERM_POLL_MS; elapsed += POLL_INTERVAL_MS) {
+    if (!isPidAliveFn(pid)) {
+      break;
+    }
+    await sleepFn(POLL_INTERVAL_MS);
+  }
+  if (isPidAliveFn(pid)) {
+    try {
+      killPidFn(pid, 'SIGKILL');
+    } catch {
+      // Ignore ESRCH
+    }
+  }
+}
+
 async function stopLiveServerProcess(params: {
   platform: SupportedServicePlatform;
   cwd: string;
@@ -934,10 +1110,11 @@ async function stopLiveServerProcess(params: {
   fetchFn: typeof fetch;
   isPidAliveFn: (pid: number) => boolean;
   killPidFn: (pid: number, signal?: NodeJS.Signals | number) => void;
+  findListeningPidsFn: (port: number) => Promise<number[]> | number[];
   loadAuthTokenFn: () => Promise<string | null> | string | null;
   sleepFn: (ms: number) => Promise<void>;
   warnings: string[];
-}): Promise<void> {
+}): Promise<boolean> {
   const {
     platform,
     cwd,
@@ -950,6 +1127,7 @@ async function stopLiveServerProcess(params: {
     fetchFn,
     isPidAliveFn,
     killPidFn,
+    findListeningPidsFn,
     loadAuthTokenFn,
     sleepFn,
     warnings,
@@ -993,57 +1171,125 @@ async function stopLiveServerProcess(params: {
   }
 
   if (targetPid !== undefined && targetPid > 0) {
-    if (targetPid === process.pid) {
-      warnings.push(
-        `Refused to signal current process PID ${String(targetPid)} while stopping live server.`,
-      );
-    } else if (isPidAliveFn(targetPid)) {
-      if (platform === 'win32') {
-        try {
-          await execRunner(
-            'taskkill.exe',
-            ['/PID', String(targetPid), '/T', '/F'],
-            { cwd },
-          );
-        } catch {
-          // Fall back to killPidFn below if taskkill fails
-        }
-        if (isPidAliveFn(targetPid)) {
-          try {
-            killPidFn(targetPid, 'SIGTERM');
-          } catch {
-            // Ignore ESRCH / termination failures
-          }
-        }
-      } else {
-        try {
-          killPidFn(targetPid, 'SIGTERM');
-        } catch {
-          // Ignore ESRCH
-        }
-        for (let elapsed = 0; elapsed < SIGTERM_POLL_MS; elapsed += POLL_INTERVAL_MS) {
-          if (!isPidAliveFn(targetPid)) {
-            break;
-          }
-          await sleepFn(POLL_INTERVAL_MS);
-        }
-        if (isPidAliveFn(targetPid)) {
-          try {
-            killPidFn(targetPid, 'SIGKILL');
-          } catch {
-            // Ignore ESRCH
-          }
-        }
-      }
-    }
+    await terminatePid({
+      pid: targetPid,
+      checkAliveFirst: true,
+      platform,
+      cwd,
+      execRunner,
+      isPidAliveFn,
+      killPidFn,
+      sleepFn,
+      warnings,
+    });
   }
 
-  const released = await waitForHealthDown(healthUrl, fetchFn, sleepFn, HEALTH_DOWN_POLL_MS);
+  let released: boolean;
+  if (targetPid !== undefined && targetPid > 0) {
+    released = await waitForHealthDown(healthUrl, fetchFn, sleepFn, HEALTH_DOWN_POLL_MS);
+  } else {
+    released = !healthUp || !(await probeHealthDetails(healthUrl, fetchFn)).healthy;
+  }
+
+  if (healthUp && !released && (await probeHealthDetails(healthUrl, fetchFn)).healthy) {
+    let listeningPids: number[] = [];
+    try {
+      listeningPids = await findListeningPidsFn(port);
+    } catch {
+      listeningPids = [];
+    }
+    const fallbackPids = listeningPids.filter(
+      (pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid && pid !== targetPid,
+    );
+    for (const pid of fallbackPids) {
+      await terminatePid({
+        pid,
+        checkAliveFirst: false,
+        platform,
+        cwd,
+        execRunner,
+        isPidAliveFn,
+        killPidFn,
+        sleepFn,
+        warnings,
+      });
+    }
+    released = await waitForHealthDown(healthUrl, fetchFn, sleepFn, HEALTH_DOWN_POLL_MS);
+  }
+
   if (!released) {
     warnings.push(
       `Previous server at ${healthUrl} did not stop responding within ${String(HEALTH_DOWN_POLL_MS)}ms.`,
     );
   }
+  return released;
+}
+
+function verifyPostRestartHealth(params: {
+  strategy: 'service' | 'standalone';
+  platform: SupportedServicePlatform;
+  installed: boolean;
+  healthUrl: string;
+  host: string;
+  port: number;
+  targetPid: number | undefined;
+  expectedVersion: string | undefined;
+  postHealth: HealthProbeResult;
+  fallbackPid?: number | undefined;
+  warnings: string[];
+}): RestartRuntimeResult {
+  const {
+    strategy,
+    platform,
+    installed,
+    healthUrl,
+    host,
+    port,
+    targetPid,
+    expectedVersion,
+    postHealth,
+    fallbackPid,
+    warnings,
+  } = params;
+
+  const serviceUrl = `http://${host}:${String(port)}`;
+  const pid = postHealth.pid ?? fallbackPid;
+  let error: string | undefined;
+
+  if (!postHealth.healthy) {
+    error = `Restarted Bureauhaus server did not become healthy at ${healthUrl}.`;
+  } else if (
+    expectedVersion !== undefined &&
+    postHealth.version !== undefined &&
+    normalizeVersionTag(postHealth.version) !== normalizeVersionTag(expectedVersion)
+  ) {
+    const postVer = normalizeVersionTag(postHealth.version);
+    const expectedVer = normalizeVersionTag(expectedVersion);
+    error = `Server at ${serviceUrl} is still serving v${postVer} instead of expected v${expectedVer}. If an OS service points to a different Bureauhaus clone, run \`b8s service install\` from this repo and retry.`;
+  } else if (
+    targetPid !== undefined &&
+    postHealth.pid !== undefined &&
+    postHealth.pid === targetPid
+  ) {
+    error = `Server at ${serviceUrl} is still running old PID ${String(targetPid)}.`;
+  }
+
+  return {
+    restarted: error === undefined,
+    strategy,
+    platform,
+    installed,
+    healthy: postHealth.healthy,
+    healthUrl,
+    host,
+    port,
+    ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
+    ...(pid !== undefined ? { pid } : {}),
+    ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
+    ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
+    ...(error !== undefined ? { error } : {}),
+    warnings,
+  };
 }
 
 async function probeWin32TaskRunning(
@@ -1092,6 +1338,9 @@ export async function restartBureauhausRuntime(
     ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
   const isPidAliveFn = options.isPidAliveFn ?? isProcessAlive;
   const killPidFn = options.killPidFn ?? defaultKillPid;
+  const findListeningPidsFn =
+    options.findListeningPidsFn ??
+    ((targetPort: number) => findListeningPidsByPort(platform, targetPort, execRunner, cwd));
   const envRuntimeFile = env.BUREAUHAUS_RUNTIME_FILE?.trim();
   const fallbackRuntimePath =
     !envRuntimeFile && (options.homeDir !== undefined || envHome !== undefined)
@@ -1104,6 +1353,9 @@ export async function restartBureauhausRuntime(
     options.loadAuthTokenFn ?? (() => defaultLoadAuthToken(paths.stateDir, pathApi, env));
   const sleepFn = options.sleepFn ?? defaultSleep;
   const ifRunning = options.ifRunning === true;
+  const expectedVersion = options.expectedVersion?.trim()
+    ? options.expectedVersion.trim()
+    : undefined;
   const warnings: string[] = [];
 
   const installed = await fileExists(paths.unitPath);
@@ -1141,8 +1393,8 @@ export async function restartBureauhausRuntime(
       ? runtime.pid
       : undefined);
 
-  const stopLive = async (): Promise<void> => {
-    await stopLiveServerProcess({
+  const stopLive = (): Promise<boolean> =>
+    stopLiveServerProcess({
       platform,
       cwd,
       host: effectiveHost,
@@ -1154,11 +1406,32 @@ export async function restartBureauhausRuntime(
       fetchFn,
       isPidAliveFn,
       killPidFn,
+      findListeningPidsFn,
       loadAuthTokenFn,
       sleepFn,
       warnings,
     });
-  };
+
+  const buildStopFailedResult = (strategy: 'service' | 'standalone'): RestartRuntimeResult => ({
+    restarted: false,
+    strategy,
+    platform,
+    installed,
+    healthy: true,
+    healthUrl,
+    host: effectiveHost,
+    port: effectivePort,
+    ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
+    ...(initialHealth.pid !== undefined ? { pid: initialHealth.pid } : {}),
+    ...(initialHealth.version !== undefined
+      ? { previous_version: initialHealth.version, version: initialHealth.version }
+      : {}),
+    ...(initialHealth.ui_build_id !== undefined
+      ? { ui_build_id: initialHealth.ui_build_id }
+      : {}),
+    error: `Previous Bureauhaus server at ${healthUrl} did not stop; stop it manually and re-run b8s service restart.`,
+    warnings,
+  });
 
   if (installed) {
     let didRestartService = false;
@@ -1179,7 +1452,9 @@ export async function restartBureauhausRuntime(
         didRestartService = true;
       } else if (!ifRunning || healthUp) {
         if (healthUp || (targetPid !== undefined && isPidAliveFn(targetPid))) {
-          await stopLive();
+          if (!(await stopLive())) {
+            return buildStopFailedResult('service');
+          }
         }
         const bootstrapArgs = ['bootstrap', domain, paths.unitPath];
         const bootstrapRes = await execRunner('launchctl', bootstrapArgs, { cwd });
@@ -1197,7 +1472,9 @@ export async function restartBureauhausRuntime(
       const isLoaded = activeRes.exitCode === 0;
       if (isLoaded || !ifRunning || healthUp) {
         if (!isLoaded && (healthUp || (targetPid !== undefined && isPidAliveFn(targetPid)))) {
-          await stopLive();
+          if (!(await stopLive())) {
+            return buildStopFailedResult('service');
+          }
         }
         const restartArgs = ['--user', 'restart', LINUX_SERVICE_UNIT];
         const restartRes = await execRunner('systemctl', restartArgs, { cwd });
@@ -1209,7 +1486,9 @@ export async function restartBureauhausRuntime(
     } else {
       const isLoaded = await probeWin32TaskRunning(execRunner, cwd);
       if (healthUp || !ifRunning || isLoaded) {
-        await stopLive();
+        if (!(await stopLive())) {
+          return buildStopFailedResult('service');
+        }
         await execRunner('schtasks.exe', ['/End', '/TN', WINDOWS_TASK_NAME], { cwd });
         const runArgs = ['/Run', '/TN', WINDOWS_TASK_NAME];
         const runRes = await execRunner('schtasks.exe', runArgs, { cwd });
@@ -1235,27 +1514,18 @@ export async function restartBureauhausRuntime(
     }
 
     const postHealth = await waitForHealthUp(healthUrl, fetchFn, sleepFn, HEALTH_UP_POLL_MS);
-    if (!postHealth.healthy) {
-      warnings.push(
-        `Bureauhaus service restarted, but ${healthUrl} did not respond healthy within ${String(HEALTH_UP_POLL_MS)}ms.`,
-      );
-    }
-
-    return {
-      restarted: true,
+    return verifyPostRestartHealth({
       strategy: 'service',
       platform,
       installed: true,
-      healthy: postHealth.healthy,
       healthUrl,
       host: effectiveHost,
       port: effectivePort,
-      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
-      ...(postHealth.pid !== undefined ? { pid: postHealth.pid } : {}),
-      ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
-      ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
+      targetPid,
+      expectedVersion,
+      postHealth,
       warnings,
-    };
+    });
   }
 
   const standaloneRunning =
@@ -1275,7 +1545,9 @@ export async function restartBureauhausRuntime(
     };
   }
 
-  await stopLive();
+  if (!(await stopLive())) {
+    return buildStopFailedResult('standalone');
+  }
 
   const cliEntryPath = options.cliEntryPath ?? (await resolveDefaultCliEntryPath());
   const nodeExecPath = options.nodeExecPath ?? process.execPath;
@@ -1331,28 +1603,19 @@ export async function restartBureauhausRuntime(
     child.unref?.();
 
     const postHealth = await waitForHealthUp(healthUrl, fetchFn, sleepFn, HEALTH_UP_POLL_MS);
-    if (!postHealth.healthy) {
-      warnings.push(
-        `Restarted standalone server, but ${healthUrl} did not respond healthy within ${String(HEALTH_UP_POLL_MS)}ms.`,
-      );
-    }
-
-    const pid = postHealth.pid ?? child.pid;
-    return {
-      restarted: true,
+    return verifyPostRestartHealth({
       strategy: 'standalone',
       platform,
       installed: false,
-      healthy: postHealth.healthy,
       healthUrl,
       host: effectiveHost,
       port: effectivePort,
-      ...(targetPid !== undefined ? { previous_pid: targetPid } : {}),
-      ...(pid !== undefined ? { pid } : {}),
-      ...(postHealth.version !== undefined ? { version: postHealth.version } : {}),
-      ...(postHealth.ui_build_id !== undefined ? { ui_build_id: postHealth.ui_build_id } : {}),
+      targetPid,
+      expectedVersion,
+      postHealth,
+      fallbackPid: child.pid,
       warnings,
-    };
+    });
   } finally {
     await outHandle?.close().catch(() => undefined);
     await errHandle?.close().catch(() => undefined);
@@ -1654,7 +1917,7 @@ async function runServiceStatus(
   const port = parseServicePort(values.port);
   const healthUrl = `http://${DEFAULT_SERVER_HOST}:${String(port)}/api/health`;
 
-  const [installed, loaded, healthy] = await Promise.all([
+  const [installed, loaded, healthProbe] = await Promise.all([
     fileExists(context.paths.unitPath),
     (async () => {
       if (context.platform === 'darwin') {
@@ -1689,7 +1952,7 @@ async function runServiceStatus(
       const state = res.stdout.trim();
       return res.exitCode === 0 && state !== 'inactive' && state !== 'failed';
     })(),
-    probeHealth(healthUrl, context.fetchFn),
+    probeHealthDetails(healthUrl, context.fetchFn),
   ]);
 
   const report: ServiceStatusReport = {
@@ -1697,8 +1960,12 @@ async function runServiceStatus(
     unitPath: context.paths.unitPath,
     installed,
     loaded,
-    healthy,
+    healthy: healthProbe.healthy,
     healthUrl,
+    ...(healthProbe.healthy && healthProbe.version !== undefined
+      ? { version: healthProbe.version }
+      : {}),
+    ...(healthProbe.healthy && healthProbe.pid !== undefined ? { pid: healthProbe.pid } : {}),
     logPath: context.paths.logPath,
   };
 
@@ -1707,10 +1974,20 @@ async function runServiceStatus(
     return 0;
   }
 
+  const healthDetails = [report.healthUrl];
+  if (report.healthy) {
+    if (report.version !== undefined) {
+      healthDetails.push(`v${normalizeVersionTag(report.version)}`);
+    }
+    if (report.pid !== undefined) {
+      healthDetails.push(`pid ${String(report.pid)}`);
+    }
+  }
+
   context.stdout(`Bureauhaus service (${report.platform})`);
   context.stdout(`  installed: ${report.installed ? 'yes' : 'no'} (${report.unitPath})`);
   context.stdout(`  loaded: ${report.loaded ? 'yes' : 'no'}`);
-  context.stdout(`  healthy: ${report.healthy ? 'yes' : 'no'} (${report.healthUrl})`);
+  context.stdout(`  healthy: ${report.healthy ? 'yes' : 'no'} (${healthDetails.join(', ')})`);
   context.stdout(`  log: ${report.logPath}`);
   return 0;
 }
@@ -1731,6 +2008,7 @@ async function runServiceRestart(
     spawnFn?: RestartSpawnFn | undefined;
     isPidAliveFn?: ((pid: number) => boolean) | undefined;
     killPidFn?: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
+    findListeningPidsFn?: ((port: number) => Promise<number[]> | number[]) | undefined;
     readRuntimeFn?:
       | (() => Promise<ServerRuntimeRecord | null> | ServerRuntimeRecord | null)
       | undefined;
@@ -1748,6 +2026,7 @@ async function runServiceRestart(
       'if-running': { type: 'boolean', default: false },
       port: { type: 'string' },
       host: { type: 'string' },
+      'expected-version': { type: 'string' },
       json: { type: 'boolean', default: false },
     },
   });
@@ -1762,6 +2041,11 @@ async function runServiceRestart(
   const host = values.host !== undefined ? values.host.trim() : undefined;
   if (values.host !== undefined && (!host || host.length === 0)) {
     throw new Error('Invalid --host: value cannot be empty');
+  }
+  const expectedVersion =
+    values['expected-version'] !== undefined ? values['expected-version'].trim() : undefined;
+  if (values['expected-version'] !== undefined && (!expectedVersion || expectedVersion.length === 0)) {
+    throw new Error('Invalid --expected-version: value cannot be empty');
   }
 
   const result = await restartBureauhausRuntime({
@@ -1778,21 +2062,28 @@ async function runServiceRestart(
     spawnFn: context.spawnFn,
     isPidAliveFn: context.isPidAliveFn,
     killPidFn: context.killPidFn,
+    findListeningPidsFn: context.findListeningPidsFn,
     readRuntimeFn: context.readRuntimeFn,
     loadAuthTokenFn: context.loadAuthTokenFn,
     sleepFn: context.sleepFn,
     port,
     host,
     ifRunning: values['if-running'],
+    expectedVersion,
   });
 
   if (values.json) {
     context.stdout(JSON.stringify(result, null, 2));
-    return 0;
+    return result.error ? 1 : 0;
   }
 
   for (const warning of result.warnings) {
     context.stderr(`Warning: ${warning}`);
+  }
+
+  if (result.error) {
+    context.stderr(`Error: ${result.error}`);
+    return 1;
   }
 
   if (result.restarted) {
@@ -1909,6 +2200,7 @@ export async function runServiceCommand(
         spawnFn: options.spawnFn,
         isPidAliveFn: options.isPidAliveFn,
         killPidFn: options.killPidFn,
+        findListeningPidsFn: options.findListeningPidsFn,
         readRuntimeFn: options.readRuntimeFn,
         loadAuthTokenFn: options.loadAuthTokenFn,
         sleepFn: options.sleepFn,
