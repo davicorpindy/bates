@@ -53,7 +53,9 @@ function validateHttpUrl(rawUrl: string): string {
       `Invalid serverUrl "${rawUrl}": protocol must be http: or https:`,
     );
   }
-  return rawUrl;
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = trimmedPath === '' ? '/mcp' : trimmedPath;
+  return parsed.toString();
 }
 
 function buildStdioArgs(

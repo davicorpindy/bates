@@ -222,7 +222,12 @@ export function CardModal({
     setCommentsLoading(true);
     setCommentsError(null);
     try {
-      const list = await fetchCardComments(apiBaseUrl, card.id, projectId);
+      const list = await fetchCardComments(
+        apiBaseUrl,
+        card.id,
+        projectId,
+        authToken,
+      );
       setComments(list);
     } catch (err) {
       setCommentsError(
@@ -231,7 +236,7 @@ export function CardModal({
     } finally {
       setCommentsLoading(false);
     }
-  }, [apiBaseUrl, card.id, isPreviewMode, projectId]);
+  }, [apiBaseUrl, authToken, card.id, isPreviewMode, projectId]);
 
   useEffect(() => {
     if (isPreviewMode) {

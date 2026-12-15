@@ -467,7 +467,7 @@ export async function checkForUpdates(
   }
 }
 
-function isBureauhausGitDir(dir: string): boolean {
+export function isBureauhausGitDir(dir: string): boolean {
   const gitPath = path.join(dir, '.git');
   if (!fsSync.existsSync(gitPath)) {
     return false;
@@ -484,6 +484,17 @@ function isBureauhausGitDir(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolves the Bureauhaus repository root for `b8s update`: prefers `cwd` when it is
+ * a Bureauhaus git checkout, otherwise falls back to the git clone containing the CLI module.
+ */
+export function resolveUpdateRepoCwd(cwd?: string): string | undefined {
+  if (cwd !== undefined && isBureauhausGitDir(path.resolve(cwd))) {
+    return path.resolve(cwd);
+  }
+  return findBureauhausRepoFromModule() ?? cwd;
 }
 
 function readBureauhausPackageVersion(
@@ -676,8 +687,36 @@ function adaptCommandRunnerToExecRunner(
 
 interface RestartJsonPayload {
   restarted: boolean;
+  strategy?: string | undefined;
+  version?: string | undefined;
+  pid?: number | undefined;
+  error?: string | undefined;
   warnings?: string[] | undefined;
 }
+
+export interface DefaultRestartViaBuiltCliOptions {
+  runCmd: CommandRunner;
+  cwd: string;
+  command: string;
+  args: string[];
+  fallbackOnSpawnError?: boolean | undefined;
+  onWarning?: ((warning: string) => void) | undefined;
+}
+
+export type RestartViaCliAttempt =
+  | {
+      handled: true;
+      restarted: boolean;
+      strategy?: string | undefined;
+      version?: string | undefined;
+      pid?: number | undefined;
+      error?: string | undefined;
+      warnings: string[];
+    }
+  | {
+      handled: false;
+      warnings: string[];
+    };
 
 function parseRestartJsonOutput(stdoutText: string): RestartJsonPayload | null {
   const trimmed = stdoutText.trim();
@@ -693,11 +732,31 @@ function parseRestartJsonOutput(stdoutText: string): RestartJsonPayload | null {
     if (typeof record.restarted !== 'boolean') {
       return null;
     }
+    const strategy =
+      typeof record.strategy === 'string' && record.strategy.trim().length > 0
+        ? record.strategy.trim()
+        : undefined;
+    const version =
+      typeof record.version === 'string' && record.version.trim().length > 0
+        ? record.version.trim()
+        : undefined;
+    const pid =
+      typeof record.pid === 'number' && Number.isInteger(record.pid) && record.pid > 0
+        ? record.pid
+        : undefined;
+    const error =
+      typeof record.error === 'string' && record.error.trim().length > 0
+        ? record.error.trim()
+        : undefined;
     const warnings = Array.isArray(record.warnings)
       ? record.warnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
       : undefined;
     return {
       restarted: record.restarted,
+      ...(strategy !== undefined ? { strategy } : {}),
+      ...(version !== undefined ? { version } : {}),
+      ...(pid !== undefined ? { pid } : {}),
+      ...(error !== undefined ? { error } : {}),
       ...(warnings !== undefined ? { warnings } : {}),
     };
   } catch {
@@ -705,47 +764,91 @@ function parseRestartJsonOutput(stdoutText: string): RestartJsonPayload | null {
   }
 }
 
-async function tryRestartViaCli(params: {
-  runCmd: CommandRunner;
-  command: string;
-  args: string[];
-  cwd: string;
-  pushWarning: (warning: string) => void;
-  fallbackOnSpawnError: boolean;
-}): Promise<{ handled: true; restarted: boolean } | { handled: false }> {
-  const { runCmd, command, args, cwd, pushWarning, fallbackOnSpawnError } = params;
+export async function defaultRestartViaBuiltCli(
+  options: DefaultRestartViaBuiltCliOptions,
+): Promise<RestartViaCliAttempt> {
+  const { runCmd, command, args, cwd, onWarning, fallbackOnSpawnError } = options;
   const restartRes = await runCmd(command, args, cwd);
   const parsed = parseRestartJsonOutput(restartRes.stdout);
-  if (restartRes.exitCode === 0 && parsed !== null) {
+  const collectedWarnings: string[] = [];
+  const emitWarning = (warning: string): void => {
+    collectedWarnings.push(warning);
+    onWarning?.(warning);
+  };
+
+  if (parsed !== null) {
     for (const w of parsed.warnings ?? []) {
-      pushWarning(w);
+      emitWarning(w);
     }
-    return { handled: true, restarted: parsed.restarted };
+    if (parsed.error) {
+      emitWarning(parsed.error);
+      return {
+        handled: true,
+        restarted: false,
+        ...(parsed.strategy !== undefined ? { strategy: parsed.strategy } : {}),
+        ...(parsed.version !== undefined ? { version: parsed.version } : {}),
+        ...(parsed.pid !== undefined ? { pid: parsed.pid } : {}),
+        error: parsed.error,
+        warnings: collectedWarnings,
+      };
+    }
+    if (restartRes.exitCode !== 0) {
+      const detail = restartRes.stderr.trim() || restartRes.stdout.trim();
+      const errMsg = `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
+      emitWarning(errMsg);
+      return {
+        handled: true,
+        restarted: false,
+        ...(parsed.strategy !== undefined ? { strategy: parsed.strategy } : {}),
+        ...(parsed.version !== undefined ? { version: parsed.version } : {}),
+        ...(parsed.pid !== undefined ? { pid: parsed.pid } : {}),
+        error: errMsg,
+        warnings: collectedWarnings,
+      };
+    }
+    return {
+      handled: true,
+      restarted: parsed.restarted,
+      ...(parsed.strategy !== undefined ? { strategy: parsed.strategy } : {}),
+      ...(parsed.version !== undefined ? { version: parsed.version } : {}),
+      ...(parsed.pid !== undefined ? { pid: parsed.pid } : {}),
+      warnings: collectedWarnings,
+    };
   }
+
   if (restartRes.exitCode !== 0) {
-    for (const w of parsed?.warnings ?? []) {
-      pushWarning(w);
-    }
     const detail = restartRes.stderr.trim() || restartRes.stdout.trim();
     if (fallbackOnSpawnError && isSpawnFailureDetail(detail)) {
-      return { handled: false };
+      return { handled: false, warnings: collectedWarnings };
     }
-    pushWarning(
-      `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`,
-    );
-    return { handled: true, restarted: false };
+    const errMsg = `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
+    emitWarning(errMsg);
+    return {
+      handled: true,
+      restarted: false,
+      error: errMsg,
+      warnings: collectedWarnings,
+    };
   }
-  return { handled: false };
+
+  return { handled: false, warnings: collectedWarnings };
 }
 
 function emitPostUpdateVersionMessages(
   stdout: (line: string) => void,
   newVersion: string,
-  restarted: boolean,
+  restartInfo: {
+    restarted: boolean;
+    version?: string | undefined;
+    pid?: number | undefined;
+  },
 ): void {
-  if (restarted) {
+  if (restartInfo.restarted) {
+    const displayVersion = normalizeVersion(restartInfo.version ?? newVersion);
+    const pidSuffix =
+      restartInfo.pid !== undefined ? `, pid ${String(restartInfo.pid)}` : '';
     stdout(
-      `Restarted Bureauhaus server & UI (v${newVersion}) — open browser tabs will auto-refresh.`,
+      `Restarted Bureauhaus server & UI (v${displayVersion}${pidSuffix}) — open browser tabs will auto-refresh.`,
     );
     stdout(
       `Updated to v${newVersion}. Restart any open MCP stdio sessions if needed.`,
@@ -882,12 +985,19 @@ export async function runSelfUpdate(
     process.env.VITEST === 'true' ||
     process.env.NODE_ENV === 'test';
 
+  interface RestartOutcome {
+    restarted: boolean;
+    version?: string | undefined;
+    pid?: number | undefined;
+  }
+
   const maybeRestartService = async (
     serviceCwd: string,
     restartMode: InstallMode,
-  ): Promise<boolean> => {
+    expectedVersion?: string,
+  ): Promise<RestartOutcome> => {
     if (options.noRestart) {
-      return false;
+      return { restarted: false };
     }
     if (
       options.restartServiceFn === undefined &&
@@ -895,7 +1005,7 @@ export async function runSelfUpdate(
       !options.allowRestartInTest &&
       isTestEnv
     ) {
-      return false;
+      return { restarted: false };
     }
     const pushWarning = (rawWarning: string): void => {
       const text = rawWarning.startsWith('Warning:') ? rawWarning : `Warning: ${rawWarning}`;
@@ -904,66 +1014,64 @@ export async function runSelfUpdate(
     };
     try {
       if (options.restartServiceFn) {
-        return await options.restartServiceFn();
+        return { restarted: await options.restartServiceFn() };
       }
 
       const restartRuntime = options.restartRuntimeFn ?? restartBureauhausRuntime;
       const execRunner = adaptCommandRunnerToExecRunner(runCmd, serviceCwd);
       const nodeExecPath = options.nodeExecPath ?? process.execPath;
+      const restartSubArgs = [
+        'service',
+        'restart',
+        '--if-running',
+        '--json',
+        ...(expectedVersion !== undefined ? ['--expected-version', expectedVersion] : []),
+      ];
+
+      let cliEntryPath: string | undefined;
+      let staticDir: string | undefined;
+      let cliCommand: string | undefined;
+      let cliArgs: string[] | undefined;
+      let fallbackOnSpawnError = false;
 
       if (restartMode === 'git-clone') {
         const builtCliEntry = path.join(serviceCwd, 'packages', 'cli', 'dist', 'index.js');
         const builtStaticDir = path.join(serviceCwd, 'packages', 'web', 'dist-web');
-        const resolvedStaticDir = fsSync.existsSync(builtStaticDir)
-          ? builtStaticDir
-          : undefined;
-
+        cliEntryPath = builtCliEntry;
+        staticDir = fsSync.existsSync(builtStaticDir) ? builtStaticDir : undefined;
         if (fsSync.existsSync(builtCliEntry)) {
-          const cliAttempt = await tryRestartViaCli({
-            runCmd,
-            command: nodeExecPath,
-            args: [builtCliEntry, 'service', 'restart', '--if-running', '--json'],
-            cwd: serviceCwd,
-            pushWarning,
-            fallbackOnSpawnError: false,
-          });
-          if (cliAttempt.handled) {
-            return cliAttempt.restarted;
-          }
+          cliCommand = nodeExecPath;
+          cliArgs = [builtCliEntry, ...restartSubArgs];
         }
-
-        const runtimeRes = await restartRuntime({
-          cwd: serviceCwd,
-          cliEntryPath: builtCliEntry,
-          ...(resolvedStaticDir !== undefined ? { staticDir: resolvedStaticDir } : {}),
-          execRunner,
-          ifRunning: true,
-          env,
-          nodeExecPath,
-        });
-        for (const w of runtimeRes.warnings) {
-          pushWarning(w);
-        }
-        return runtimeRes.restarted;
+      } else if (options.restartRuntimeFn === undefined) {
+        cliCommand = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
+        cliArgs = restartSubArgs;
+        fallbackOnSpawnError = true;
       }
 
-      if (options.restartRuntimeFn === undefined) {
-        const binCmd = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
-        const cliAttempt = await tryRestartViaCli({
+      if (cliCommand !== undefined && cliArgs !== undefined) {
+        const cliAttempt = await defaultRestartViaBuiltCli({
           runCmd,
-          command: binCmd,
-          args: ['service', 'restart', '--if-running', '--json'],
+          command: cliCommand,
+          args: cliArgs,
           cwd: serviceCwd,
-          pushWarning,
-          fallbackOnSpawnError: true,
+          onWarning: pushWarning,
+          fallbackOnSpawnError,
         });
         if (cliAttempt.handled) {
-          return cliAttempt.restarted;
+          return {
+            restarted: cliAttempt.restarted && !cliAttempt.error,
+            ...(cliAttempt.version !== undefined ? { version: cliAttempt.version } : {}),
+            ...(cliAttempt.pid !== undefined ? { pid: cliAttempt.pid } : {}),
+          };
         }
       }
 
       const runtimeRes = await restartRuntime({
         cwd: serviceCwd,
+        ...(cliEntryPath !== undefined ? { cliEntryPath } : {}),
+        ...(staticDir !== undefined ? { staticDir } : {}),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         execRunner,
         ifRunning: true,
         env,
@@ -972,11 +1080,19 @@ export async function runSelfUpdate(
       for (const w of runtimeRes.warnings) {
         pushWarning(w);
       }
-      return runtimeRes.restarted;
+      if (runtimeRes.error) {
+        pushWarning(runtimeRes.error);
+        return { restarted: false };
+      }
+      return {
+        restarted: runtimeRes.restarted,
+        ...(runtimeRes.version !== undefined ? { version: runtimeRes.version } : {}),
+        ...(runtimeRes.pid !== undefined ? { pid: runtimeRes.pid } : {}),
+      };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       pushWarning(`failed to restart Bureauhaus OS service: ${detail}`);
-      return false;
+      return { restarted: false };
     }
   };
 
@@ -1037,6 +1153,7 @@ export async function runSelfUpdate(
       }
     }
 
+    stdout(`Repository: ${repoCwd}`);
     stdout('Running: git pull --ff-only');
     const pullRes = await runCmd('git', ['pull', '--ff-only'], repoCwd);
     if (pullRes.exitCode !== 0) {
@@ -1108,10 +1225,10 @@ export async function runSelfUpdate(
         : (check.latest_version ?? diskVersion ?? normalizedCurrent);
 
     await refreshCacheAfterUpdate(newVersion);
-    const restarted = await maybeRestartService(repoCwd, 'git-clone');
+    const restartInfo = await maybeRestartService(repoCwd, 'git-clone', newVersion);
 
     stdout('Bureauhaus git-clone installation updated and rebuilt.');
-    emitPostUpdateVersionMessages(stdout, newVersion, restarted);
+    emitPostUpdateVersionMessages(stdout, newVersion, restartInfo);
     return {
       exitCode: 0,
       mode,
@@ -1119,7 +1236,7 @@ export async function runSelfUpdate(
       updated: true,
       new_version: newVersion,
       linked,
-      restarted,
+      restarted: restartInfo.restarted,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
@@ -1141,17 +1258,21 @@ export async function runSelfUpdate(
 
   const newVersion = check.latest_version ?? normalizedCurrent;
   await refreshCacheAfterUpdate(newVersion);
-  const restarted = await maybeRestartService(cwd, 'npm');
+  const restartInfo = await maybeRestartService(
+    cwd,
+    'npm',
+    check.latest_version ?? undefined,
+  );
 
   stdout(`Updated ${NPM_PACKAGE_NAME} to latest.`);
-  emitPostUpdateVersionMessages(stdout, newVersion, restarted);
+  emitPostUpdateVersionMessages(stdout, newVersion, restartInfo);
   return {
     exitCode: 0,
     mode,
     check,
     updated: true,
     new_version: newVersion,
-    restarted,
+    restarted: restartInfo.restarted,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

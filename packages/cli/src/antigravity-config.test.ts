@@ -279,6 +279,129 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     expect(a).toBe(b);
   });
 
+  it('normalizes remote HTTPS and LAN HTTP serverUrl values and generates configs across all clients', () => {
+    const bareHttpsCases: Array<{
+      client: SupportedClient;
+      serverUrl: string;
+      bearerToken: string;
+      expected: Record<string, unknown>;
+    }> = [
+      {
+        client: 'antigravity',
+        serverUrl: 'https://b8s.example.com',
+        bearerToken: 'vps-token-1',
+        expected: {
+          serverUrl: 'https://b8s.example.com/mcp',
+          headers: { Authorization: 'Bearer vps-token-1' },
+        },
+      },
+      {
+        client: 'claude',
+        serverUrl: 'https://b8s.example.com/',
+        bearerToken: 'vps-token-2',
+        expected: {
+          type: 'http',
+          url: 'https://b8s.example.com/mcp',
+          headers: { Authorization: 'Bearer vps-token-2' },
+        },
+      },
+      {
+        client: 'gemini',
+        serverUrl: 'https://b8s.example.com/mcp/',
+        bearerToken: 'vps-token-3',
+        expected: {
+          httpUrl: 'https://b8s.example.com/mcp',
+          headers: { Authorization: 'Bearer vps-token-3' },
+        },
+      },
+      {
+        client: 'codex',
+        serverUrl: 'https://b8s.example.com',
+        bearerToken: 'vps-token-4',
+        expected: {
+          url: 'https://b8s.example.com/mcp',
+          http_headers: { Authorization: 'Bearer vps-token-4' },
+        },
+      },
+    ];
+
+    for (const testCase of bareHttpsCases) {
+      const raw = generateClientMcpConfig(testCase.client, {
+        serverUrl: testCase.serverUrl,
+        bearerToken: testCase.bearerToken,
+      });
+      if (testCase.client === 'codex') {
+        const parsed = parseToml(raw) as {
+          mcp_servers: { bureauhaus: Record<string, unknown> };
+        };
+        expect(parsed.mcp_servers.bureauhaus).toEqual(testCase.expected);
+      } else {
+        const parsed = JSON.parse(raw) as {
+          mcpServers: { bureauhaus: Record<string, unknown> };
+        };
+        expect(parsed.mcpServers.bureauhaus).toEqual(testCase.expected);
+      }
+    }
+
+    const lanUrl = 'http://192.168.1.50:8767/mcp';
+    const lanToken = 'lan-secret-token';
+
+    const lanAntigravity = JSON.parse(
+      generateClientMcpConfig('antigravity', {
+        serverUrl: 'http://192.168.1.50:8767',
+        bearerToken: lanToken,
+      }),
+    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
+    expect(lanAntigravity.mcpServers.bureauhaus).toEqual({
+      serverUrl: lanUrl,
+      headers: { Authorization: `Bearer ${lanToken}` },
+    });
+
+    const lanClaude = JSON.parse(
+      generateClientMcpConfig('claude', {
+        serverUrl: lanUrl,
+        bearerToken: lanToken,
+      }),
+    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
+    expect(lanClaude.mcpServers.bureauhaus).toEqual({
+      type: 'http',
+      url: lanUrl,
+      headers: { Authorization: `Bearer ${lanToken}` },
+    });
+
+    const lanGemini = JSON.parse(
+      generateClientMcpConfig('gemini', {
+        serverUrl: `${lanUrl}/`,
+        bearerToken: lanToken,
+      }),
+    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
+    expect(lanGemini.mcpServers.bureauhaus).toEqual({
+      httpUrl: lanUrl,
+      headers: { Authorization: `Bearer ${lanToken}` },
+    });
+
+    const lanCodex = parseToml(
+      generateClientMcpConfig('codex', {
+        serverUrl: 'http://192.168.1.50:8767/',
+        bearerToken: lanToken,
+      }),
+    ) as { mcp_servers: { bureauhaus: Record<string, unknown> } };
+    expect(lanCodex.mcp_servers.bureauhaus).toEqual({
+      url: lanUrl,
+      http_headers: { Authorization: `Bearer ${lanToken}` },
+    });
+
+    const customPath = buildClientMcpServerEntry('claude', {
+      serverUrl: 'https://b8s.example.com/team/mcp/',
+      bearerToken: 'tok',
+    });
+    expect(customPath).toEqual({
+      type: 'http',
+      url: 'https://b8s.example.com/team/mcp',
+      headers: { Authorization: 'Bearer tok' },
+    });
+  });
+
   it('uses nodeExecPath/process.execPath and resolved cliEntryPath on win32 instead of bare bureauhaus', () => {
     const winNodePath = 'C:\\Program Files\\nodejs\\node.exe';
     const winCliEntry = 'C:\\Users\\walter\\AppData\\Roaming\\npm\\node_modules\\bureauhaus\\dist\\index.js';

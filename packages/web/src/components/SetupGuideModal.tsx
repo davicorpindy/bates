@@ -9,6 +9,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { isLoopbackApiOrigin } from '../hooks/useAuthRecovery.js';
 
 export const SETUP_CLIENTS = ['antigravity', 'claude', 'codex', 'gemini'] as const;
 
@@ -71,8 +72,11 @@ export interface SetupCommandsResult {
   configPath: string;
   formatLabel: string;
   serverUrl: string;
+  serverOrigin: string;
+  isNonLoopbackServer: boolean;
   cliBin: string;
   mcpConfigCommand: string;
+  remoteMcpConfigCommand: string;
   serviceInstallCommand: string;
   serviceStatusCommand: string;
   serviceCombinedCommand: string;
@@ -88,6 +92,7 @@ export interface SetupGuideModalProps {
   activeProjectPath?: string | null | undefined;
   cliEntryHint?: string | undefined;
   initialClient?: SetupGuideClient | undefined;
+  isHosted?: boolean | undefined;
 }
 
 function normalizeCliHint(hint: string | undefined): string {
@@ -100,6 +105,14 @@ function normalizeServerUrl(url: string | undefined): string {
   return trimmed.length > 0 ? trimmed : DEFAULT_SERVER_URL;
 }
 
+function normalizeServerOrigin(serverUrl: string): string {
+  try {
+    return new URL(serverUrl).origin;
+  } catch {
+    return serverUrl.replace(/\/+$/, '');
+  }
+}
+
 /**
  * Builds deterministic CLI setup commands for the selected MCP client harness.
  */
@@ -108,8 +121,12 @@ export function buildSetupCommands(
   options: SetupCommandOptions = {},
 ): SetupCommandsResult {
   const meta = SETUP_CLIENT_META[client];
+  const rawHint = options.cliEntryHint?.trim() ?? '';
   const cliBin = normalizeCliHint(options.cliEntryHint);
+  const remoteCliBin = rawHint.length > 0 ? cliBin : 'b8s';
   const serverUrl = normalizeServerUrl(options.serverUrl);
+  const serverOrigin = normalizeServerOrigin(serverUrl);
+  const isNonLoopbackServer = !isLoopbackApiOrigin(serverUrl);
   const serviceInstallCommand = `${cliBin} service install`;
   const serviceStatusCommand = `${cliBin} service status`;
 
@@ -119,8 +136,11 @@ export function buildSetupCommands(
     configPath: meta.configPath,
     formatLabel: meta.formatLabel,
     serverUrl,
+    serverOrigin,
+    isNonLoopbackServer,
     cliBin,
     mcpConfigCommand: `${cliBin} config ${meta.id} --write`,
+    remoteMcpConfigCommand: `${remoteCliBin} config ${meta.id} --server-url ${serverOrigin}/mcp --token <your-token> --write`,
     serviceInstallCommand,
     serviceStatusCommand,
     serviceCombinedCommand: `${serviceInstallCommand}\n${serviceStatusCommand}`,
@@ -217,6 +237,7 @@ export function SetupGuideModal({
   activeProjectPath,
   cliEntryHint,
   initialClient = 'antigravity',
+  isHosted = false,
 }: SetupGuideModalProps) {
   const [selectedClient, setSelectedClient] = useState<SetupGuideClient>(initialClient);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -277,6 +298,19 @@ export function SetupGuideModal({
   );
 
   const normalizedActivePath = activeProjectPath?.trim() ?? '';
+  const isRemoteOrHosted = isHosted || commands.isNonLoopbackServer;
+
+  const remoteAgentBlock = (
+    <CommandBlock
+      id="remote-mcp-config"
+      title={`Docker / Remote Agent (Streamable HTTP — ${commands.clientLabel})`}
+      subtitle="Connect remote harnesses (antigravity, claude, codex, gemini) directly to this server's /mcp Streamable HTTP endpoint."
+      command={commands.remoteMcpConfigCommand}
+      badge={isRemoteOrHosted ? 'Streamable HTTP · Hosted' : 'Streamable HTTP'}
+      copiedId={copiedId}
+      onCopy={handleCopy}
+    />
+  );
 
   return (
     <div
@@ -412,6 +446,8 @@ export function SetupGuideModal({
           </div>
 
           <div className="space-y-3">
+            {isRemoteOrHosted ? remoteAgentBlock : null}
+
             <CommandBlock
               id="mcp-config"
               title={`1. Workspace-Aware Harness MCP (${commands.clientLabel})`}
@@ -421,6 +457,8 @@ export function SetupGuideModal({
               copiedId={copiedId}
               onCopy={handleCopy}
             />
+
+            {!isRemoteOrHosted ? remoteAgentBlock : null}
 
             <CommandBlock
               id="service-install"

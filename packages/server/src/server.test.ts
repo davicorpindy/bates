@@ -77,12 +77,18 @@ import {
 } from '@bureauhaus/core';
 import {
   ArtifactStorage,
+  SESSION_COOKIE_NAME,
   createBureauhausServer,
+  createSessionCookieValue,
+  formatSessionCookieHeader,
+  isLanOrPrivateHostname,
+  normalizeHttpOrigin,
   requiresBearerAuth,
   resolveStaticUiBuildId,
   validateBearerToken,
   validateHostHeader,
   validateOriginHeader,
+  verifySessionCookieHeader,
   type BureauhausServer,
 } from './index.js';
 
@@ -2766,6 +2772,462 @@ describe('@bureauhaus/server', () => {
 
       sseAbort.abort();
       await reader.cancel().catch(() => undefined);
+    });
+  });
+
+  describe('Hosted network security & read-auth session cookies (decision:014)', () => {
+    it('validates RFC1918/Tailscale/mDNS hostnames, extended Host/Origin allowlists, session cookies, and requireAuthRead helpers', () => {
+      // isLanOrPrivateHostname
+      expect(isLanOrPrivateHostname('10.0.0.1')).toBe(true);
+      expect(isLanOrPrivateHostname('172.16.0.1')).toBe(true);
+      expect(isLanOrPrivateHostname('172.31.255.254')).toBe(true);
+      expect(isLanOrPrivateHostname('172.15.0.1')).toBe(false);
+      expect(isLanOrPrivateHostname('172.32.0.1')).toBe(false);
+      expect(isLanOrPrivateHostname('192.168.1.50')).toBe(true);
+      expect(isLanOrPrivateHostname('100.64.0.1')).toBe(true);
+      expect(isLanOrPrivateHostname('100.80.1.5')).toBe(true);
+      expect(isLanOrPrivateHostname('100.127.255.254')).toBe(true);
+      expect(isLanOrPrivateHostname('100.128.0.1')).toBe(false);
+      expect(isLanOrPrivateHostname('my-mac.local')).toBe(true);
+      expect(isLanOrPrivateHostname('studio.lan')).toBe(true);
+      expect(isLanOrPrivateHostname('server.home.arpa')).toBe(true);
+      expect(isLanOrPrivateHostname('8.8.8.8')).toBe(false);
+      expect(isLanOrPrivateHostname('127.0.0.1')).toBe(false);
+      expect(isLanOrPrivateHostname('evil.example.com')).toBe(false);
+      expect(isLanOrPrivateHostname('.local')).toBe(false);
+
+      // validateHostHeader with allowedHosts
+      expect(validateHostHeader('100.80.1.5:8767', [8767], ['lan'])).toEqual({
+        hostname: '100.80.1.5',
+        port: 8767,
+      });
+      expect(validateHostHeader('mac-mini.local:8767', [8767], ['lan'])).toEqual({
+        hostname: 'mac-mini.local',
+        port: 8767,
+      });
+      expect(validateHostHeader('Board.Example.COM', undefined, ['board.example.com:8443'])).toEqual({
+        hostname: 'board.example.com',
+        port: null,
+      });
+      expect(validateHostHeader('api.team.example.com', undefined, ['*.example.com'])).toEqual({
+        hostname: 'api.team.example.com',
+        port: null,
+      });
+      expect(() => validateHostHeader('example.com', undefined, ['*.example.com'])).toThrowError();
+      expect(() => validateHostHeader('evil.attacker', undefined, ['lan', '*.example.com'])).toThrowError();
+      expect(() => validateHostHeader('user@board.example.com', undefined, ['board.example.com'])).toThrowError();
+      expect(() => validateHostHeader('board.example.com/path', undefined, ['board.example.com'])).toThrowError();
+
+      // normalizeHttpOrigin & validateOriginHeader
+      expect(normalizeHttpOrigin('https://Board.Example.com:8443')).toEqual({
+        origin: 'https://board.example.com:8443',
+        protocol: 'https:',
+        hostname: 'board.example.com',
+        port: 8443,
+      });
+      expect(normalizeHttpOrigin('https://board.example.com/path')).toBeNull();
+      expect(() =>
+        validateOriginHeader('https://board.example.com', 'POST', undefined, ['board.example.com']),
+      ).not.toThrow();
+      expect(() =>
+        validateOriginHeader('http://100.80.1.5:8767', 'POST', ['lan'], undefined),
+      ).not.toThrow();
+      expect(() =>
+        validateOriginHeader('https://app.example.com', 'POST', ['same-host'], undefined, 'app.example.com'),
+      ).not.toThrow();
+      expect(() =>
+        validateOriginHeader('http://192.168.1.50:9999', 'POST', ['same-host'], undefined, '192.168.1.50:8767'),
+      ).toThrowError();
+      expect(() =>
+        validateOriginHeader('https://evil.attacker', 'POST', ['same-host'], ['lan'], '192.168.1.50:8767'),
+      ).toThrowError();
+
+      // Session cookie helpers
+      const val1 = createSessionCookieValue('token-one');
+      const val2 = createSessionCookieValue('token-two');
+      expect(val1).toMatch(/^[0-9a-f]{64}$/);
+      expect(val1).not.toBe(val2);
+      expect(verifySessionCookieHeader(`other=1; ${SESSION_COOKIE_NAME}=${val1}`, 'token-one')).toBe(true);
+      expect(verifySessionCookieHeader(`${SESSION_COOKIE_NAME}=${val1}`, 'token-two')).toBe(false);
+      expect(verifySessionCookieHeader(undefined, 'token-one')).toBe(false);
+      expect(formatSessionCookieHeader(val1, { secure: false })).toBe(
+        `${SESSION_COOKIE_NAME}=${val1}; Path=/api; HttpOnly; SameSite=Strict`,
+      );
+      expect(formatSessionCookieHeader(val1, { secure: true, maxAgeSeconds: 0 })).toBe(
+        `${SESSION_COOKIE_NAME}=${val1}; Path=/api; HttpOnly; SameSite=Strict; Secure; Max-Age=0`,
+      );
+
+      // requiresBearerAuth with requireAuthRead
+      expect(requiresBearerAuth('GET', '/api/health', { requireAuthRead: true })).toBe(false);
+      expect(requiresBearerAuth('HEAD', '/api/health', { requireAuthRead: true })).toBe(false);
+      expect(requiresBearerAuth('GET', '/api/auth/local-token', { requireAuthRead: true })).toBe(false);
+      expect(requiresBearerAuth('OPTIONS', '/api/board', { requireAuthRead: true })).toBe(false);
+      expect(requiresBearerAuth('GET', '/api/board', { requireAuthRead: false })).toBe(false);
+      expect(requiresBearerAuth('GET', '/api/board', { requireAuthRead: true })).toBe(true);
+      expect(requiresBearerAuth('GET', '/api/events', { requireAuthRead: true })).toBe(true);
+      expect(requiresBearerAuth('GET', '/assets/app.js', { requireAuthRead: true })).toBe(false);
+      expect(requiresBearerAuth('POST', '/mcp', { requireAuthRead: false })).toBe(true);
+    });
+
+    it('supports 0.0.0.0 binding with allowedHosts, suppresses token bootstrap for remote/proxied HTML and local-token, and reports hosted health', async () => {
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-hosted-spa-'));
+      tempDirs.push(staticDir);
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><head><title>Hosted</title></head><body>UI</body></html>',
+        'utf8',
+      );
+
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-hosted-art-'));
+      tempDirs.push(artifactsDir);
+      const store = new MemoryServerStore();
+      const srv = createBureauhausServer({
+        store,
+        artifactsDir,
+        host: '0.0.0.0',
+        port: 0,
+        allowNonLoopback: true,
+        allowedHosts: ['lan', 'board.example.com', '*.internal.dev'],
+        allowedOrigins: ['same-host'],
+        trustProxy: true,
+        bearerToken: 'hosted-secret-token',
+        staticDir,
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+
+      // Health includes hosted flags
+      const healthRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: `127.0.0.1:${String(addr.port)}` },
+      });
+      expect(healthRes.statusCode).toBe(200);
+      expect(JSON.parse(healthRes.body.toString('utf8'))).toMatchObject({
+        ok: true,
+        hosted: {
+          non_loopback: true,
+          require_auth_read: false,
+        },
+      });
+
+      // Tailscale, .local, custom domain, and wildcard hosts succeed; unknown host fails 403
+      for (const goodHost of [
+        `100.80.1.5:${String(addr.port)}`,
+        `studio-box.local:${String(addr.port)}`,
+        'board.example.com',
+        'app.internal.dev',
+      ]) {
+        const res = await sendRawRequest({
+          port: addr.port,
+          method: 'GET',
+          path: '/api/health',
+          headers: { Host: goodHost },
+        });
+        expect(res.statusCode).toBe(200);
+      }
+
+      const badHostRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: 'evil.attacker' },
+      });
+      expect(badHostRes.statusCode).toBe(403);
+
+      // Origin checks with allowedHosts + same-host
+      const goodOriginRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/api/board',
+        headers: {
+          Host: `100.80.1.5:${String(addr.port)}`,
+          Origin: `http://100.80.1.5:${String(addr.port)}`,
+        },
+      });
+      expect(goodOriginRes.statusCode).toBe(200);
+
+      const badOriginRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/api/board',
+        headers: {
+          Host: 'board.example.com',
+          Origin: 'https://evil.attacker',
+        },
+      });
+      expect(badOriginRes.statusCode).toBe(403);
+
+      // Direct unproxied loopback GET / still injects bootstrap meta
+      const localHtmlRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/',
+        headers: { Host: `127.0.0.1:${String(addr.port)}` },
+      });
+      expect(localHtmlRes.statusCode).toBe(200);
+      expect(localHtmlRes.body.toString('utf8')).toContain(
+        '<meta name="bureauhaus-token" content="hosted-secret-token">',
+      );
+
+      // Proxied GET / (even via 127.0.0.1 with Host: 127.0.0.1) MUST NOT inject token meta
+      const proxiedLoopbackHtmlRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/',
+        headers: {
+          Host: `127.0.0.1:${String(addr.port)}`,
+          'X-Forwarded-For': '203.0.113.10',
+          'X-Forwarded-Host': 'board.example.com',
+        },
+      });
+      expect(proxiedLoopbackHtmlRes.statusCode).toBe(200);
+      expect(proxiedLoopbackHtmlRes.body.toString('utf8')).not.toContain('bureauhaus-token');
+      expect(proxiedLoopbackHtmlRes.body.toString('utf8')).not.toContain('hosted-secret-token');
+
+      // Remote Host GET / MUST NOT inject token meta
+      const remoteHostHtmlRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/',
+        headers: { Host: 'board.example.com' },
+      });
+      expect(remoteHostHtmlRes.statusCode).toBe(200);
+      expect(remoteHostHtmlRes.body.toString('utf8')).not.toContain('bureauhaus-token');
+      expect(remoteHostHtmlRes.body.toString('utf8')).not.toContain('hosted-secret-token');
+
+      // Proxied GET /api/auth/local-token returns 403 and never leaks token
+      const proxiedLocalTokenRes = await sendRawRequest({
+        port: addr.port,
+        method: 'GET',
+        path: '/api/auth/local-token',
+        headers: {
+          Host: `127.0.0.1:${String(addr.port)}`,
+          'X-Forwarded-For': '203.0.113.10',
+        },
+      });
+      expect(proxiedLocalTokenRes.statusCode).toBe(403);
+      expect(proxiedLocalTokenRes.body.toString('utf8')).not.toContain('hosted-secret-token');
+    });
+
+    it('enforces requireAuthRead with HttpOnly session cookies for reads/SSE while keeping mutations and /mcp strictly Bearer-only', async () => {
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-authread-art-'));
+      tempDirs.push(artifactsDir);
+      const store = new MemoryServerStore();
+      const srv = createBureauhausServer({
+        store,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        trustProxy: true,
+        requireAuthRead: true,
+        bearerToken: 'read-auth-secret',
+        keepaliveIntervalMs: 50,
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+
+      // GET /api/health and HEAD /api/health stay unauthenticated (200)
+      const healthGet = await fetch(`${addr.url}/api/health`);
+      expect(healthGet.status).toBe(200);
+      expect(await healthGet.json()).toMatchObject({
+        ok: true,
+        hosted: {
+          non_loopback: false,
+          require_auth_read: true,
+        },
+      });
+      const healthHead = await fetch(`${addr.url}/api/health`, { method: 'HEAD' });
+      expect(healthHead.status).toBe(200);
+
+      // GET /api/board and GET /api/events require auth -> 401
+      const unauthBoard = await fetch(`${addr.url}/api/board`);
+      expect(unauthBoard.status).toBe(401);
+      const unauthEvents = await fetch(`${addr.url}/api/events`);
+      expect(unauthEvents.status).toBe(401);
+
+      // Bearer works for GET /api/board
+      const bearerBoard = await fetch(`${addr.url}/api/board`, {
+        headers: { Authorization: 'Bearer read-auth-secret' },
+      });
+      expect(bearerBoard.status).toBe(200);
+
+      // POST /api/auth/session requires Bearer
+      const unauthSession = await fetch(`${addr.url}/api/auth/session`, { method: 'POST' });
+      expect(unauthSession.status).toBe(401);
+
+      // POST /api/auth/session over HTTPS proxy sets HttpOnly; SameSite=Strict; Secure cookie
+      const sessionHttpsRes = await fetch(`${addr.url}/api/auth/session`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer read-auth-secret',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
+      expect(sessionHttpsRes.status).toBe(200);
+      expect(await sessionHttpsRes.json()).toEqual({ ok: true });
+      const setCookieHttps = sessionHttpsRes.headers.get('set-cookie') ?? '';
+      expect(setCookieHttps).toContain(`${SESSION_COOKIE_NAME}=`);
+      expect(setCookieHttps).toContain('Path=/api');
+      expect(setCookieHttps).toContain('HttpOnly');
+      expect(setCookieHttps).toContain('SameSite=Strict');
+      expect(setCookieHttps).toContain('Secure');
+
+      // Plain HTTP POST /api/auth/session omits Secure
+      const sessionHttpRes = await fetch(`${addr.url}/api/auth/session`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer read-auth-secret' },
+      });
+      expect(sessionHttpRes.status).toBe(200);
+      const setCookieHttp = sessionHttpRes.headers.get('set-cookie') ?? '';
+      expect(setCookieHttp).not.toContain('; Secure');
+
+      const cookiePair = setCookieHttp.split(';')[0]!;
+
+      // Cookie authorizes GET /api/board and SSE GET /api/events
+      const cookieBoard = await fetch(`${addr.url}/api/board`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(cookieBoard.status).toBe(200);
+
+      const sseAbort = new AbortController();
+      const cookieSse = await fetch(`${addr.url}/api/events`, {
+        headers: { Cookie: cookiePair },
+        signal: sseAbort.signal,
+      });
+      expect(cookieSse.status).toBe(200);
+      expect(cookieSse.headers.get('content-type')).toContain('text/event-stream');
+      sseAbort.abort();
+      await cookieSse.body?.cancel().catch(() => undefined);
+
+      // Cookie MUST NOT authorize mutating /api/cards or /mcp
+      const cookiePostCard = await fetch(`${addr.url}/api/cards`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Cookie must fail' }),
+      });
+      expect(cookiePostCard.status).toBe(401);
+
+      const cookiePostMcp = await fetch(`${addr.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      });
+      expect(cookiePostMcp.status).toBe(401);
+
+      // Tampered cookie fails closed -> 401
+      const badCookieBoard = await fetch(`${addr.url}/api/board`, {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=tampered` },
+      });
+      expect(badCookieBoard.status).toBe(401);
+
+      // DELETE /api/auth/session clears cookie with Max-Age=0
+      const deleteSessionRes = await fetch(`${addr.url}/api/auth/session`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: 'Bearer read-auth-secret',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
+      expect(deleteSessionRes.status).toBe(200);
+      const clearedCookie = deleteSessionRes.headers.get('set-cookie') ?? '';
+      expect(clearedCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+      expect(clearedCookie).toContain('Max-Age=0');
+      expect(clearedCookie).toContain('Secure');
+    });
+
+    it('allows mapped external Host ports in hosted Docker/proxy mode without injecting bootstrap tokens, while default loopback rejects mismatched ports', async () => {
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mapped-port-spa-'));
+      tempDirs.push(staticDir);
+      await fs.writeFile(
+        path.join(staticDir, 'index.html'),
+        '<!doctype html><html><head><title>Mapped</title></head><body>UI</body></html>',
+        'utf8',
+      );
+
+      const hostedArtifactsDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-mapped-port-hosted-'),
+      );
+      tempDirs.push(hostedArtifactsDir);
+      const hostedSrv = createBureauhausServer({
+        store: new MemoryServerStore(),
+        artifactsDir: hostedArtifactsDir,
+        host: '0.0.0.0',
+        port: 0,
+        allowNonLoopback: true,
+        allowedHosts: ['lan', 'localhost', '127.0.0.1'],
+        bearerToken: 'mapped-port-secret',
+        staticDir,
+      });
+      servers.push(hostedSrv);
+      const hostedAddr = await hostedSrv.start();
+
+      for (const mappedHost of ['127.0.0.1:9001', '192.168.1.50:9001']) {
+        const healthRes = await sendRawRequest({
+          port: hostedAddr.port,
+          method: 'GET',
+          path: '/api/health',
+          headers: { Host: mappedHost },
+        });
+        expect(healthRes.statusCode).toBe(200);
+
+        const htmlRes = await sendRawRequest({
+          port: hostedAddr.port,
+          method: 'GET',
+          path: '/',
+          headers: { Host: mappedHost },
+        });
+        expect(htmlRes.statusCode).toBe(200);
+        const html = htmlRes.body.toString('utf8');
+        expect(html).not.toContain('<meta name="bureauhaus-token"');
+        expect(html).not.toContain('mapped-port-secret');
+      }
+
+      const localTokenMappedPortRes = await sendRawRequest({
+        port: hostedAddr.port,
+        method: 'GET',
+        path: '/api/auth/local-token',
+        headers: { Host: '127.0.0.1:9001' },
+      });
+      expect(localTokenMappedPortRes.statusCode).toBe(403);
+      expect(localTokenMappedPortRes.body.toString('utf8')).not.toContain('mapped-port-secret');
+
+      const evilMappedRes = await sendRawRequest({
+        port: hostedAddr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: 'evil.attacker.com:9001' },
+      });
+      expect(evilMappedRes.statusCode).toBe(403);
+
+      const localArtifactsDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-mapped-port-local-'),
+      );
+      tempDirs.push(localArtifactsDir);
+      const localSrv = createBureauhausServer({
+        store: new MemoryServerStore(),
+        artifactsDir: localArtifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        bearerToken: 'loopback-secret',
+      });
+      servers.push(localSrv);
+      const localAddr = await localSrv.start();
+
+      const mismatchedLocalRes = await sendRawRequest({
+        port: localAddr.port,
+        method: 'GET',
+        path: '/api/health',
+        headers: { Host: '127.0.0.1:9001' },
+      });
+      expect(mismatchedLocalRes.statusCode).toBe(403);
     });
   });
 });
