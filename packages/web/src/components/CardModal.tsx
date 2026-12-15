@@ -50,6 +50,7 @@ import {
   getDepartmentHue,
   patchCardWithOcc,
   postCardComment,
+  releaseCardLease,
   sendCardFeedback,
   submitCardReview,
 } from '../api/client.js';
@@ -198,6 +199,10 @@ export function CardModal({
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewConflict, setReviewConflict] = useState(false);
 
+  const [releasingLease, setReleasingLease] = useState(false);
+  const [leaseError, setLeaseError] = useState<string | null>(null);
+  const [leaseConflict, setLeaseConflict] = useState(false);
+
   const syncDraftFromCard = useCallback((source: BoardCardView) => {
     setDraftTitle(source.title);
     setDraftDescription(source.description);
@@ -220,6 +225,9 @@ export function CardModal({
     setSubmittingReview(null);
     setReviewError(null);
     setReviewConflict(false);
+    setReleasingLease(false);
+    setLeaseError(null);
+    setLeaseConflict(false);
     syncDraftFromCard(card);
     // Reset edit state only when switching to a different card ID
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -407,6 +415,8 @@ export function CardModal({
     setCommentActionError(null);
     setReviewConflict(false);
     setReviewError(null);
+    setLeaseConflict(false);
+    setLeaseError(null);
     await onRefreshBoard?.();
     await loadComments();
   };
@@ -477,6 +487,65 @@ export function CardModal({
       }
     } finally {
       setSubmittingReview(null);
+    }
+  };
+
+  const handleReleaseLease = async () => {
+    if (
+      isPreviewMode ||
+      releasingLease ||
+      (!card.lease && !card.active_lease_agent_id)
+    ) {
+      return;
+    }
+    setReleasingLease(true);
+    setLeaseError(null);
+    setLeaseConflict(false);
+
+    try {
+      const result = await runWithAuth(
+        (token) =>
+          releaseCardLease(
+            apiBaseUrl,
+            card.id,
+            {
+              target_column: 'ready',
+              reason: 'Operator released lease from Ops Board',
+              expected_version: card.version,
+            },
+            token,
+            projectId,
+          ),
+        'Bearer token required to release card lease.',
+      );
+      onCardUpdated?.({
+        ...card,
+        column: result.column,
+        version: result.version,
+        active_lease_agent_id: null,
+        lease: null,
+        updated_at: new Date().toISOString(),
+      });
+      await onRefreshBoard?.();
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to release card lease.');
+        setLeaseError('Authentication required (401). Set Bearer token and retry.');
+      } else if (
+        err instanceof ApiRequestError &&
+        (err.statusCode === 412 || err.code === 'VERSION_CONFLICT')
+      ) {
+        setLeaseConflict(true);
+        setLeaseError(
+          `Version conflict (412): expected v${String(card.version)}, but card changed on server. Refresh latest state and retry.`,
+        );
+      } else {
+        setLeaseError(
+          err instanceof Error ? err.message : 'Failed to release lease',
+        );
+      }
+    } finally {
+      setReleasingLease(false);
     }
   };
 
@@ -1230,8 +1299,23 @@ export function CardModal({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
-                Lease & Reclaim Budget
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                  Lease & Reclaim Budget
+                </div>
+                {(card.lease || card.active_lease_agent_id) && !isPreviewMode && !isEditing && (
+                  <button
+                    type="button"
+                    data-testid="card-release-lease-btn"
+                    disabled={releasingLease}
+                    onClick={() => void handleReleaseLease()}
+                    className="inline-flex items-center gap-1 rounded border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e] transition-colors hover:bg-[rgba(224,166,62,0.24)] disabled:opacity-50"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    {releasingLease ? 'Releasing...' : 'Release Lease'}
+                  </button>
+                )}
               </div>
               {card.lease && leaseCountdown ? (
                 <div className="space-y-1">
@@ -1275,6 +1359,25 @@ export function CardModal({
                   </span>
                 )}
               </div>
+              {leaseError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-2.5 py-1.5 text-[11px] text-[#e07a63]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <span>{leaseError}</span>
+                  {leaseConflict && onRefreshBoard && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshAfterConflict()}
+                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+                    >
+                      <RefreshCw className="h-2.5 w-2.5" />
+                      Refresh
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </section>
 

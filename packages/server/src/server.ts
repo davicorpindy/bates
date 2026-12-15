@@ -53,6 +53,7 @@ import { DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
 import {
   ProjectStoreManager,
   type McpHttpHandler,
+  type ProjectContext,
   type ProjectMcpHandlerFactory,
 } from './project-manager.js';
 import {
@@ -102,6 +103,7 @@ export interface BureauhausServerOptions {
   requireAuthRead?: boolean | undefined;
   keepaliveIntervalMs?: number | undefined;
   walPollIntervalMs?: number | undefined;
+  leaseSweepIntervalMs?: number | undefined;
   maxBodyBytes?: number | undefined;
   maxArtifactBytes?: number | undefined;
   version?: string | undefined;
@@ -210,6 +212,14 @@ const ReviewCardBodySchema = z.object({
   decision: z.enum(['approve', 'deny']),
   note: z.string().optional(),
   release_lease: z.boolean().optional(),
+  expected_version: z.number().int().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ReleaseCardBodySchema = z.object({
+  target_column: z.enum(['backlog', 'ready', 'blocked']).optional(),
+  reason: z.string().optional(),
   expected_version: z.number().int().min(1).optional(),
   idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
@@ -840,6 +850,19 @@ export function resolveStaticUiBuildId(staticDir?: string): string | undefined {
   }
 }
 
+async function broadcastEventsSince(
+  ctx: ProjectContext,
+  seqBefore: number,
+  upToSeq?: number,
+): Promise<void> {
+  const newEvents = await ctx.store.listEventsSince(seqBefore);
+  for (const event of newEvents) {
+    if (upToSeq === undefined || event.seq <= upToSeq) {
+      ctx.sseHub.broadcast(event);
+    }
+  }
+}
+
 /**
  * Creates the local `127.0.0.1` Bureauhaus HTTP + SSE server with strict Host/Origin
  * DNS-rebinding guards, Bearer token auth on mutating `/api/*` and `/mcp` routes,
@@ -873,6 +896,7 @@ export function createBureauhausServer(
     maxArtifactBytes,
     keepaliveIntervalMs: options.keepaliveIntervalMs,
     walPollIntervalMs: options.walPollIntervalMs,
+    leaseSweepIntervalMs: options.leaseSweepIntervalMs,
     serverVersion: options.version,
     uiBuildId: effectiveUiBuildId,
     defaultActor,
@@ -1326,12 +1350,7 @@ export function createBureauhausServer(
           },
           effectiveActor,
         );
-        const newEvents = await ctx.store.listEventsSince(seqBefore);
-        for (const event of newEvents) {
-          if (event.seq <= result.event_seq) {
-            ctx.sseHub.broadcast(event);
-          }
-        }
+        await broadcastEventsSince(ctx, seqBefore, result.event_seq);
         const comment: CardComment = {
           id: result.event_id,
           card_id: result.card_id,
@@ -1374,12 +1393,7 @@ export function createBureauhausServer(
         },
         effectiveActor,
       );
-      const newEvents = await ctx.store.listEventsSince(seqBefore);
-      for (const event of newEvents) {
-        if (event.seq <= result.event_seq) {
-          ctx.sseHub.broadcast(event);
-        }
-      }
+      await broadcastEventsSince(ctx, seqBefore, result.event_seq);
       sendJson(res, 200, result);
       return;
     }
@@ -1415,13 +1429,54 @@ export function createBureauhausServer(
         },
         effectiveActor,
       );
-      const newEvents = await ctx.store.listEventsSince(seqBefore);
-      for (const event of newEvents) {
-        if (event.seq <= result.event_seq) {
-          ctx.sseHub.broadcast(event);
-        }
-      }
+      await broadcastEventsSince(ctx, seqBefore, result.event_seq);
       sendJson(res, 200, result);
+      return;
+    }
+
+    const releaseMatch = /^\/api\/cards\/([^/]+)\/release$/.exec(pathname);
+    if (method === 'POST' && releaseMatch && releaseMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(releaseMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = ReleaseCardBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid card lease release payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const effectiveActor = parsed.data.actor ?? defaultActor;
+      const seqBefore = await ctx.store.getLatestEventSeq();
+      const result = await ctx.store.releaseCard(
+        {
+          card_id: cardId,
+          agent_id: effectiveActor.actor_id,
+          session_id: 'operator-release',
+          force: true,
+          ...(parsed.data.target_column !== undefined
+            ? { target_column: parsed.data.target_column }
+            : {}),
+          ...(parsed.data.reason !== undefined
+            ? { reason: parsed.data.reason }
+            : {}),
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        effectiveActor,
+      );
+      await broadcastEventsSince(ctx, seqBefore, result.event_seq);
+      sendJson(res, 200, {
+        card_id: result.card_id,
+        column: result.column,
+        version: result.version,
+        lease_token: result.lease_token,
+        event_seq: result.event_seq,
+      });
       return;
     }
 

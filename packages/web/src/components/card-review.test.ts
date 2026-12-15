@@ -6,6 +6,7 @@ import {
   type BoardCardView,
   cardToView,
   extractCardReviewDecision,
+  releaseCardLease,
   submitCardReview,
 } from '../api/client.js';
 import { ActivityLog } from './ActivityLog.js';
@@ -342,5 +343,142 @@ describe('ActivityLog review event rendering', () => {
     expect(markup).toContain('REVIEW DENIED');
     expect(markup).toContain('Denied t_094: Fix edge case');
     expect(markup).toContain('review → in_progress');
+  });
+});
+
+describe('CardModal Release Lease action & releaseCardLease HTTP contract', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('renders Release Lease button when a lease or active_lease_agent_id is present and hides it in preview mode or when unleased', () => {
+    const leasedCard = makeCardView({
+      column: 'in_progress',
+      active_lease_agent_id: 'core-engineer',
+      lease: {
+        id: 'lease_t097_1',
+        card_id: 't_095',
+        agent_id: 'core-engineer',
+        session_id: 'sess_1',
+        lease_token: 9,
+        status: 'active',
+        created_at: '2026-12-15T11:30:00.000Z',
+        lease_expires_at: '2026-12-15T12:30:00.000Z',
+        last_heartbeat_at: '2026-12-15T11:45:00.000Z',
+        latest_artifact_id: null,
+      },
+    });
+    const leasedMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: leasedCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: false,
+        nowMs: Date.parse('2026-12-15T12:00:00.000Z'),
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(leasedMarkup).toContain('data-testid="card-release-lease-btn"');
+    expect(leasedMarkup).toContain('Release Lease');
+
+    const previewMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: leasedCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: true,
+        nowMs: Date.parse('2026-12-15T12:00:00.000Z'),
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(previewMarkup).not.toContain('data-testid="card-release-lease-btn"');
+
+    const unleasedCard = makeCardView({
+      column: 'ready',
+      active_lease_agent_id: null,
+      lease: null,
+    });
+    const unleasedMarkup = renderToStaticMarkup(
+      createElement(CardModal, {
+        card: unleasedCard,
+        receipts: [],
+        artifacts: [],
+        apiBaseUrl: '',
+        isPreviewMode: false,
+        nowMs: Date.parse('2026-12-15T12:00:00.000Z'),
+        onClose: () => undefined,
+        onMoveColumn: () => undefined,
+      }),
+    );
+    expect(unleasedMarkup).not.toContain('data-testid="card-release-lease-btn"');
+  });
+
+  it('sends POST /api/cards/:id/release with Authorization, X-Bureauhaus-Project, and JSON body', async () => {
+    let capturedUrl = '';
+    let capturedInit: RequestInit | undefined;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedInit = init;
+      return new Response(
+        JSON.stringify({
+          card_id: 't_097',
+          column: 'ready',
+          version: 6,
+          lease_token: 12,
+          event_seq: 145,
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const response = await releaseCardLease(
+      'http://127.0.0.1:4242/',
+      't_097',
+      {
+        target_column: 'ready',
+        reason: 'Operator released lease from Ops Board',
+        expected_version: 5,
+      },
+      'secret-token-456',
+      'proj_beta',
+    );
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(capturedUrl).toBe(
+      'http://127.0.0.1:4242/api/cards/t_097/release?project=proj_beta',
+    );
+    expect(capturedInit?.method).toBe('POST');
+
+    const headers = new Headers(capturedInit?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer secret-token-456');
+    expect(headers.get('X-Bureauhaus-Project')).toBe('proj_beta');
+    expect(headers.get('Content-Type')).toBe('application/json');
+
+    const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      target_column: 'ready',
+      reason: 'Operator released lease from Ops Board',
+      expected_version: 5,
+      actor: {
+        actor_type: 'user',
+        actor_id: 'local-operator',
+      },
+    });
+    expect(response).toEqual({
+      card_id: 't_097',
+      column: 'ready',
+      version: 6,
+      lease_token: 12,
+      event_seq: 145,
+    });
   });
 });

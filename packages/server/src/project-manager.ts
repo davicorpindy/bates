@@ -35,6 +35,7 @@ import { ArtifactStorage } from './artifacts.js';
 import { SseHub } from './sse.js';
 
 export const DEFAULT_WAL_POLL_INTERVAL_MS = 400;
+export const DEFAULT_LEASE_SWEEP_INTERVAL_MS = 30_000;
 
 export type McpHttpHandler = (
   req: IncomingMessage,
@@ -313,6 +314,7 @@ export interface ProjectStoreManagerOptions {
   maxArtifactBytes: number;
   keepaliveIntervalMs?: number | undefined;
   walPollIntervalMs?: number | undefined;
+  leaseSweepIntervalMs?: number | undefined;
   serverVersion?: string | undefined;
   uiBuildId?: string | undefined;
   defaultActor: ActorContext;
@@ -437,6 +439,7 @@ export class ProjectStoreManager {
   private readonly maxArtifactBytes: number;
   private readonly keepaliveIntervalMs: number | undefined;
   private readonly walPollIntervalMs: number;
+  private readonly leaseSweepIntervalMs: number;
   private readonly serverVersion: string | undefined;
   private readonly uiBuildId: string | undefined;
   private readonly defaultActor: ActorContext;
@@ -460,6 +463,8 @@ export class ProjectStoreManager {
   private registryInitPromise: Promise<void> | null = null;
   private registryPollTimer: NodeJS.Timeout | null = null;
   private registryPolling = false;
+  private leaseSweepTimer: NodeJS.Timeout | null = null;
+  private leaseSweeping = false;
   private closed = false;
 
   constructor(options: ProjectStoreManagerOptions) {
@@ -475,6 +480,11 @@ export class ProjectStoreManager {
       Number.isFinite(options.walPollIntervalMs)
         ? options.walPollIntervalMs
         : DEFAULT_WAL_POLL_INTERVAL_MS;
+    this.leaseSweepIntervalMs =
+      options.leaseSweepIntervalMs !== undefined &&
+      Number.isFinite(options.leaseSweepIntervalMs)
+        ? options.leaseSweepIntervalMs
+        : DEFAULT_LEASE_SWEEP_INTERVAL_MS;
     this.serverVersion = options.serverVersion;
     this.uiBuildId = options.uiBuildId;
     this.defaultActor = options.defaultActor;
@@ -518,6 +528,9 @@ export class ProjectStoreManager {
 
     if (this.useRegistry && this.walPollIntervalMs > 0) {
       this.startRegistryWatcher();
+    }
+    if (this.leaseSweepIntervalMs > 0) {
+      this.startLeaseSweeper();
     }
   }
 
@@ -1488,11 +1501,64 @@ export class ProjectStoreManager {
     return nextRegistry;
   }
 
+  private startLeaseSweeper(): void {
+    this.leaseSweepTimer = setInterval(() => {
+      void this.sweepOpenProjectLeases();
+    }, this.leaseSweepIntervalMs);
+    this.leaseSweepTimer.unref();
+  }
+
+  private isContextOpen(ctx: ProjectContext): boolean {
+    for (const openCtx of this.openedContexts.values()) {
+      if (openCtx === ctx) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async sweepOpenProjectLeases(): Promise<void> {
+    if (this.closed || this.leaseSweeping) {
+      return;
+    }
+    this.leaseSweeping = true;
+    try {
+      for (const ctx of this.listContexts()) {
+        if (this.closed) {
+          return;
+        }
+        if (!this.isContextOpen(ctx)) {
+          continue;
+        }
+        try {
+          const swept = await ctx.store.sweepExpiredLeases();
+          if (this.closed || !this.isContextOpen(ctx)) {
+            continue;
+          }
+          if (swept.events.length > 0) {
+            const sorted = [...swept.events].sort((a, b) => a.seq - b.seq);
+            for (const event of sorted) {
+              ctx.sseHub.broadcast(event);
+            }
+          }
+        } catch {
+          // Keep sweeper resilient across transient SQLite busy errors or shutdown races
+        }
+      }
+    } finally {
+      this.leaseSweeping = false;
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     if (this.registryPollTimer !== null) {
       clearInterval(this.registryPollTimer);
       this.registryPollTimer = null;
+    }
+    if (this.leaseSweepTimer !== null) {
+      clearInterval(this.leaseSweepTimer);
+      this.leaseSweepTimer = null;
     }
 
     const seenHubs = new Set<SseHub>();
