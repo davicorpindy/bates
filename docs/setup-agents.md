@@ -1,146 +1,211 @@
-# Agent Onboarding & Primary-Repo Setup Contract
+# Universal Agent Install Contract & Setup Playbooks
 
-This guide defines the mandatory onboarding contract for AI setup agents (Antigravity, Claude Code, Codex, Gemini CLI) and operators configuring Bureauhaus for a workspace.
+This document is the authoritative onboarding playbook for AI coding agents (**Antigravity**, **Claude Code**, **Codex**, **Gemini CLI**) and operators installing Bureauhaus.
 
 > [!IMPORTANT]
-> Bureauhaus is a **multi-project control plane** that can be cloned anywhere (for example, `~/tools/bureauhaus` or `C:\tools\bureauhaus`). The directory where you build or install Bureauhaus is **not** automatically the user's target project.
+> Bureauhaus is a **multi-project control plane** that can be cloned anywhere (for example `~/tools/bureauhaus` or `C:\tools\bureauhaus`). The checkout directory where Bureauhaus is built is **not** automatically the user's target project.
 
 ---
 
-## 1. Three Mandatory Rules for Setup Agents
+## 1. Mandatory Pre-Install Intake (Ask Before Running Commands)
 
-### Rule 1: Ask Which Repository Is Primary First
-Before running `bureauhaus init`, `bureauhaus projects add`, or MCP `register_project`, setup agents **MUST** explicitly ask the user:
-1. **Which repository path is their primary project** to track in Bureauhaus.
-2. **Whether there are any additional repositories** they also want registered in the global project registry (`~/.bureauhaus/projects.json`).
+Before running `bureauhaus init`, `bureauhaus projects add`, Docker Compose, `b8s config`, or MCP `register_project`, setup agents **MUST** confirm these four items with the user:
 
-### Rule 2: Never Silently Initialize the Cloned `bureauhaus` Tool Repo
-Setup agents **MUST NEVER** silently run `bureauhaus init` inside the cloned `bureauhaus` tool repository itself unless the user explicitly confirms they are developing Bureauhaus itself.
-- If your current working directory is the cloned `bureauhaus` repo and the user has not confirmed that Bureauhaus itself is their target project, stop and ask before initializing `.bureauhaus/bureauhaus.db` there.
-
-### Rule 3: Prefer Workspace- and Registry-Aware MCP Configuration
-Configure global MCP client entries without hardcoding a tool-repo `--db` path:
-- **macOS / Linux:** Invoke `bureauhaus mcp` (or `node <abs-cli-entry> mcp` when using a local build).
-- **Windows:** Invoke `node.exe <abs-cli-entry> mcp` (see [Windows Setup Guide](windows-setup.md) and `scripts/install.ps1`). Windows MCP clients often fail to launch bare `.cmd` shims without a shell, so `bureauhaus config <client> --write` on Windows automatically emits `node.exe` + `packages\cli\dist\index.js`.
-- **Dynamic Project Routing (`list_projects`, `register_project`, `select_project`):** Once connected over `stdio` MCP, agents discover and bind boards via MCP `roots/list` or the project management tools rather than locking global config to a single `--db` file:
-  - `list_projects` — inspect all registered projects, `active_project_id`, and `session_project`.
-  - `register_project` — initialize (if needed) and register `{ "repo_path": "/path/to/primary-repo", "activate": true }`.
-  - `select_project` — switch the active board and bind the current MCP session by `project_id` or `repo_path`.
-
-> [!TIP]
-> Only pass `--db <path>` or `--repo <dir>` to `bureauhaus config` when intentionally pinning a dedicated single-board profile. For normal multi-repo usage, omit `--db` so one global MCP entry routes cleanly across workspaces.
+1. **Target environment:**
+   - **Local macOS / Linux** (workstation loopback `127.0.0.1:8767`)
+   - **Local Windows** (PowerShell 5.1 or PowerShell 7+ with `node.exe` MCP + Task Scheduler)
+   - **Docker / LAN / Homelab** (single container on LAN or Tailnet)
+   - **Public VPS with HTTPS** (Docker + Caddy TLS + remote Git verification)
+2. **Primary repository path (and extra repos):**
+   - Ask which repository path is their **primary project** to track, and whether any additional repositories should be registered.
+   - If your working directory is the cloned `bureauhaus` checkout and the user has not confirmed they are developing Bureauhaus itself, **stop and ask** before initializing `.bureauhaus/bureauhaus.db` there.
+3. **Agent harness(es):**
+   - Which client configs should be updated: `antigravity`, `claude`, `codex`, `gemini` (or `all`).
+4. **Git verification / hosting mode (Docker & VPS only):**
+   - **LAN / Host-mounted `/workspaces` (`verified`):** Host projects root is bind-mounted into `/workspaces` and mapped via `BUREAUHAUS_PATH_MAPPINGS`.
+   - **Workstation attestation bridge (`client_attested`):** Agents run `b8s mcp --remote <url>` locally with a shared `BUREAUHAUS_ATTESTATION_SECRET` and sign local Git receipts.
+   - **Server-side remote Git (`verified_remote`):** VPS uses bare mirrors (`BUREAUHAUS_MIRRORS_DIR=/data/mirrors`) and/or `BUREAUHAUS_GITHUB_TOKEN`.
 
 ---
 
-## 2. Copyable Prompt Instructions for Setup Agents
+## 2. Hard Anti-Footgun Rules ("Never Do These")
 
-Paste the block below into an onboarding prompt or agent setup instruction when asking an AI assistant to install or configure Bureauhaus:
-
-```markdown
-You are setting up Bureauhaus for me. Follow these rules strictly:
-1. FIRST ask me which repository path is my primary project (and whether I want any additional repositories registered) before running `bureauhaus init`, `bureauhaus projects add`, or `register_project`.
-2. NEVER silently run `bureauhaus init` inside the cloned `bureauhaus` tool repository unless I explicitly say I am developing Bureauhaus itself.
-3. Configure my MCP client globally WITHOUT hardcoding a tool-repo `--db` path:
-   - On macOS/Linux, run `bureauhaus config <antigravity|claude|codex|gemini> --write` (or with `--use-node` if running from a source checkout).
-   - On Windows (PowerShell 5.1 or PowerShell 7), use `scripts\install.ps1` or `node .\packages\cli\dist\index.js config <client> --write` so the MCP entry uses `node.exe <abs-cli-entry> mcp` and writes BOM-free UTF-8 JSON.
-4. Use `list_projects`, `register_project`, and `select_project` over MCP (or `bureauhaus projects add <repo> --use`) to bind my chosen primary repository.
-5. Verify the Ops Board service (`bureauhaus service status`), check bearer auth (`bureauhaus token` / `~/.bureauhaus/auth-token`), and report exact verification results.
-```
+- **Never silently init inside the `bureauhaus` tool repo** unless the user explicitly states they are developing Bureauhaus itself.
+- **Never hardcode `--db <path>` into global harness MCP config** unless the user specifically asks for a single isolated board. Omit `--db` so global `stdio` MCP routes dynamically via `roots/list`, `list_projects`, `register_project`, and `select_project`.
+- **On Windows, never point MCP configs at `.cmd` shims or write UTF-8 with BOM:** Always use `node.exe <abs-cli-entry> mcp` and write BOM-free UTF-8 JSON (`scripts\install.ps1` and `b8s config <client> --write` handle this automatically; PowerShell 5.1 `Set-Content -Encoding UTF8` writes a BOM that breaks JSON parsers).
+- **Never spin up one Docker container per repository:** Run **one shared Bureauhaus container**, mount parent project directories under `/workspaces`, and set `BUREAUHAUS_WORKSPACES_ROOTS=/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`.
+- **Never enable `--allow-non-loopback` / `BUREAUHAUS_ALLOW_NON_LOOPBACK=1` unprotected:** Always pair it with explicit `BUREAUHAUS_ALLOWED_HOSTS`, `BUREAUHAUS_ALLOWED_ORIGINS`, and a strong `BUREAUHAUS_TOKEN`. On public VPS or untrusted networks, always enforce `BUREAUHAUS_REQUIRE_AUTH_READ=1` behind HTTPS (Caddy).
+- **Never store `/data` on NFS/SMB/CIFS:** SQLite WAL requires local POSIX locks (`bureauhaus_data:/data` or local SSD).
+- **Never report setup complete without running post-install verification checks** and reporting exact observed output.
 
 ---
 
-## 3. Recommended Global MCP Configuration Examples
+## 3. Topology Playbooks & Verification Commands
 
-### macOS / Linux (`bureauhaus config <client> --write`)
-When `bureauhaus` is on `PATH`:
-```json
-{
-  "mcpServers": {
-    "bureauhaus": {
-      "command": "bureauhaus",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-When running from a local source build (`bureauhaus config <client> --use-node --write`):
-```json
-{
-  "mcpServers": {
-    "bureauhaus": {
-      "command": "node",
-      "args": ["/abs/path/to/bureauhaus/packages/cli/dist/index.js", "mcp"]
-    }
-  }
-}
-```
+### Topology A: Local macOS / Linux
 
-### Windows (`node.exe <abs-cli-entry> mcp`)
-Generated automatically by `scripts\install.ps1` or `node .\packages\cli\dist\index.js config <client> --write`:
-```json
-{
-  "mcpServers": {
-    "bureauhaus": {
-      "command": "C:\\Program Files\\nodejs\\node.exe",
-      "args": ["C:\\tools\\bureauhaus\\packages\\cli\\dist\\index.js", "mcp"]
-    }
-  }
-}
-```
+1. **Build and link the CLI** (from the `bureauhaus` checkout; requires Node `>=24.0.0`):
+   ```bash
+   npm install
+   npm run build
+   npm run build:web
+   npm link --workspace=@bureauhaus/cli
+   ```
+2. **Register the user's primary project** (not the tool repo unless requested):
+   ```bash
+   b8s projects add /abs/path/to/primary-repo --use
+   ```
+3. **Write workspace-aware global MCP config** (omit `--db`; add `--use-node` if `b8s` is not globally linked on `PATH`):
+   ```bash
+   b8s config <antigravity|claude|codex|gemini> --write
+   ```
+4. **Optional: install the OS background service** (`launchd` on macOS, `systemd --user` on Linux):
+   ```bash
+   b8s service install
+   ```
+5. **Verify before reporting done:**
+   ```bash
+   b8s projects list      # active (*) project must be the user's primary repo
+   b8s service status     # verify background service & http://127.0.0.1:8767/api/health
+   b8s token              # verify ~/.bureauhaus/auth-token is readable
+   ```
 
-### Binding Your Primary Repo via MCP Tools
-If a fresh session starts without a bound workspace or points at the wrong repo, resolve it via MCP rather than editing global config:
-1. Call `list_projects` with `{}` to see registered repositories and the active session binding.
-2. If the user's chosen primary repository is missing, call `register_project` with `{ "repo_path": "/abs/path/to/primary-repo", "activate": true }`.
+---
+
+### Topology B: Local Windows (PowerShell 5.1 & PowerShell 7)
+
+1. **Build and configure with [`scripts/install.ps1`](../scripts/install.ps1)** (supports both `powershell.exe` 5.1 and `pwsh.exe` 7+, enforces `node.exe <abs-cli-entry> mcp`, writes BOM-free UTF-8 JSON, and installs the non-admin `BureauhausServer` Task Scheduler job):
+   ```powershell
+   # Windows PowerShell 5.1
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client all -InstallService
+
+   # PowerShell 7+
+   pwsh -NoProfile -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client all -InstallService
+   ```
+   If updating a single client manually without `install.ps1`, run:
+   ```powershell
+   node .\packages\cli\dist\index.js config <antigravity|claude|codex|gemini> --write
+   ```
+2. **Verify before reporting done** (PowerShell 5.1 or 7):
+   ```powershell
+   node .\packages\cli\dist\index.js projects list
+   node .\packages\cli\dist\index.js service status
+   node .\packages\cli\dist\index.js token
+   ```
+   See [Windows Setup Guide](windows-setup.md) for Task Scheduler `.xml`/`.vbs` artifacts and UTF-8 BOM rules.
+
+---
+
+### Topology C: Docker / LAN / Homelab (Single Multi-Project Container)
+
+1. **Prepare `.env` from [`.env.docker.example`](../.env.docker.example):**
+   ```bash
+   cp .env.docker.example .env
+   openssl rand -hex 32
+   ```
+   Set in `.env`:
+   ```dotenv
+   BUREAUHAUS_ALLOWED_HOSTS=lan
+   BUREAUHAUS_ALLOWED_ORIGINS=same-host
+   BUREAUHAUS_TOKEN=<generated-token>
+   BUREAUHAUS_WORKSPACES_ROOTS=/workspaces
+   BUREAUHAUS_PATH_MAPPINGS=/host/projects=/workspaces
+   ```
+2. **Mount your host projects parent folder at `/workspaces` in [`docker-compose.yml`](../docker-compose.yml)** (or `docker-compose.override.yml`):
+   ```yaml
+   volumes:
+     - bureauhaus_data:/data
+     - /host/projects:/workspaces
+   ```
+3. **Start the container and discover repositories:**
+   ```bash
+   docker compose up -d --build
+   ```
+   Register discovered repos via the Web UI (**Projects -> Discover Mounted Repos**), `GET /api/projects/discover`, or MCP `register_project` (using `/workspaces/<repo>`).
+4. **Connect LAN agents** (choose direct HTTP MCP when `/workspaces` verifies on the server, or `--bridge` if an agent edits unmounted host worktrees):
+   ```bash
+   # Option 1: Direct Streamable HTTP MCP (server verifies via /workspaces + BUREAUHAUS_PATH_MAPPINGS)
+   b8s config <client> --server-url http://<lan-ip>:8767/mcp --token "$BUREAUHAUS_TOKEN" --write
+
+   # Option 2: Local stdio bridge with client_attested Git verification (requires BUREAUHAUS_ATTESTATION_SECRET on both sides)
+   b8s config <client> --server-url http://<lan-ip>:8767 --token "$BUREAUHAUS_TOKEN" --attestation-secret "$BUREAUHAUS_ATTESTATION_SECRET" --bridge --sync-policy --write
+   ```
+5. **Verify before reporting done:**
+   ```bash
+   docker compose ps
+   curl -fsS http://<lan-ip>:8767/api/health
+   curl -fsS -H "Authorization: Bearer $BUREAUHAUS_TOKEN" http://<lan-ip>:8767/api/projects/discover
+   ```
+
+---
+
+### Topology D: Public VPS (Caddy HTTPS + Remote Git Verification)
+
+1. **Copy templates and configure `.env` + `docker/Caddyfile`:**
+   ```bash
+   cp .env.docker.example .env
+   cp docker/Caddyfile.example docker/Caddyfile
+   ```
+   Set in `.env`:
+   ```dotenv
+   BUREAUHAUS_DOMAIN=board.example.com
+   BUREAUHAUS_ALLOWED_HOSTS=board.example.com
+   BUREAUHAUS_ALLOWED_ORIGINS=same-host
+   BUREAUHAUS_TRUST_PROXY=1
+   BUREAUHAUS_REQUIRE_AUTH_READ=1
+   BUREAUHAUS_TOKEN=<output-of-openssl-rand-hex-32>
+   BUREAUHAUS_ATTESTATION_SECRET=<output-of-openssl-rand-hex-32>
+   BUREAUHAUS_MIRRORS_DIR=/data/mirrors
+   BUREAUHAUS_GITHUB_TOKEN=
+   ```
+2. **Start the Caddy + Bureauhaus VPS stack ([`docker/docker-compose.vps.yml`](../docker/docker-compose.vps.yml)):**
+   ```bash
+   docker compose -f docker-compose.yml -f docker/docker-compose.vps.yml up -d --build
+   ```
+3. **Connect developer workstations using the attestation bridge (`client_attested`):**
+   ```bash
+   b8s config <antigravity|claude|codex|gemini> \
+     --server-url https://board.example.com \
+     --token "$BUREAUHAUS_TOKEN" \
+     --attestation-secret "$BUREAUHAUS_ATTESTATION_SECRET" \
+     --bridge \
+     --sync-policy \
+     --write
+   ```
+   *(For server-side `verified_remote` verification on pushed commits, configure `remote_git` in the board's `board_meta.config_json` using `remote_url` for `/data/mirrors` or `github_repo` with `BUREAUHAUS_GITHUB_TOKEN`. See [Docker, LAN & VPS Hosting](docker-hosting.md).)*
+4. **Verify before reporting done:**
+   ```bash
+   docker compose -f docker-compose.yml -f docker/docker-compose.vps.yml ps
+   curl -fsS https://board.example.com/api/health
+   curl -fsS -H "Authorization: Bearer $BUREAUHAUS_TOKEN" https://board.example.com/api/projects
+   ```
+
+---
+
+## 4. Binding a Primary Project Over MCP (`list_projects` / `register_project` / `select_project`)
+
+When an agent session starts over workspace-aware `stdio` MCP (without `--db`), bind or switch boards dynamically via MCP instead of mutating global config:
+
+1. Call `list_projects` (`{}`) to inspect registered projects, `active_project_id`, and `session_project`.
+2. If the user's primary repository is missing, call `register_project` with `{ "repo_path": "/abs/path/to/primary-repo", "activate": true }`.
 3. If it is already registered, call `select_project` with `{ "repo_path": "/abs/path/to/primary-repo" }` (or `project_id`).
 
 ---
 
-## 4. Verification & Auth Token Reference (`bureauhaus token`)
+## 5. Universal Copyable Prompt for Setup Agents
 
-### Local Bearer Token (`~/.bureauhaus/auth-token`)
-- The local server persists a single user-level bearer token at `~/.bureauhaus/auth-token` (`0o600`, overridable with `--token` or `BUREAUHAUS_TOKEN`).
-- `bureauhaus init` and `bureauhaus serve` reuse this token across restarts and project switches, and the same-origin localhost UI automatically resyncs on `401`.
-- Print the active local bearer token for manual API/UI troubleshooting with:
+Paste this prompt to any AI assistant when asking it to install or configure Bureauhaus:
 
-```bash
-bureauhaus token
+```markdown
+You are installing Bureauhaus for me. Follow docs/setup-agents.md strictly:
+1. FIRST ask me these four things before running init, projects add, Docker, or config writes:
+   (a) Target environment: Local macOS/Linux, Local Windows (PS 5.1/7), Docker LAN/Homelab, or Public VPS (Caddy HTTPS).
+   (b) Which repository path is my primary project (plus any extra repos) — NEVER silently run `b8s init` inside the cloned `bureauhaus` tool repo unless I confirm I am developing Bureauhaus itself.
+   (c) Which agent harness(es) to configure: antigravity, claude, codex, gemini (or all).
+   (d) If using Docker/VPS: whether repos are mounted under `/workspaces` (`BUREAUHAUS_PATH_MAPPINGS`), verified via `b8s mcp --remote` (`--bridge` + `BUREAUHAUS_ATTESTATION_SECRET`), or verified via remote Git mirrors/GitHub API (`BUREAUHAUS_MIRRORS_DIR` / `BUREAUHAUS_GITHUB_TOKEN`).
+2. Follow all anti-footgun rules:
+   - Never hardcode `--db` in global MCP configs unless explicitly requested.
+   - On Windows, use `scripts\install.ps1` or `b8s config <client> --write` so MCP uses `node.exe <abs-cli-entry> mcp` and writes BOM-free UTF-8 JSON.
+   - On Docker, run one shared multi-project container with `/workspaces` instead of one container per repo, and never expose `0.0.0.0` without allowlists + strong token + read auth on public VPS.
+3. Run the topology's exact verification checks (`projects list`, `service status` / `/api/health`, `token` / authenticated API probe) and report observed results.
 ```
-
-### macOS / Linux Verification
-```bash
-# 1. Confirm the active project is the user's primary repo (not the tool checkout)
-bureauhaus projects list
-
-# 2. Verify background service and /api/health
-bureauhaus service status
-
-# 3. Inspect the local auth token if authenticating an API client or browser session
-bureauhaus token
-```
-
-### Windows Verification (PowerShell 5.1 & PowerShell 7)
-
-Run the automated installer if not already configured (prompts for `-RepoPath` when omitted):
-```powershell
-# Windows PowerShell 5.1 (powershell.exe)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client all -InstallService
-
-# PowerShell 7+ (pwsh.exe)
-pwsh -NoProfile -File .\scripts\install.ps1 -RepoPath C:\Projects\my-app -Client all -InstallService
-```
-
-Verify the registered primary project, Windows Task Scheduler service (`BureauhausServer`), and local bearer token in either **PowerShell 5.1** or **PowerShell 7**:
-```powershell
-# 1. Confirm primary project registration and active (*) marker
-node .\packages\cli\dist\index.js projects list
-
-# 2. Verify Task Scheduler service and http://127.0.0.1:8767/api/health
-node .\packages\cli\dist\index.js service status
-
-# 3. Print ~/.bureauhaus/auth-token (Windows: %USERPROFILE%\.bureauhaus\auth-token)
-node .\packages\cli\dist\index.js token
-```
-
-> [!NOTE]
-> See [06-zero-touch-setup.md](06-zero-touch-setup.md) for the full multi-project and two-way feedback loop guide, and [windows-setup.md](windows-setup.md) for PowerShell 5.1 UTF-8 BOM safety and Task Scheduler details.
