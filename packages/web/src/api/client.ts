@@ -238,6 +238,19 @@ export interface ProjectsListResponse {
   projects: ProjectSummary[];
 }
 
+export interface DiscoveredWorkspaceCandidate {
+  repo_path: string;
+  name: string;
+  already_registered: boolean;
+  existing_project_id: string | null;
+  has_bureauhaus_db: boolean;
+}
+
+export interface WorkspaceDiscoveryResponse {
+  roots: string[];
+  candidates: DiscoveredWorkspaceCandidate[];
+}
+
 export interface RegisterProjectPayload {
   repo_path: string;
   name?: string | undefined;
@@ -1708,6 +1721,18 @@ export async function fetchProjects(
   return fetchJson<ProjectsListResponse>(buildUrl(apiBaseUrl, '/api/projects'), {
     token: authToken,
   });
+}
+
+export async function fetchDiscoveredProjects(
+  apiBaseUrl: string,
+  authToken?: string,
+): Promise<WorkspaceDiscoveryResponse> {
+  return fetchJson<WorkspaceDiscoveryResponse>(
+    buildUrl(apiBaseUrl, '/api/projects/discover'),
+    {
+      token: authToken,
+    },
+  );
 }
 
 export async function fetchHealthStatus(

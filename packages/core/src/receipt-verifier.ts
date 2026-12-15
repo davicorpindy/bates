@@ -2,6 +2,11 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  loadPathMappingsFromEnv,
+  translateHostToContainerPath,
+  type PathMapping,
+} from './path-mapping.js';
 import type {
   ReceiptVerificationInput,
   ReceiptVerificationResult,
@@ -15,6 +20,7 @@ const GIT_EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export interface GitReceiptVerifierOptions {
   now?: (() => Date) | undefined;
+  pathMappings?: readonly PathMapping[] | undefined;
 }
 
 interface GitExecResult {
@@ -74,15 +80,51 @@ function buildFailureResult(
   };
 }
 
+async function pathExistsOnDisk(targetPath: string): Promise<boolean> {
+  try {
+    await fs.stat(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Verifies proof-of-work receipts against a local git repository or worktree when bound,
  * and falls back to structural validation (`agent_asserted`) when no local git path is bound.
  */
 export class GitReceiptVerifier implements ReceiptVerifier {
   private readonly now: () => Date;
+  private readonly explicitPathMappings: readonly PathMapping[] | undefined;
 
   constructor(options?: GitReceiptVerifierOptions) {
     this.now = options?.now ?? (() => new Date());
+    this.explicitPathMappings = options?.pathMappings;
+  }
+
+  private async resolveGitDir(rawGitDir: string): Promise<{
+    gitDirInput: string;
+    translatedFrom?: string | undefined;
+  }> {
+    const mappings = this.explicitPathMappings ?? loadPathMappingsFromEnv();
+    const mapped = translateHostToContainerPath(rawGitDir, mappings);
+    if (mapped === null) {
+      return { gitDirInput: rawGitDir };
+    }
+
+    const [rawExists, translatedExists] = await Promise.all([
+      pathExistsOnDisk(path.resolve(rawGitDir)),
+      pathExistsOnDisk(path.resolve(mapped.translated)),
+    ]);
+
+    if (!rawExists || translatedExists) {
+      return {
+        gitDirInput: mapped.translated,
+        translatedFrom: rawGitDir,
+      };
+    }
+
+    return { gitDirInput: rawGitDir };
   }
 
   async verify(input: ReceiptVerificationInput): Promise<ReceiptVerificationResult> {
@@ -95,14 +137,14 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     const submittedDiffstat =
       typeof submission.diffstat === 'string' ? submission.diffstat.trim() : '';
 
-    const gitDir =
+    const rawGitDir =
       normalizeOptionalString(input.worktree_path) ??
       normalizeOptionalString(submission.worktree_path) ??
       normalizeOptionalString(card.worktree_path) ??
       normalizeOptionalString(input.repo_path) ??
       normalizeOptionalString(submission.repo_path);
 
-    if (!gitDir) {
+    if (!rawGitDir) {
       return this.verifyAgentAsserted(
         submittedBranch,
         rawShas,
@@ -112,8 +154,11 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       );
     }
 
+    const resolved = await this.resolveGitDir(rawGitDir);
+
     return this.verifyAgainstLocalGit(
-      gitDir,
+      resolved.gitDirInput,
+      resolved.translatedFrom,
       submittedBranch,
       rawShas,
       submittedDiffstat,
@@ -203,6 +248,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
 
   private async verifyAgainstLocalGit(
     gitDirInput: string,
+    translatedFrom: string | undefined,
     submittedBranch: string,
     commitShas: string[],
     submittedDiffstat: string,
@@ -210,6 +256,13 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     testExitCode: number,
   ): Promise<ReceiptVerificationResult> {
     const gitDir = path.resolve(gitDirInput);
+    const mappingDetails =
+      translatedFrom !== undefined
+        ? {
+            translated_from: translatedFrom,
+            resolved_git_dir: gitDir,
+          }
+        : {};
 
     try {
       const stat = await fs.stat(gitDir);
@@ -220,7 +273,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
           commitShas,
           submittedDiffstat,
           `Git path is not a directory: ${gitDir}`,
-          { git_dir: gitDir, reason: 'not_a_directory' },
+          { git_dir: gitDir, ...mappingDetails, reason: 'not_a_directory' },
         );
       }
     } catch {
@@ -230,7 +283,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         commitShas,
         submittedDiffstat,
         `Git directory does not exist: ${gitDir}`,
-        { git_dir: gitDir, reason: 'missing_directory' },
+        { git_dir: gitDir, ...mappingDetails, reason: 'missing_directory' },
       );
     }
 
@@ -242,7 +295,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         commitShas,
         submittedDiffstat,
         `Path is not a git repository: ${gitDir}`,
-        { git_dir: gitDir, reason: 'not_a_git_repo', git_error: repoCheck.stderr },
+        { git_dir: gitDir, ...mappingDetails, reason: 'not_a_git_repo', git_error: repoCheck.stderr },
       );
     }
 
@@ -253,7 +306,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         commitShas,
         submittedDiffstat,
         'Receipt commit_shas must be non-empty when verifying against a local git repo',
-        { git_dir: gitDir, reason: 'empty_commit_shas' },
+        { git_dir: gitDir, ...mappingDetails, reason: 'empty_commit_shas' },
       );
     }
 
@@ -266,7 +319,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
           commitShas,
           submittedDiffstat,
           `Malformed commit SHA "${sha}"`,
-          { git_dir: gitDir, reason: 'malformed_commit_sha', invalid_sha: sha },
+          { git_dir: gitDir, ...mappingDetails, reason: 'malformed_commit_sha', invalid_sha: sha },
         );
       }
 
@@ -280,6 +333,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
           `Commit SHA "${sha}" does not exist in repository ${gitDir}`,
           {
             git_dir: gitDir,
+            ...mappingDetails,
             reason: 'commit_not_found',
             invalid_sha: sha,
             git_error: verifyRes.stderr,
@@ -300,7 +354,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         resolvedShas,
         submittedDiffstat,
         'Unable to determine branch from submission or git HEAD',
-        { git_dir: gitDir, reason: 'missing_branch' },
+        { git_dir: gitDir, ...mappingDetails, reason: 'missing_branch' },
       );
     }
 
@@ -311,7 +365,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         resolvedShas,
         submittedDiffstat,
         'Receipt test_command must be a non-empty string',
-        { git_dir: gitDir, reason: 'missing_test_command' },
+        { git_dir: gitDir, ...mappingDetails, reason: 'missing_test_command' },
       );
     }
 
@@ -322,7 +376,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         resolvedShas,
         submittedDiffstat,
         'Receipt test_exit_code must be an integer',
-        { git_dir: gitDir, reason: 'invalid_test_exit_code' },
+        { git_dir: gitDir, ...mappingDetails, reason: 'invalid_test_exit_code' },
       );
     }
 
@@ -337,6 +391,7 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       diffstat,
       verification_details: {
         git_dir: gitDir,
+        ...mappingDetails,
         head_branch: headBranch || null,
         submitted_branch: submittedBranch || null,
         submitted_shas: commitShas,

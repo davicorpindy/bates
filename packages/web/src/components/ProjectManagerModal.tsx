@@ -18,9 +18,12 @@ import {
 } from 'lucide-react';
 import {
   ApiRequestError,
+  type DiscoveredWorkspaceCandidate,
   type ProjectDetailsResponse,
   type ProjectSummary,
   type SyncProjectInstructionsResponse,
+  type WorkspaceDiscoveryResponse,
+  fetchDiscoveredProjects,
   fetchProjectDetails,
   registerProjectOnServer,
   removeProjectOnServer,
@@ -57,6 +60,7 @@ export interface ProjectManagerModalProps {
   onToast?: ((kind: 'error' | 'info', text: string) => void) | undefined;
   initialSelectedProjectId?: string | null | undefined;
   initialDetails?: ProjectDetailsResponse | null | undefined;
+  initialDiscovery?: WorkspaceDiscoveryResponse | null | undefined;
   initialShowAddForm?: boolean | undefined;
 }
 
@@ -112,6 +116,7 @@ export function ProjectManagerModal({
   onToast,
   initialSelectedProjectId,
   initialDetails = null,
+  initialDiscovery = null,
   initialShowAddForm = false,
 }: ProjectManagerModalProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
@@ -120,6 +125,12 @@ export function ProjectManagerModal({
   const [details, setDetails] = useState<ProjectDetailsResponse | null>(initialDetails);
   const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
   const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [discovery, setDiscovery] = useState<WorkspaceDiscoveryResponse | null>(
+    initialDiscovery,
+  );
+  const [registeringCandidatePath, setRegisteringCandidatePath] = useState<string | null>(
+    null,
+  );
 
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string>('');
@@ -180,6 +191,24 @@ export function ProjectManagerModal({
     },
     [apiBaseUrl, authToken],
   );
+
+  const loadDiscovery = useCallback(async () => {
+    try {
+      const fetched = await fetchDiscoveredProjects(apiBaseUrl, authToken);
+      setDiscovery(fetched);
+    } catch {
+      // Discovery is best-effort; keep modal functional if unavailable
+    }
+  }, [apiBaseUrl, authToken]);
+
+  useEffect(() => {
+    if (initialDiscovery !== null && discovery === initialDiscovery) {
+      return;
+    }
+    void loadDiscovery();
+    // Refresh discovery when project list changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadDiscovery, projects.length]);
 
   useEffect(() => {
     if (!selectedProjectId) {
@@ -371,6 +400,42 @@ export function ProjectManagerModal({
       }
     } finally {
       setAddingProject(false);
+    }
+  };
+
+  const handleRegisterDiscovered = async (
+    candidate: DiscoveredWorkspaceCandidate,
+  ) => {
+    if (registeringCandidatePath !== null) {
+      return;
+    }
+    setRegisteringCandidatePath(candidate.repo_path);
+    setActionError(null);
+    try {
+      const added = await executeWithAuthRecovery(
+        (token) =>
+          registerProjectOnServer(apiBaseUrl, token, {
+            repo_path: candidate.repo_path,
+            name: candidate.name,
+            auto_init: true,
+            activate: true,
+          }),
+        {
+          authPromptNotice: 'Enter your Bureauhaus Bearer token to register a project.',
+        },
+      );
+      setSelectedProjectId(added.project.id);
+      await onProjectsChanged(added.project.id);
+      await Promise.all([loadDetails(added.project.id), loadDiscovery()]);
+      onToast?.('info', `Added & activated project ${added.project.name}`);
+    } catch (err) {
+      if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+        const msg = getErrorMessage(err, 'Failed to register discovered repository');
+        setActionError(msg);
+        onToast?.('error', msg);
+      }
+    } finally {
+      setRegisteringCandidatePath(null);
     }
   };
 
@@ -659,6 +724,86 @@ export function ProjectManagerModal({
                   );
                 })}
               </ul>
+            )}
+
+            {discovery && discovery.roots.length > 0 && (
+              <div
+                aria-label="Discover Mounted Repos"
+                className="mt-4 border-t border-[var(--bh-border-hairline)] pt-3"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--bh-text-muted)]">
+                    Discover Mounted Repos
+                  </span>
+                  <span
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--bh-text-secondary)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {String(discovery.candidates.length)}
+                  </span>
+                </div>
+                {discovery.candidates.length === 0 ? (
+                  <div className="rounded border border-dashed border-[var(--bh-border-hairline)] px-3 py-2.5 text-[11px] text-[var(--bh-text-muted)]">
+                    No repositories found in {discovery.roots.join(', ')}.
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {discovery.candidates.map((candidate) => {
+                      const isRegistering =
+                        registeringCandidatePath === candidate.repo_path;
+                      return (
+                        <li
+                          key={candidate.repo_path}
+                          className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-[var(--bh-text-primary)]">
+                              {candidate.name}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {candidate.has_bureauhaus_db && (
+                                <span
+                                  className="rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] px-1.5 py-0.5 text-[9px] text-[#e0a63e]"
+                                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                                >
+                                  DB
+                                </span>
+                              )}
+                              {candidate.already_registered ? (
+                                <span
+                                  className="rounded border border-[rgba(43,179,163,0.4)] bg-[rgba(43,179,163,0.12)] px-1.5 py-0.5 text-[9px] font-medium text-[#2bb3a3]"
+                                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                                >
+                                  Registered
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRegisterDiscovered(candidate)
+                                  }
+                                  disabled={registeringCandidatePath !== null}
+                                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] px-2 py-0.5 text-[10px] font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
+                                >
+                                  <FolderPlus className="h-2.5 w-2.5" />
+                                  {isRegistering ? 'Registering...' : 'Register'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            className="mt-1 truncate text-[10px] text-[var(--bh-text-muted)]"
+                            style={{ fontFamily: 'var(--bh-font-mono)' }}
+                            title={candidate.repo_path}
+                          >
+                            {candidate.repo_path}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
           </aside>
 

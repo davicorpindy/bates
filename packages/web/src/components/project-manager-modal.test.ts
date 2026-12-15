@@ -1,7 +1,12 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import type { ProjectDetailsResponse, ProjectSummary } from '../api/client.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  type ProjectDetailsResponse,
+  type ProjectSummary,
+  type WorkspaceDiscoveryResponse,
+  fetchDiscoveredProjects,
+} from '../api/client.js';
 import {
   PROJECT_DETAIL_COLUMNS,
   ProjectManagerModal,
@@ -132,5 +137,101 @@ describe('ProjectManagerModal', () => {
     expect(html).toContain('aria-label="Remove Bureauhaus Core"');
     expect(html).toContain('disabled=""');
     expect(html).toContain('Cannot remove the only registered project');
+  });
+
+  it('renders Discover Mounted Repos candidates when discovery has roots and candidates, and hides it when roots are empty', () => {
+    const discovery: WorkspaceDiscoveryResponse = {
+      roots: ['/workspaces'],
+      candidates: [
+        {
+          repo_path: '/workspaces/bureauhaus',
+          name: 'Bureauhaus Core',
+          already_registered: true,
+          existing_project_id: 'bureauhaus',
+          has_bureauhaus_db: true,
+        },
+        {
+          repo_path: '/workspaces/new-app',
+          name: 'new-app',
+          already_registered: false,
+          existing_project_id: null,
+          has_bureauhaus_db: false,
+        },
+      ],
+    };
+
+    const htmlWithCandidates = renderToStaticMarkup(
+      createElement(ProjectManagerModal, {
+        projects: DEMO_PROJECTS,
+        activeProjectId: 'bureauhaus',
+        apiBaseUrl: 'http://127.0.0.1:8767',
+        authToken: 'test-token',
+        executeWithAuthRecovery: noopAuthRecovery,
+        onClose: () => undefined,
+        onSwitchProject: () => undefined,
+        onProjectsChanged: () => undefined,
+        initialSelectedProjectId: 'bureauhaus',
+        initialDetails: DEMO_DETAILS,
+        initialDiscovery: discovery,
+      }),
+    );
+
+    expect(htmlWithCandidates).toContain('Discover Mounted Repos');
+    expect(htmlWithCandidates).toContain('/workspaces/new-app');
+    expect(htmlWithCandidates).toContain('new-app');
+    expect(htmlWithCandidates).toContain('Register');
+    expect(htmlWithCandidates).toContain('Registered');
+    expect(htmlWithCandidates).toContain('DB');
+
+    const htmlHidden = renderToStaticMarkup(
+      createElement(ProjectManagerModal, {
+        projects: DEMO_PROJECTS,
+        activeProjectId: 'bureauhaus',
+        apiBaseUrl: 'http://127.0.0.1:8767',
+        authToken: 'test-token',
+        executeWithAuthRecovery: noopAuthRecovery,
+        onClose: () => undefined,
+        onSwitchProject: () => undefined,
+        onProjectsChanged: () => undefined,
+        initialSelectedProjectId: 'bureauhaus',
+        initialDetails: DEMO_DETAILS,
+        initialDiscovery: { roots: [], candidates: [] },
+      }),
+    );
+
+    expect(htmlHidden).not.toContain('Discover Mounted Repos');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fetchDiscoveredProjects calls GET /api/projects/discover with bearer token', async () => {
+    const payload: WorkspaceDiscoveryResponse = {
+      roots: ['/workspaces'],
+      candidates: [
+        {
+          repo_path: '/workspaces/demo',
+          name: 'demo',
+          already_registered: false,
+          existing_project_id: null,
+          has_bureauhaus_db: false,
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchDiscoveredProjects('http://127.0.0.1:8767', 'secret-tok');
+    expect(res).toEqual(payload);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://127.0.0.1:8767/api/projects/discover');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer secret-tok');
   });
 });

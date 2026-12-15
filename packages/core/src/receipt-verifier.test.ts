@@ -227,4 +227,50 @@ describe('@bureauhaus/core GitReceiptVerifier', () => {
     expect(malformedRes.verification_mode).toBe('agent_asserted');
     expect(malformedRes.verified_at).toBeNull();
   });
+
+  it('translates host worktree_path via pathMappings to a simulated container git repo', async () => {
+    const containerRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'bureauhaus-container-ws-'),
+    );
+    tempDirs.push(containerRoot);
+    const containerRepo = path.join(containerRoot, 'my-project');
+    fs.mkdirSync(containerRepo, { recursive: true });
+
+    git(containerRepo, ['init', '-b', 'feat/container-map']);
+    fs.writeFileSync(path.join(containerRepo, 'app.ts'), 'export const ok = 1;\n', 'utf8');
+    git(containerRepo, ['add', 'app.ts']);
+    git(containerRepo, ['commit', '-m', 'container commit']);
+    const sha = git(containerRepo, ['rev-parse', 'HEAD']);
+
+    const hostWorktreePath = '/Users/host-operator/Projects/my-project';
+    const verifier = new GitReceiptVerifier({
+      pathMappings: [
+        {
+          hostPrefix: '/Users/host-operator/Projects',
+          containerPrefix: containerRoot,
+        },
+      ],
+    });
+
+    const result = await verifier.verify({
+      card: makeCard({ worktree_path: hostWorktreePath }),
+      submission: {
+        branch: 'feat/container-map',
+        commit_shas: [sha],
+        worktree_path: hostWorktreePath,
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+      },
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.verification_mode).toBe('verified');
+    expect(result.branch).toBe('feat/container-map');
+    expect(result.commit_shas).toEqual([sha]);
+    expect(result.verification_details).toMatchObject({
+      git_dir: path.resolve(containerRepo),
+      translated_from: hostWorktreePath,
+      resolved_git_dir: path.resolve(containerRepo),
+    });
+  });
 });
