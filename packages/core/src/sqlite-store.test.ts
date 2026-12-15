@@ -1668,4 +1668,87 @@ describe('SqliteStore', () => {
       await store.close();
     }
   });
+
+  it('passes board_meta.config_json.remote_git through SqliteStore to GitReceiptVerifier for verified_remote receipts', async () => {
+    const fixedNow = new Date('2026-12-15T16:45:00.000Z');
+    const commitSha = '1234567890abcdef1234567890abcdef12345678';
+    const token = 'ghp_store_remote_secret_abc';
+    const fetchMock: typeof fetch = async (url, init) => {
+      expect(String(url)).toBe(
+        `https://api.github.com/repos/acme/widgets/commits/${commitSha}`,
+      );
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+        `Bearer ${token}`,
+      );
+      return new Response(
+        JSON.stringify({
+          sha: commitSha,
+          stats: { total: 3, additions: 3, deletions: 0 },
+          files: [{ filename: 'src/widget.ts' }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const verifier = new GitReceiptVerifier({
+      now: () => fixedNow,
+      remoteGit: {
+        fetchFn: fetchMock,
+      },
+    });
+    const store = new SqliteStore(':memory:', {
+      receipt_verifier: verifier,
+      now: () => fixedNow,
+    });
+
+    try {
+      await store.upsertBoardMeta(
+        {
+          name: 'Remote Board',
+          config_json: JSON.stringify({
+            receipt_policy: {
+              allowed_modes: ['verified', 'verified_remote'],
+            },
+            remote_git: {
+              github_repo: 'acme/widgets',
+              github_token: token,
+            },
+          }),
+        },
+        USER_ACTOR,
+      );
+
+      await store.createCard(
+        { id: 'c_remote_1', title: 'Remote git card', column: 'ready' },
+        USER_ACTOR,
+      );
+      const claim = await store.claimCard(
+        { card_id: 'c_remote_1', agent_id: 'a1', session_id: 's1' },
+        agentActor('a1', 's1'),
+      );
+
+      const completed = await store.completeCard(
+        {
+          card_id: 'c_remote_1',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim.lease_token,
+          receipt: {
+            branch: 'feat/widget',
+            commit_shas: [commitSha],
+            test_command: 'npm run test:run',
+            test_exit_code: 0,
+          },
+        },
+        agentActor('a1', 's1'),
+      );
+
+      expect(completed.column).toBe('done');
+      expect(completed.receipt.verification_mode).toBe('verified_remote');
+      expect(completed.receipt.diffstat).toBe('1 file changed, 3 insertions(+)');
+      expect(JSON.stringify(completed.receipt)).not.toContain(token);
+    } finally {
+      await store.close();
+    }
+  });
 });

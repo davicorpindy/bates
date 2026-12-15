@@ -1132,4 +1132,116 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       await storeMain.close();
     }
   });
+
+  it('propagates BUREAUHAUS_MIRRORS_DIR, BUREAUHAUS_GITHUB_TOKEN, and BUREAUHAUS_ATTESTATION_SECRET into opened child project stores', async () => {
+    const dir = await makeTempDir('bureauhaus-pm-remote-env-');
+    const registryPath = path.join(dir, 'projects.json');
+    const mainRepo = path.join(dir, 'main-repo');
+    const childRepo = path.join(dir, 'child-repo');
+    const mirrorsDir = path.join(dir, 'mirrors');
+    await fs.mkdir(mainRepo, { recursive: true });
+    await fs.mkdir(childRepo, { recursive: true });
+
+    const prevMirrors = process.env.BUREAUHAUS_MIRRORS_DIR;
+    const prevGithubToken = process.env.BUREAUHAUS_GITHUB_TOKEN;
+    const prevAttestation = process.env.BUREAUHAUS_ATTESTATION_SECRET;
+    process.env.BUREAUHAUS_MIRRORS_DIR = mirrorsDir;
+    process.env.BUREAUHAUS_GITHUB_TOKEN = 'ghp_pm_env_secret_123';
+    process.env.BUREAUHAUS_ATTESTATION_SECRET = 'pm-env-attestation-secret';
+
+    const dbMain = path.join(mainRepo, '.bureauhaus', 'bureauhaus.db');
+    const storeMain = new SqliteStore(dbMain, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+
+    const manager = new ProjectStoreManager({
+      store: storeMain,
+      artifactsDir: path.join(mainRepo, '.bureauhaus', 'artifacts'),
+      maxArtifactBytes: 1024 * 1024,
+      defaultActor: { actor_type: 'user', actor_id: 'operator' },
+      enableProjectRegistry: true,
+      projectsRegistryPath: registryPath,
+      defaultProjectId: 'main-repo',
+      defaultProjectName: 'Main Repo',
+      defaultRepoPath: mainRepo,
+      defaultDbPath: dbMain,
+    });
+
+    try {
+      const added = await manager.addProject({
+        repo_path: childRepo,
+        activate: true,
+      });
+
+      // Clear env after ProjectStoreManager construction to verify options were captured into child store verifier
+      delete process.env.BUREAUHAUS_MIRRORS_DIR;
+      delete process.env.BUREAUHAUS_GITHUB_TOKEN;
+      delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+
+      const childCtx = manager.listContexts().find((ctx) => ctx.id === added.project.id);
+      expect(childCtx).toBeDefined();
+
+      const sha = '0123456789abcdef0123456789abcdef01234567';
+      await childCtx!.store.createCard(
+        { id: 'c_pm_att', title: 'Attested card', column: 'ready' },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+      const claim = await childCtx!.store.claimCard(
+        { card_id: 'c_pm_att', agent_id: 'a1', session_id: 's1' },
+        { actor_type: 'agent', actor_id: 'a1', session_id: 's1' },
+      );
+
+      const { signClientAttestation } = await import('@bureauhaus/core');
+      const attestation = signClientAttestation(
+        {
+          mode: 'client_attested',
+          branch: 'feat/pm-env',
+          commit_shas: [sha],
+          diffstat: '1 file changed',
+          verified_at: new Date().toISOString(),
+          nonce: 'pm-env-nonce-1',
+        },
+        'pm-env-attestation-secret',
+      );
+
+      const completed = await childCtx!.store.completeCard(
+        {
+          card_id: 'c_pm_att',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim.lease_token,
+          receipt: {
+            branch: 'feat/pm-env',
+            commit_shas: [sha],
+            diffstat: '1 file changed',
+            test_command: 'npm run test:run',
+            test_exit_code: 0,
+            attestation,
+          },
+        },
+        { actor_type: 'agent', actor_id: 'a1', session_id: 's1' },
+      );
+
+      expect(completed.receipt.verification_mode).toBe('client_attested');
+    } finally {
+      if (prevMirrors === undefined) {
+        delete process.env.BUREAUHAUS_MIRRORS_DIR;
+      } else {
+        process.env.BUREAUHAUS_MIRRORS_DIR = prevMirrors;
+      }
+      if (prevGithubToken === undefined) {
+        delete process.env.BUREAUHAUS_GITHUB_TOKEN;
+      } else {
+        process.env.BUREAUHAUS_GITHUB_TOKEN = prevGithubToken;
+      }
+      if (prevAttestation === undefined) {
+        delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+      } else {
+        process.env.BUREAUHAUS_ATTESTATION_SECRET = prevAttestation;
+      }
+      await manager.close();
+      await storeMain.close();
+    }
+  });
 });

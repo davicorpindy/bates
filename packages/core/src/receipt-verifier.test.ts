@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { signClientAttestation } from './receipt-attestation.js';
 import { GitReceiptVerifier } from './receipt-verifier.js';
@@ -458,5 +459,96 @@ describe('@bureauhaus/core GitReceiptVerifier', () => {
       translated_from: hostWorktreePath,
       resolved_git_dir: path.resolve(containerRepo),
     });
+  });
+
+  it('falls back to verified_remote when no local git dir resolves, while preferring local verified and client_attested', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bureauhaus-remote-fallback-'));
+    tempDirs.push(root);
+    const bareDir = path.join(root, 'remote.git');
+    const workDir = path.join(root, 'work');
+    const mirrorsDir = path.join(root, 'mirrors');
+    fs.mkdirSync(bareDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+
+    git(bareDir, ['init', '--bare', '-b', 'main']);
+    git(workDir, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(workDir, 'app.ts'), 'export const remote = 1;\n', 'utf8');
+    git(workDir, ['add', 'app.ts']);
+    git(workDir, ['commit', '-m', 'remote commit']);
+    const sha = git(workDir, ['rev-parse', 'HEAD']);
+    git(workDir, ['remote', 'add', 'origin', bareDir]);
+    git(workDir, ['push', '-u', 'origin', 'main']);
+
+    const fixedDate = new Date('2026-12-15T16:30:00.000Z');
+    const secret = 'fallback-attestation-secret';
+    const verifier = new GitReceiptVerifier({
+      now: () => fixedDate,
+      attestationSecret: secret,
+      remoteGit: {
+        remoteUrl: pathToFileURL(bareDir).toString(),
+        mirrorsDir,
+        projectSlug: 'fallback-proj',
+        allowFileProtocolForTests: true,
+      },
+    });
+
+    // 1. No local git path (or non-existent host worktree path) + no attestation -> verified_remote
+    const remoteRes = await verifier.verify({
+      card: makeCard({ worktree_path: '/nonexistent/host/worktree' }),
+      submission: {
+        branch: 'main',
+        commit_shas: [sha],
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+      },
+    });
+    expect(remoteRes.valid).toBe(true);
+    expect(remoteRes.verification_mode).toBe('verified_remote');
+    expect(remoteRes.commit_shas).toEqual([sha]);
+    expect(remoteRes.verification_details).toMatchObject({
+      remote_source: 'git_mirror',
+      resolved_shas: [sha],
+    });
+
+    // 2. Non-existent local git path + valid attestation -> client_attested takes precedence over verified_remote
+    const attestation = signClientAttestation(
+      {
+        mode: 'client_attested',
+        branch: 'main',
+        commit_shas: [sha],
+        diffstat: '1 file changed, 1 insertion(+)',
+        verified_at: '2026-12-15T16:29:00.000Z',
+        nonce: 'nonce-remote-vs-attested',
+      },
+      secret,
+    );
+    const attestedRes = await verifier.verify({
+      card: makeCard({ worktree_path: '/nonexistent/host/worktree' }),
+      submission: {
+        branch: 'main',
+        commit_shas: [sha],
+        diffstat: '1 file changed, 1 insertion(+)',
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(attestedRes.valid).toBe(true);
+    expect(attestedRes.verification_mode).toBe('client_attested');
+
+    // 3. Existing local git path -> verified takes precedence over both attestation and remote
+    const localRes = await verifier.verify({
+      card: makeCard({ worktree_path: workDir }),
+      submission: {
+        branch: 'main',
+        commit_shas: [sha],
+        diffstat: '1 file changed, 1 insertion(+)',
+        test_command: 'npm run test:run',
+        test_exit_code: 0,
+        attestation,
+      },
+    });
+    expect(localRes.valid).toBe(true);
+    expect(localRes.verification_mode).toBe('verified');
   });
 });

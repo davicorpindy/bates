@@ -12,11 +12,14 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   inferProjectName,
+  loadPathMappingsFromEnv,
   loadProjectsRegistry,
   registerProject,
   resolveProjectsRegistryPath,
   type ActorContext,
+  type GitReceiptVerifierOptions,
   type ProjectEntry,
+  type RemoteGitConfig,
 } from '@bureauhaus/core';
 import {
   BUREAUHAUS_EXPORT_VERSION,
@@ -135,10 +138,42 @@ const HELP_TEXT = [
   '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BUREAUHAUS_REQUIRE_AUTH_READ)',
 ].join('\n');
 
+function resolveVerifierOptionsFromEnv(): GitReceiptVerifierOptions | undefined {
+  const pathMappings = loadPathMappingsFromEnv();
+  const attestationSecret = process.env.BUREAUHAUS_ATTESTATION_SECRET?.trim() || undefined;
+  const mirrorsDir = process.env.BUREAUHAUS_MIRRORS_DIR?.trim() || undefined;
+  const githubToken =
+    process.env.BUREAUHAUS_GITHUB_TOKEN?.trim() ||
+    process.env.GITHUB_TOKEN?.trim() ||
+    undefined;
+
+  const remoteGit: RemoteGitConfig | undefined =
+    mirrorsDir !== undefined || githubToken !== undefined
+      ? {
+          ...(mirrorsDir !== undefined ? { mirrorsDir } : {}),
+          ...(githubToken !== undefined ? { githubToken } : {}),
+        }
+      : undefined;
+
+  if (
+    pathMappings.length === 0 &&
+    attestationSecret === undefined &&
+    remoteGit === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(pathMappings.length > 0 ? { pathMappings } : {}),
+    ...(attestationSecret !== undefined ? { attestationSecret } : {}),
+    ...(remoteGit !== undefined ? { remoteGit } : {}),
+  };
+}
+
 function openStore(dbPath: string): SqliteStore {
   return new SqliteStore(dbPath, {
     dag_engine: new DefaultDagEngine(),
-    receipt_verifier: new GitReceiptVerifier(),
+    receipt_verifier: new GitReceiptVerifier(resolveVerifierOptionsFromEnv()),
     policy_evaluator: new DefaultPolicyEvaluator(),
   });
 }
@@ -424,6 +459,7 @@ async function runServe(
     }
   }
 
+  const verifierEnvOptions = resolveVerifierOptionsFromEnv();
   server = createBureauhausServer({
     store,
     artifactsDir,
@@ -452,6 +488,9 @@ async function runServe(
     defaultProjectName: registeredProject?.name,
     defaultRepoPath: registeredProject?.repo_path,
     defaultDbPath: registeredProject?.db_path,
+    pathMappings: verifierEnvOptions?.pathMappings,
+    attestationSecret: verifierEnvOptions?.attestationSecret,
+    remoteGit: verifierEnvOptions?.remoteGit,
     onShutdown: triggerShutdown,
   });
 

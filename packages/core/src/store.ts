@@ -1,4 +1,5 @@
 import type { ErrorCode } from './errors.js';
+import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
   ActorContext,
   AgentIdentity,
@@ -101,6 +102,7 @@ export interface ReceiptVerificationInput {
   submission: ReceiptSubmission;
   repo_path?: string | undefined;
   worktree_path?: string | undefined;
+  remote_git?: RemoteGitConfig | undefined;
 }
 
 export interface ReceiptVerificationResult {

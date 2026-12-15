@@ -17,9 +17,11 @@ import {
   unregisterProject,
   type ActorContext,
   type ColumnCounts,
+  type GitReceiptVerifierOptions,
   type PathMapping,
   type ProjectEntry,
   type ProjectsRegistry,
+  type RemoteGitConfig,
   type Store,
 } from '@bureauhaus/core';
 import {
@@ -324,6 +326,8 @@ export interface ProjectStoreManagerOptions {
   mcpHandlerFactory?: ProjectMcpHandlerFactory | undefined;
   pathMappings?: readonly PathMapping[] | undefined;
   workspaceRoots?: string[] | undefined;
+  attestationSecret?: string | undefined;
+  remoteGit?: RemoteGitConfig | undefined;
 }
 
 function normalizeOptional(value: string | undefined): string | undefined {
@@ -331,15 +335,55 @@ function normalizeOptional(value: string | undefined): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
+function resolveProjectVerifierOptions(options: {
+  pathMappings?: readonly PathMapping[] | undefined;
+  attestationSecret?: string | undefined;
+  remoteGit?: RemoteGitConfig | undefined;
+}): GitReceiptVerifierOptions | undefined {
+  const pathMappings = options.pathMappings ?? loadPathMappingsFromEnv();
+  const attestationSecret =
+    options.attestationSecret !== undefined
+      ? normalizeOptional(options.attestationSecret)
+      : normalizeOptional(process.env.BUREAUHAUS_ATTESTATION_SECRET);
+  const mirrorsDir =
+    normalizeOptional(options.remoteGit?.mirrorsDir) ??
+    normalizeOptional(process.env.BUREAUHAUS_MIRRORS_DIR);
+  const githubToken =
+    normalizeOptional(options.remoteGit?.githubToken) ??
+    normalizeOptional(process.env.BUREAUHAUS_GITHUB_TOKEN) ??
+    normalizeOptional(process.env.GITHUB_TOKEN);
+
+  const remoteGit: RemoteGitConfig | undefined =
+    options.remoteGit !== undefined || mirrorsDir !== undefined || githubToken !== undefined
+      ? {
+          ...options.remoteGit,
+          ...(mirrorsDir !== undefined ? { mirrorsDir } : {}),
+          ...(githubToken !== undefined ? { githubToken } : {}),
+        }
+      : undefined;
+
+  if (
+    pathMappings.length === 0 &&
+    attestationSecret === undefined &&
+    remoteGit === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(pathMappings.length > 0 ? { pathMappings } : {}),
+    ...(attestationSecret !== undefined ? { attestationSecret } : {}),
+    ...(remoteGit !== undefined ? { remoteGit } : {}),
+  };
+}
+
 function openSqliteProjectStore(
   dbPath: string,
-  pathMappings?: readonly PathMapping[],
+  verifierOptions?: GitReceiptVerifierOptions,
 ): SqliteStore {
   return new SqliteStore(dbPath, {
     dag_engine: new DefaultDagEngine(),
-    receipt_verifier: new GitReceiptVerifier(
-      pathMappings !== undefined ? { pathMappings } : undefined,
-    ),
+    receipt_verifier: new GitReceiptVerifier(verifierOptions),
     policy_evaluator: new DefaultPolicyEvaluator(),
   });
 }
@@ -408,6 +452,7 @@ export class ProjectStoreManager {
   private readonly mcpHandlerFactory: ProjectMcpHandlerFactory | undefined;
   private readonly pathMappings: readonly PathMapping[] | undefined;
   private readonly workspaceRoots: string[] | undefined;
+  private readonly verifierOptions: GitReceiptVerifierOptions | undefined;
   private defaultSeeded = false;
   private lastRegistrySignature: string | null = null;
   private lastRegistryProjectsKey: string | null = null;
@@ -436,6 +481,11 @@ export class ProjectStoreManager {
     this.mcpHandlerFactory = options.mcpHandlerFactory;
     this.pathMappings = options.pathMappings;
     this.workspaceRoots = options.workspaceRoots;
+    this.verifierOptions = resolveProjectVerifierOptions({
+      pathMappings: options.pathMappings,
+      attestationSecret: options.attestationSecret,
+      remoteGit: options.remoteGit,
+    });
 
     const explicitRepoPath = normalizeOptional(options.defaultRepoPath);
     this.hasExplicitDefaultRepo = explicitRepoPath !== undefined;
@@ -810,7 +860,7 @@ export class ProjectStoreManager {
 
   private async createChildContext(entry: ProjectEntry): Promise<ProjectContext> {
     await fs.mkdir(entry.artifacts_dir, { recursive: true });
-    const store = openSqliteProjectStore(entry.db_path, this.pathMappings);
+    const store = openSqliteProjectStore(entry.db_path, this.verifierOptions);
     return this.createProjectContext({
       id: entry.id,
       name: entry.name,
@@ -1060,7 +1110,7 @@ export class ProjectStoreManager {
     }
 
     await fs.mkdir(artifactsDir, { recursive: true });
-    const store = openSqliteProjectStore(dbPath, this.pathMappings);
+    const store = openSqliteProjectStore(dbPath, this.verifierOptions);
     try {
       if (input.auto_init !== false) {
         const meta = await store.getBoardMeta();
@@ -1291,7 +1341,7 @@ export class ProjectStoreManager {
       activeAgentCount = snapshot.active_agents.length;
       pendingDecisionCount = snapshot.pending_decisions?.length ?? 0;
     } else if (dbExists) {
-      const transientStore = openSqliteProjectStore(entry.db_path, this.pathMappings);
+      const transientStore = openSqliteProjectStore(entry.db_path, this.verifierOptions);
       try {
         const snapshot = await transientStore.getBoardSnapshot();
         cardCounts = snapshot.counts;

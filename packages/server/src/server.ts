@@ -31,6 +31,7 @@ import {
   type EventRecord,
   type ListCardsFilter,
   type PathMapping,
+  type RemoteGitConfig,
   type Store,
   type UpdateCardInput,
   type WorkMetricsFilter,
@@ -121,6 +122,8 @@ export interface BureauhausServerOptions {
   defaultDbPath?: string | undefined;
   pathMappings?: readonly PathMapping[] | undefined;
   workspaceRoots?: string[] | undefined;
+  attestationSecret?: string | undefined;
+  remoteGit?: RemoteGitConfig | undefined;
 }
 
 export interface BureauhausServerAddress {
@@ -874,6 +877,8 @@ export function createBureauhausServer(
     mcpHandlerFactory: options.mcpHandlerFactory,
     pathMappings: options.pathMappings,
     workspaceRoots: options.workspaceRoots,
+    attestationSecret: options.attestationSecret,
+    remoteGit: options.remoteGit,
   });
 
   let boundPort: number | null = null;

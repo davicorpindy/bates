@@ -25,7 +25,9 @@ import {
   EVENT_TYPES,
   ReceiptSubmissionSchema,
   ReceiptTrustPolicySchema,
+  RemoteGitBoardConfigSchema,
 } from './schemas.js';
+import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
   AddDependencyInput,
   AdmissionAction,
@@ -770,7 +772,7 @@ export class SqliteStore implements Store {
     }
   }
 
-  private getReceiptTrustPolicySync(): ReceiptTrustPolicy | null {
+  private readBoardConfigObjectSync(context: string): Record<string, unknown> | null {
     const row = this.db
       .prepare('SELECT config_json FROM board_meta ORDER BY created_at ASC LIMIT 1')
       .get() as { config_json: string } | undefined;
@@ -781,18 +783,20 @@ export class SqliteStore implements Store {
     try {
       parsedConfig = JSON.parse(row.config_json);
     } catch {
-      throw policyViolationError(
-        'Board config_json is invalid JSON while evaluating receipt_policy',
-      );
+      throw policyViolationError(`Board config_json is invalid JSON while ${context}`);
     }
-    if (
-      typeof parsedConfig !== 'object' ||
-      parsedConfig === null ||
-      !('receipt_policy' in parsedConfig)
-    ) {
+    if (typeof parsedConfig !== 'object' || parsedConfig === null || Array.isArray(parsedConfig)) {
       return null;
     }
-    const rawPolicy = (parsedConfig as { receipt_policy?: unknown }).receipt_policy;
+    return parsedConfig as Record<string, unknown>;
+  }
+
+  private getReceiptTrustPolicySync(): ReceiptTrustPolicy | null {
+    const parsedConfig = this.readBoardConfigObjectSync('evaluating receipt_policy');
+    if (!parsedConfig || !('receipt_policy' in parsedConfig)) {
+      return null;
+    }
+    const rawPolicy = parsedConfig.receipt_policy;
     if (rawPolicy === undefined || rawPolicy === null) {
       return null;
     }
@@ -803,6 +807,33 @@ export class SqliteStore implements Store {
       });
     }
     return parsedPolicy.data;
+  }
+
+  private getRemoteGitConfigSync(): RemoteGitConfig | undefined {
+    const parsedConfig = this.readBoardConfigObjectSync('reading remote_git config');
+    if (!parsedConfig || !('remote_git' in parsedConfig)) {
+      return undefined;
+    }
+    const rawRemote = parsedConfig.remote_git;
+    if (rawRemote === undefined || rawRemote === null) {
+      return undefined;
+    }
+    const parsedRemote = RemoteGitBoardConfigSchema.safeParse(rawRemote);
+    if (!parsedRemote.success) {
+      throw policyViolationError('Board config_json contains invalid remote_git configuration', {
+        issues: parsedRemote.error.issues,
+      });
+    }
+    const data = parsedRemote.data;
+    return {
+      remoteUrl: data.remote_url ?? data.remoteUrl,
+      mirrorsDir: data.mirrors_dir ?? data.mirrorsDir,
+      githubRepo: data.github_repo ?? data.githubRepo,
+      githubToken: data.github_token ?? data.githubToken,
+      projectSlug: data.project_slug ?? data.projectSlug,
+      verifyBranchRef: data.verify_branch_ref ?? data.verifyBranchRef,
+      timeoutMs: data.timeout_ms ?? data.timeoutMs,
+    };
   }
 
   private assertReceiptTrustPolicySync(
@@ -3196,12 +3227,14 @@ export class SqliteStore implements Store {
       }
       parsedReceipt = parsed.data;
       if (this.deps.receipt_verifier) {
+        const remoteGit = this.getRemoteGitConfigSync();
         verification = await this.deps.receipt_verifier.verify({
           card: preCard,
           submission: parsedReceipt,
           repo_path: parsedReceipt.repo_path,
           worktree_path:
             parsedReceipt.worktree_path ?? preCard.worktree_path ?? undefined,
+          ...(remoteGit !== undefined ? { remote_git: remoteGit } : {}),
         });
         if (!verification.valid) {
           throw receiptInvalidError(
@@ -3513,11 +3546,13 @@ export class SqliteStore implements Store {
 
     let verification: ReceiptVerificationResult | undefined;
     if (this.deps.receipt_verifier) {
+      const remoteGit = this.getRemoteGitConfigSync();
       verification = await this.deps.receipt_verifier.verify({
         card: preCard,
         submission,
         repo_path: submission.repo_path,
         worktree_path: submission.worktree_path ?? preCard.worktree_path ?? undefined,
+        ...(remoteGit !== undefined ? { remote_git: remoteGit } : {}),
       });
       if (!verification.valid) {
         throw receiptInvalidError(

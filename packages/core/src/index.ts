@@ -10,5 +10,6 @@ export * from './dag.js';
 export * from './fractional-index.js';
 export * from './receipt-attestation.js';
 export * from './receipt-verifier.js';
+export * from './remote-git-verifier.js';
 export * from './projects.js';
 export * from './path-mapping.js';
