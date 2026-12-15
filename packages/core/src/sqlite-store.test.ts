@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isBureauhausError } from './errors.js';
 import { applyMigrations, MIGRATIONS } from './migrations.js';
+import { signClientAttestation } from './receipt-attestation.js';
+import { GitReceiptVerifier } from './receipt-verifier.js';
 import { EVENT_TYPES } from './schemas.js';
 import { SqliteStore } from './sqlite-store.js';
 import type { PolicyEvaluator, ReceiptVerifier } from './store.js';
@@ -838,6 +840,7 @@ describe('SqliteStore', () => {
         '002_two_way_inbox',
         '003_agent_role_harness',
         '004_timing_summary_gate',
+        '005_receipt_verification_tiers',
       ]);
 
       const card = await store.getCard('c_legacy');
@@ -1520,6 +1523,147 @@ describe('SqliteStore', () => {
         agentActor('ui-engineer', 's2'),
       );
       expect(webClaim.column).toBe('in_progress');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('enforces board_meta.config_json receipt_policy on completeCard and requestReview with POLICY_VIOLATION', async () => {
+    const secret = 'store-attestation-secret';
+    const fixedNow = new Date('2026-12-15T12:00:00.000Z');
+    const verifier = new GitReceiptVerifier({
+      now: () => fixedNow,
+      attestationSecret: secret,
+    });
+    const store = new SqliteStore(':memory:', {
+      receipt_verifier: verifier,
+      now: () => fixedNow,
+    });
+
+    try {
+      await store.createCard(
+        { id: 'c_pol_1', title: 'Policy card 1', column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_pol_2', title: 'Policy card 2', column: 'ready' },
+        USER_ACTOR,
+      );
+
+      // Without receipt_policy in board_meta, agent_asserted succeeds (backwards compatible)
+      const claim1 = await store.claimCard(
+        { card_id: 'c_pol_1', agent_id: 'a1', session_id: 's1' },
+        agentActor('a1', 's1'),
+      );
+      const completedDefault = await store.completeCard(
+        {
+          card_id: 'c_pol_1',
+          agent_id: 'a1',
+          session_id: 's1',
+          lease_token: claim1.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('a1', 's1'),
+      );
+      expect(completedDefault.receipt.verification_mode).toBe('agent_asserted');
+
+      // Configure strict receipt_policy allowing only verified and client_attested
+      await store.upsertBoardMeta(
+        {
+          name: 'Bureauhaus',
+          config_json: JSON.stringify({
+            receipt_policy: {
+              allowed_modes: ['verified', 'client_attested'],
+              require_verified_for_release: true,
+            },
+          }),
+        },
+        USER_ACTOR,
+      );
+
+      const claim2 = await store.claimCard(
+        { card_id: 'c_pol_2', agent_id: 'a2', session_id: 's2' },
+        agentActor('a2', 's2'),
+      );
+
+      // agent_asserted is rejected on requestReview BEFORE storing receipt or moving card
+      await expect(
+        store.requestReview(
+          {
+            card_id: 'c_pol_2',
+            agent_id: 'a2',
+            session_id: 's2',
+            lease_token: claim2.lease_token,
+            receipt: validReceipt(),
+          },
+          agentActor('a2', 's2'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'POLICY_VIOLATION',
+        statusCode: 403,
+        message: expect.stringMatching(/agent_asserted.*verified, client_attested/),
+      });
+
+      expect((await store.getCardOrThrow('c_pol_2')).column).toBe('in_progress');
+      expect(await store.listReceipts('c_pol_2')).toEqual([]);
+
+      // agent_asserted is rejected on completeCard BEFORE storing receipt or moving card
+      await expect(
+        store.completeCard(
+          {
+            card_id: 'c_pol_2',
+            agent_id: 'a2',
+            session_id: 's2',
+            lease_token: claim2.lease_token,
+            receipt: validReceipt(),
+          },
+          agentActor('a2', 's2'),
+        ),
+      ).rejects.toMatchObject({
+        code: 'POLICY_VIOLATION',
+        statusCode: 403,
+        message: expect.stringMatching(/agent_asserted.*verified, client_attested/),
+      });
+
+      expect((await store.getCardOrThrow('c_pol_2')).column).toBe('in_progress');
+      expect(await store.listReceipts('c_pol_2')).toEqual([]);
+
+      // client_attested receipt is accepted on completeCard and emits RECEIPT_VERIFIED
+      const baseReceipt = validReceipt();
+      const attestation = signClientAttestation(
+        {
+          mode: 'client_attested',
+          branch: baseReceipt.branch,
+          commit_shas: baseReceipt.commit_shas,
+          diffstat: baseReceipt.diffstat ?? '',
+          verified_at: fixedNow.toISOString(),
+          nonce: 'store-nonce-1',
+          signer_id: 'remote-dev-box',
+        },
+        secret,
+      );
+
+      const completedAttested = await store.completeCard(
+        {
+          card_id: 'c_pol_2',
+          agent_id: 'a2',
+          session_id: 's2',
+          lease_token: claim2.lease_token,
+          receipt: {
+            ...baseReceipt,
+            attestation,
+          },
+        },
+        agentActor('a2', 's2'),
+      );
+
+      expect(completedAttested.column).toBe('done');
+      expect(completedAttested.receipt.verification_mode).toBe('client_attested');
+      const events = await store.listEvents({
+        entity_type: 'receipt',
+        entity_id: completedAttested.receipt.id,
+      });
+      expect(events.map((e) => e.event_type)).toContain(EVENT_TYPES.RECEIPT_VERIFIED);
     } finally {
       await store.close();
     }

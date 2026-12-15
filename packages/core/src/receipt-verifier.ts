@@ -2,11 +2,13 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { verifyClientAttestation } from './receipt-attestation.js';
 import type {
   ReceiptVerificationInput,
   ReceiptVerificationResult,
   ReceiptVerifier,
 } from './store.js';
+import type { ReceiptAttestation, VerificationMode } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -15,6 +17,8 @@ const GIT_EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export interface GitReceiptVerifierOptions {
   now?: (() => Date) | undefined;
+  attestationSecret?: string | undefined;
+  maxAttestationSkewMs?: number | undefined;
 }
 
 interface GitExecResult {
@@ -55,7 +59,7 @@ async function runGit(cwd: string, args: ReadonlyArray<string>): Promise<GitExec
 }
 
 function buildFailureResult(
-  mode: 'verified' | 'agent_asserted',
+  mode: VerificationMode,
   branch: string,
   commitShas: string[],
   diffstat: string,
@@ -80,9 +84,22 @@ function buildFailureResult(
  */
 export class GitReceiptVerifier implements ReceiptVerifier {
   private readonly now: () => Date;
+  private readonly hasExplicitAttestationSecret: boolean;
+  private readonly explicitAttestationSecret: string | undefined;
+  private readonly maxAttestationSkewMs: number | undefined;
 
   constructor(options?: GitReceiptVerifierOptions) {
     this.now = options?.now ?? (() => new Date());
+    this.hasExplicitAttestationSecret = typeof options?.attestationSecret === 'string';
+    this.explicitAttestationSecret = normalizeOptionalString(options?.attestationSecret);
+    this.maxAttestationSkewMs = options?.maxAttestationSkewMs;
+  }
+
+  private resolveAttestationSecret(): string | undefined {
+    if (this.hasExplicitAttestationSecret) {
+      return this.explicitAttestationSecret;
+    }
+    return normalizeOptionalString(process.env.BUREAUHAUS_ATTESTATION_SECRET);
   }
 
   async verify(input: ReceiptVerificationInput): Promise<ReceiptVerificationResult> {
@@ -92,8 +109,8 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       ? submission.commit_shas.map((sha) => (typeof sha === 'string' ? sha.trim() : ''))
       : [];
     const submittedBranch = normalizeOptionalString(submission.branch) ?? '';
-    const submittedDiffstat =
-      typeof submission.diffstat === 'string' ? submission.diffstat.trim() : '';
+    const hasSubmittedDiffstat = typeof submission.diffstat === 'string';
+    const submittedDiffstat = hasSubmittedDiffstat ? submission.diffstat!.trim() : '';
 
     const gitDir =
       normalizeOptionalString(input.worktree_path) ??
@@ -103,6 +120,17 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       normalizeOptionalString(submission.repo_path);
 
     if (!gitDir) {
+      if (submission.attestation !== undefined) {
+        return this.verifyClientAttestationSubmission(
+          submission.attestation,
+          submittedBranch,
+          rawShas,
+          hasSubmittedDiffstat,
+          submittedDiffstat,
+          submission.test_command,
+          submission.test_exit_code,
+        );
+      }
       return this.verifyAgentAsserted(
         submittedBranch,
         rawShas,
@@ -110,6 +138,28 @@ export class GitReceiptVerifier implements ReceiptVerifier {
         submission.test_command,
         submission.test_exit_code,
       );
+    }
+
+    if (submission.attestation !== undefined) {
+      const resolvedGitDir = path.resolve(gitDir);
+      let dirExists = false;
+      try {
+        const stat = await fs.stat(resolvedGitDir);
+        dirExists = stat.isDirectory();
+      } catch {
+        dirExists = false;
+      }
+      if (!dirExists) {
+        return this.verifyClientAttestationSubmission(
+          submission.attestation,
+          submittedBranch,
+          rawShas,
+          hasSubmittedDiffstat,
+          submittedDiffstat,
+          submission.test_command,
+          submission.test_exit_code,
+        );
+      }
     }
 
     return this.verifyAgainstLocalGit(
@@ -120,6 +170,170 @@ export class GitReceiptVerifier implements ReceiptVerifier {
       submission.test_command,
       submission.test_exit_code,
     );
+  }
+
+  private verifyClientAttestationSubmission(
+    attestation: ReceiptAttestation,
+    branch: string,
+    commitShas: string[],
+    hasSubmittedDiffstat: boolean,
+    submittedDiffstat: string,
+    testCommand: string,
+    testExitCode: number,
+  ): ReceiptVerificationResult {
+    if (branch.length === 0) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Receipt branch must be a non-empty string',
+        { reason: 'missing_branch' },
+      );
+    }
+
+    if (commitShas.length === 0) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Receipt commit_shas must contain at least one commit SHA',
+        { reason: 'empty_commit_shas' },
+      );
+    }
+
+    for (const sha of commitShas) {
+      if (!GIT_SHA_PATTERN.test(sha)) {
+        return buildFailureResult(
+          'client_attested',
+          branch,
+          commitShas,
+          submittedDiffstat,
+          `Malformed commit SHA "${sha}"`,
+          { reason: 'malformed_commit_sha', invalid_sha: sha },
+        );
+      }
+    }
+
+    if (typeof testCommand !== 'string' || testCommand.trim().length === 0) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Receipt test_command must be a non-empty string',
+        { reason: 'missing_test_command' },
+      );
+    }
+
+    if (!Number.isInteger(testExitCode)) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Receipt test_exit_code must be an integer',
+        { reason: 'invalid_test_exit_code' },
+      );
+    }
+
+    const secret = this.resolveAttestationSecret();
+    if (!secret) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Client attestation secret is not configured',
+        { reason: 'missing_secret' },
+      );
+    }
+
+    const verified = verifyClientAttestation(attestation, secret, {
+      now: this.now,
+      maxSkewMs: this.maxAttestationSkewMs,
+    });
+    if (!verified.valid) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        verified.error,
+        { reason: verified.reason },
+      );
+    }
+
+    const attested = verified.attestation;
+    if (attested.branch.trim() !== branch) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        `Attestation branch "${attested.branch}" does not match submission branch "${branch}"`,
+        {
+          reason: 'attestation_branch_mismatch',
+          attestation_branch: attested.branch,
+          submitted_branch: branch,
+        },
+      );
+    }
+
+    const attestedShas = attested.commit_shas.map((sha) => sha.trim());
+    const shasMatch =
+      attestedShas.length === commitShas.length &&
+      attestedShas.every((sha, idx) => sha === commitShas[idx]);
+    if (!shasMatch) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Attestation commit_shas do not match submission commit_shas',
+        {
+          reason: 'attestation_commit_shas_mismatch',
+          attestation_shas: attestedShas,
+          submitted_shas: commitShas,
+        },
+      );
+    }
+
+    const attestedDiffstat = attested.diffstat.trim();
+    if (hasSubmittedDiffstat && attestedDiffstat !== submittedDiffstat) {
+      return buildFailureResult(
+        'client_attested',
+        branch,
+        commitShas,
+        submittedDiffstat,
+        'Attestation diffstat does not match submission diffstat',
+        {
+          reason: 'attestation_diffstat_mismatch',
+          attestation_diffstat: attestedDiffstat,
+          submitted_diffstat: submittedDiffstat,
+        },
+      );
+    }
+
+    return {
+      valid: true,
+      verification_mode: 'client_attested',
+      branch,
+      commit_shas: commitShas,
+      diffstat: attestedDiffstat,
+      verification_details: {
+        attestation_mode: attested.mode,
+        signer_id: attested.signer_id ?? null,
+        repo_fingerprint: attested.repo_fingerprint ?? null,
+        worktree_hint: attested.worktree_hint ?? null,
+        nonce: attested.nonce,
+        attestation_verified_at: attested.verified_at,
+        test_command: testCommand.trim(),
+        test_exit_code: testExitCode,
+      },
+      verified_at: this.now().toISOString(),
+    };
   }
 
   private verifyAgentAsserted(

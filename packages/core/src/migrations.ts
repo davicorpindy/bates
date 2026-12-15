@@ -308,6 +308,45 @@ export const MIGRATIONS: readonly Migration[] = [
         AND c."column" IN ('in_progress', 'review');
     `,
   },
+  {
+    id: '005_receipt_verification_tiers',
+    description:
+      'Rebuild receipts table with 4-tier verification_mode CHECK constraint',
+    sql: `
+      CREATE TABLE receipts_new (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        lease_token INTEGER NOT NULL CHECK (lease_token >= 1),
+        branch TEXT NOT NULL,
+        commit_shas_json TEXT NOT NULL DEFAULT '[]',
+        diffstat TEXT NOT NULL DEFAULT '',
+        test_command TEXT NOT NULL,
+        test_exit_code INTEGER NOT NULL,
+        test_output_tail TEXT NOT NULL DEFAULT '',
+        artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        verification_mode TEXT NOT NULL CHECK (verification_mode IN ('verified', 'verified_remote', 'client_attested', 'agent_asserted')),
+        verification_details_json TEXT,
+        verified_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      INSERT INTO receipts_new (
+        id, card_id, agent_id, lease_token, branch,
+        commit_shas_json, diffstat, test_command, test_exit_code, test_output_tail,
+        artifact_ids_json, verification_mode, verification_details_json, verified_at, created_at
+      )
+      SELECT
+        id, card_id, agent_id, lease_token, branch,
+        commit_shas_json, diffstat, test_command, test_exit_code, test_output_tail,
+        artifact_ids_json, verification_mode, verification_details_json, verified_at, created_at
+      FROM receipts;
+
+      DROP TABLE receipts;
+      ALTER TABLE receipts_new RENAME TO receipts;
+      CREATE INDEX IF NOT EXISTS idx_receipts_card_id ON receipts(card_id, created_at);
+    `,
+  },
 ];
 
 export interface ApplyMigrationsOptions {

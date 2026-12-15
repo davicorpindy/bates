@@ -175,7 +175,14 @@ export function getStudioUnlockDefinition(
 }
 
 function isVerifiedReceipt(receipt: Receipt): boolean {
-  return receipt.verification_mode === 'verified';
+  switch (receipt.verification_mode) {
+    case 'verified':
+    case 'verified_remote':
+      return true;
+    case 'client_attested':
+    case 'agent_asserted':
+      return false;
+  }
 }
 
 function isPassingVerifiedReceipt(receipt: Receipt): boolean {

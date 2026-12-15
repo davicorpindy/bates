@@ -28,10 +28,13 @@ import {
   MIGRATIONS,
   ModelPolicySchema,
   PendingDecisionSummarySchema,
+  ReceiptAttestationSchema,
   ReceiptSchema,
+  ReceiptTrustPolicySchema,
   ReleaseSchema,
   RoomZoneSchema,
   SqliteStore,
+  VERIFICATION_MODES,
   WorkStateSchema,
   applyMigrations,
   createBureauhausError,
@@ -46,7 +49,7 @@ const ISO_LATER = '2026-12-14T01:15:00.000Z';
 const SAMPLE_SHA256 = 'a'.repeat(64);
 
 describe('@bureauhaus/core errors', () => {
-  it('defines all 15 error codes with canonical HTTP status codes', () => {
+  it('defines all 16 error codes with canonical HTTP status codes', () => {
     expect(ERROR_CODES).toEqual([
       'NOT_FOUND',
       'VERSION_CONFLICT',
@@ -58,6 +61,7 @@ describe('@bureauhaus/core errors', () => {
       'RECEIPT_REQUIRED',
       'RECEIPT_INVALID',
       'POLICY_DENIED',
+      'POLICY_VIOLATION',
       'DECISION_APPROVAL_REQUIRED',
       'DEAD_LETTERED',
       'VALIDATION_ERROR',
@@ -67,6 +71,7 @@ describe('@bureauhaus/core errors', () => {
 
     expect(ERROR_STATUS_CODES.NOT_FOUND).toBe(404);
     expect(ERROR_STATUS_CODES.VERSION_CONFLICT).toBe(412);
+    expect(ERROR_STATUS_CODES.POLICY_VIOLATION).toBe(403);
     expect(ERROR_STATUS_CODES.DECISION_APPROVAL_REQUIRED).toBe(412);
     expect(ERROR_STATUS_CODES.ALREADY_CLAIMED).toBe(409);
     expect(ERROR_STATUS_CODES.LEASE_SUPERSEDED).toBe(409);
@@ -117,6 +122,8 @@ describe('@bureauhaus/core errors', () => {
     expect(errors.receiptRequired('Receipt required').code).toBe('RECEIPT_REQUIRED');
     expect(errors.receiptInvalid('Invalid receipt').code).toBe('RECEIPT_INVALID');
     expect(errors.policyDenied('Denied').code).toBe('POLICY_DENIED');
+    expect(errors.policyViolation('Violation').code).toBe('POLICY_VIOLATION');
+    expect(errors.policyViolation('Violation').statusCode).toBe(403);
     expect(errors.decisionApprovalRequired('Approval required').code).toBe(
       'DECISION_APPROVAL_REQUIRED',
     );
@@ -136,6 +143,30 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
       expect(MIGRATIONS.map((m) => m.id)).toContain('002_two_way_inbox');
       expect(MIGRATIONS.map((m) => m.id)).toContain('003_agent_role_harness');
       expect(MIGRATIONS.map((m) => m.id)).toContain('004_timing_summary_gate');
+      expect(MIGRATIONS.map((m) => m.id)).toContain('005_receipt_verification_tiers');
+      expect(VERIFICATION_MODES).toEqual([
+        'verified',
+        'verified_remote',
+        'client_attested',
+        'agent_asserted',
+      ]);
+      expect(
+        ReceiptTrustPolicySchema.safeParse({
+          allowed_modes: ['verified', 'client_attested'],
+          require_verified_for_release: true,
+        }).success,
+      ).toBe(true);
+      expect(
+        ReceiptAttestationSchema.safeParse({
+          mode: 'client_attested',
+          branch: 'feat/t_087',
+          commit_shas: ['0123456789abcdef'],
+          diffstat: '1 file changed',
+          verified_at: ISO_NOW,
+          nonce: 'n_1',
+          signature: 'sig_1',
+        }).success,
+      ).toBe(true);
 
       applyMigrations(db);
       applyMigrations(db);
@@ -149,6 +180,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
         '002_two_way_inbox',
         '003_agent_role_harness',
         '004_timing_summary_gate',
+        '005_receipt_verification_tiers',
       ]);
 
       const fkRow = db.prepare('PRAGMA foreign_keys').get() as {
