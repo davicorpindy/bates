@@ -888,4 +888,73 @@ describe('Ops Board pure state & projection helpers', () => {
     );
     expect(afterApproved.snapshot.pending_decisions).toEqual([]);
   });
+
+  it('renders inline Approve and Deny controls and APPROVED · AGENT NOTIFIED badge only on review column cards', () => {
+    const state = createDemoBoardData(1_700_000_000_000);
+    const reviewCard = state.cards.find((c) => c.column === 'review')!;
+    const readyCard = state.cards.find((c) => c.column === 'ready')!;
+    const inProgressCard = state.cards.find((c) => c.column === 'in_progress')!;
+    const doneCard = state.cards.find((c) => c.column === 'done')!;
+
+    const unapprovedMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: [reviewCard],
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onReviewCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(unapprovedMarkup).toContain('>Approve</button>');
+    expect(unapprovedMarkup).toContain('>Deny</button>');
+    expect(unapprovedMarkup).not.toContain('APPROVED · AGENT NOTIFIED');
+
+    const approvedReviewCard = {
+      ...reviewCard,
+      review_verdict: 'approved' as const,
+      metadata_json: JSON.stringify({
+        review_decision: {
+          verdict: 'approved',
+          reviewer_id: 'local-operator',
+          note: 'LGTM',
+          decided_at: '2026-12-15T19:00:00.000Z',
+          event_seq: 49,
+        },
+      }),
+    };
+    const approvedMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: [approvedReviewCard],
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onReviewCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(approvedMarkup).toContain('APPROVED · AGENT NOTIFIED');
+    expect(approvedMarkup).toContain('>Approve</button>');
+    expect(approvedMarkup).toContain('>Deny</button>');
+
+    const nonReviewMarkup = renderToStaticMarkup(
+      createElement(OpsBoard, {
+        cards: [readyCard, inProgressCard, doneCard],
+        agents: state.agents,
+        nowMs: 1_700_000_000_000,
+        movingCardId: null,
+        onSelectCard: () => undefined,
+        onMoveCard: () => undefined,
+        onReviewCard: () => undefined,
+        onOpenNewCard: () => undefined,
+      }),
+    );
+    expect(nonReviewMarkup).not.toContain('>Approve</button>');
+    expect(nonReviewMarkup).not.toContain('>Deny</button>');
+    expect(nonReviewMarkup).not.toContain('APPROVED · AGENT NOTIFIED');
+  });
 });

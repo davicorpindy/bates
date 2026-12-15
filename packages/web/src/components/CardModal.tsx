@@ -12,6 +12,7 @@ import {
   AlertOctagon,
   Bot,
   Check,
+  CheckCircle2,
   Clock,
   Cpu,
   ExternalLink,
@@ -30,6 +31,7 @@ import {
   Tag,
   User,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   ApiRequestError,
@@ -38,15 +40,18 @@ import {
   DEFAULT_OPERATOR_ACTOR,
   OPS_BOARD_COLUMNS,
   type OpsBoardColumn,
+  type ReviewCardResponse,
   buildProjectScopedUrl,
   cardToView,
   computeLeaseCountdown,
+  extractCardReviewDecision,
   fetchCardComments,
   getActorBadgeColor,
   getDepartmentHue,
   patchCardWithOcc,
   postCardComment,
   sendCardFeedback,
+  submitCardReview,
 } from '../api/client.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
@@ -79,6 +84,7 @@ export interface CardModalProps {
   onRefreshReceipts?: ((cardId: string) => void) | undefined;
   onSelectCardId?: ((cardId: string) => void) | undefined;
   onCardUpdated?: ((card: BoardCardView, event?: EventRecord) => void) | undefined;
+  onReviewSubmitted?: ((result: ReviewCardResponse) => void) | undefined;
   onRefreshBoard?: (() => Promise<void> | void) | undefined;
   onAuthRequired?: ((notice: string) => void) | undefined;
 }
@@ -158,6 +164,7 @@ export function CardModal({
   onRefreshReceipts,
   onSelectCardId,
   onCardUpdated,
+  onReviewSubmitted,
   onRefreshBoard,
   onAuthRequired,
 }: CardModalProps) {
@@ -186,6 +193,11 @@ export function CardModal({
   const [commentActionError, setCommentActionError] = useState<string | null>(null);
   const [commentConflict, setCommentConflict] = useState(false);
 
+  const [reviewNote, setReviewNote] = useState('');
+  const [submittingReview, setSubmittingReview] = useState<'approve' | 'deny' | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewConflict, setReviewConflict] = useState(false);
+
   const syncDraftFromCard = useCallback((source: BoardCardView) => {
     setDraftTitle(source.title);
     setDraftDescription(source.description);
@@ -204,6 +216,10 @@ export function CardModal({
     setEditConflict(false);
     setCommentActionError(null);
     setCommentConflict(false);
+    setReviewNote('');
+    setSubmittingReview(null);
+    setReviewError(null);
+    setReviewConflict(false);
     syncDraftFromCard(card);
     // Reset edit state only when switching to a different card ID
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -389,8 +405,79 @@ export function CardModal({
     setEditError(null);
     setCommentConflict(false);
     setCommentActionError(null);
+    setReviewConflict(false);
+    setReviewError(null);
     await onRefreshBoard?.();
     await loadComments();
+  };
+
+  const handleSubmitReview = async (decision: 'approve' | 'deny') => {
+    if (isPreviewMode || submittingReview !== null) {
+      return;
+    }
+    const trimmedNote = reviewNote.trim();
+    setSubmittingReview(decision);
+    setReviewError(null);
+    setReviewConflict(false);
+
+    try {
+      const result = await runWithAuth(
+        (token) =>
+          submitCardReview(
+            apiBaseUrl,
+            card.id,
+            {
+              decision,
+              ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
+              expected_version: card.version,
+            },
+            token,
+            projectId,
+          ),
+        'Bearer token required to submit a card review.',
+      );
+      setComments((prev) =>
+        prev.some((c) => c.id === result.comment.id)
+          ? prev
+          : [...prev, result.comment],
+      );
+      setReviewNote('');
+      const keepLease = result.card.column === 'in_progress';
+      const updatedView: BoardCardView = {
+        ...result.card,
+        blocked_by: card.blocked_by,
+        active_lease_agent_id: keepLease ? card.active_lease_agent_id : null,
+        lease: keepLease ? card.lease : null,
+        latest_receipt: card.latest_receipt,
+        latest_artifact: card.latest_artifact,
+        review_verdict: result.verdict,
+        needs_agent_sync: true,
+      };
+      onCardUpdated?.(updatedView);
+      onReviewSubmitted?.(result);
+      await onRefreshBoard?.();
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to submit a card review.');
+        setReviewError(
+          'Authentication required (401). Set Bearer token and retry.',
+        );
+      } else if (
+        err instanceof ApiRequestError &&
+        (err.statusCode === 412 || err.code === 'VERSION_CONFLICT')
+      ) {
+        setReviewConflict(true);
+        setReviewError(
+          `Version conflict (412): expected v${String(card.version)}, but card changed on server. Refresh latest state and retry.`,
+        );
+      } else {
+        setReviewError(
+          err instanceof Error ? err.message : 'Failed to submit review',
+        );
+      }
+    } finally {
+      setSubmittingReview(null);
+    }
   };
 
   const handlePostComment = async () => {
@@ -548,6 +635,14 @@ export function CardModal({
     ? { ...card, ...workMetrics }
     : card;
   const showCompletionSummary = hasCardWorkMetricsOrSummary(metricsCard);
+
+  const reviewDecision = useMemo(() => extractCardReviewDecision(card), [card]);
+  const effectiveReviewVerdict =
+    reviewDecision?.verdict ?? card.review_verdict ?? null;
+  const showDeniedSyncBanner =
+    (card.column === 'in_progress' || card.column === 'ready') &&
+    reviewDecision?.verdict === 'denied' &&
+    card.needs_agent_sync === true;
 
   const base = apiBaseUrl.trim().endsWith('/')
     ? apiBaseUrl.trim().slice(0, -1)
@@ -909,6 +1004,151 @@ export function CardModal({
             </form>
           ) : (
             <>
+              {card.column === 'review' && (
+                <section
+                  aria-label="Human Review"
+                  data-testid="card-human-review-panel"
+                  className="space-y-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3
+                      className="text-[11px] font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      Human Review
+                    </h3>
+
+                    {effectiveReviewVerdict === 'approved' ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#2bb3a3]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Approved — Surfaced to Agent
+                      </span>
+                    ) : effectiveReviewVerdict === 'denied' ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e07a63]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        <XCircle className="h-3 w-3" />
+                        Denied
+                      </span>
+                    ) : (
+                      <span
+                        className="inline-flex items-center gap-1 rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        Awaiting Review
+                      </span>
+                    )}
+                  </div>
+
+                  {reviewDecision && (
+                    <div
+                      className="space-y-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-[11px]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--bh-text-secondary)]">
+                        <span>
+                          Reviewer:{' '}
+                          <strong className="font-medium text-[var(--bh-text-primary)]">
+                            {reviewDecision.reviewer_id}
+                          </strong>
+                        </span>
+                        <span className="text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                          {formatCommentTimestamp(reviewDecision.decided_at)}
+                        </span>
+                      </div>
+                      {reviewDecision.note && (
+                        <p className="text-xs text-[var(--bh-text-primary)]">
+                          {reviewDecision.note}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {reviewError && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-xs text-[#e07a63]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <span>{reviewError}</span>
+                      {reviewConflict && onRefreshBoard && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRefreshAfterConflict()}
+                          className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-text-primary)]"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Refresh Latest
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <textarea
+                    rows={2}
+                    value={reviewNote}
+                    disabled={isPreviewMode || submittingReview !== null}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    placeholder="Optional approval note or reason for denial (sent directly to agent inbox)..."
+                    aria-label="Human review note"
+                    className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-dept-core)] disabled:opacity-50"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isPreviewMode || submittingReview !== null}
+                      onClick={() => void handleSubmitReview('deny')}
+                      className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-1.5 text-xs font-medium text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.24)] disabled:opacity-50"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      {submittingReview === 'deny' ? 'Denying...' : 'Deny'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isPreviewMode || submittingReview !== null}
+                      onClick={() => void handleSubmitReview('approve')}
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {submittingReview === 'approve' ? 'Approving...' : 'Approve'}
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {showDeniedSyncBanner && reviewDecision && (
+                <section
+                  aria-label="Review Denied Waiting for Agent Sync"
+                  data-testid="card-review-denied-sync-banner"
+                  className="space-y-1 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.1)] px-3.5 py-2.5 text-xs"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#e07a63]">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <XCircle className="h-3.5 w-3.5 shrink-0" />
+                      Review Denied — Waiting for Agent Sync
+                    </span>
+                    <span className="text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                      {reviewDecision.reviewer_id} ·{' '}
+                      {formatCommentTimestamp(reviewDecision.decided_at)}
+                    </span>
+                  </div>
+                  {reviewDecision.note && (
+                    <p className="text-[11px] text-[var(--bh-text-primary)]">
+                      {reviewDecision.note}
+                    </p>
+                  )}
+                </section>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3.5 py-2.5">
                 <div className="flex items-center gap-2">
                   <Layers className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />

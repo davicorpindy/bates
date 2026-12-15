@@ -12,6 +12,7 @@ import {
   Lock,
   Plus,
   ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import {
   type BoardCardView,
@@ -19,6 +20,7 @@ import {
   type OpsBoardColumn,
   computeLeaseCountdown,
   computeNextRankForColumn,
+  extractCardReviewDecision,
   formatReceiptBadge,
   getVerificationTierMeta,
   getDepartmentHue,
@@ -37,6 +39,7 @@ export interface OpsBoardProps {
   agents: ReadonlyArray<AgentIdentity>;
   nowMs: number;
   movingCardId: string | null;
+  reviewingCardId?: string | null | undefined;
   rgbFringe?: boolean | undefined;
   workMetricsByCardId?: Readonly<Record<string, WorkMetricsCardInput>> | undefined;
   onSelectCard: (card: BoardCardView) => void;
@@ -45,6 +48,13 @@ export interface OpsBoardProps {
     targetColumn: OpsBoardColumn;
     targetRank: string;
   }) => void;
+  onReviewCard?:
+    | ((
+        card: BoardCardView,
+        decision: 'approve' | 'deny',
+        note?: string,
+      ) => Promise<void> | void)
+    | undefined;
   onOpenNewCard: () => void;
 }
 
@@ -100,10 +110,12 @@ export function OpsBoard({
   agents,
   nowMs,
   movingCardId,
+  reviewingCardId = null,
   rgbFringe = true,
   workMetricsByCardId,
   onSelectCard,
   onMoveCard,
+  onReviewCard,
   onOpenNewCard,
 }: OpsBoardProps) {
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
@@ -305,10 +317,12 @@ export function OpsBoard({
                         workMetrics={workMetricsByCardId?.[card.id]}
                         isDragging={draggedCardId === card.id}
                         isMoving={movingCardId === card.id}
+                        isReviewing={reviewingCardId === card.id}
                         isDropBefore={
                           dropTargetCardId === card.id && draggedCardId !== card.id
                         }
                         onSelect={() => onSelectCard(card)}
+                        onReviewCard={onReviewCard}
                         onDragStart={(e) => handleCardDragStart(e, card)}
                         onDragOver={(e) => {
                           e.preventDefault();
@@ -342,8 +356,10 @@ function OpsCardSurface({
   workMetrics,
   isDragging,
   isMoving,
+  isReviewing,
   isDropBefore,
   onSelect,
+  onReviewCard,
   onDragStart,
   onDragOver,
   onDragEnd,
@@ -359,13 +375,24 @@ function OpsCardSurface({
   workMetrics?: WorkMetricsCardInput | undefined;
   isDragging: boolean;
   isMoving: boolean;
+  isReviewing: boolean;
   isDropBefore: boolean;
   onSelect: () => void;
+  onReviewCard?:
+    | ((
+        card: BoardCardView,
+        decision: 'approve' | 'deny',
+        note?: string,
+      ) => Promise<void> | void)
+    | undefined;
   onDragStart: (e: DragEvent<HTMLElement>) => void;
   onDragOver: (e: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onDrop: (e: DragEvent<HTMLElement>) => void;
 }) {
+  const [showDenyForm, setShowDenyForm] = useState(false);
+  const [denyNote, setDenyNote] = useState('');
+
   const deptHue = getDepartmentHue(card.department);
   const readyUnclaimed = isCardReadyAndUnclaimed(card);
   const countdown = card.lease
@@ -376,19 +403,28 @@ function OpsCardSurface({
     : null;
   const deadLettered =
     card.max_reclaims > 0 && card.reclaim_count >= card.max_reclaims;
+  const reviewDecision =
+    column === 'review' ? extractCardReviewDecision(card) : null;
+  const isReviewApproved =
+    column === 'review' &&
+    (card.review_verdict === 'approved' ||
+      reviewDecision?.verdict === 'approved');
   const metricsCard: WorkMetricsCardInput = workMetrics
     ? { ...card, ...workMetrics }
     : card;
 
   return (
     <article
-      draggable={!isMoving}
+      draggable={!isMoving && !showDenyForm}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragEnd={onDragEnd}
       onDrop={onDrop}
       onClick={onSelect}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) {
+          return;
+        }
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onSelect();
@@ -631,6 +667,101 @@ function OpsCardSurface({
           )}
 
           <WorkMetricsBadge card={metricsCard} compact />
+
+          {isReviewApproved && (
+            <div
+              data-testid="review-approved-badge"
+              className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-1.5 py-0.5 text-[9px] font-medium text-[#2bb3a3]"
+            >
+              <CheckCircle2 className="h-2.5 w-2.5" />
+              APPROVED · AGENT NOTIFIED
+            </div>
+          )}
+
+          <div
+            className="flex items-center gap-1.5 pt-0.5"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={isReviewing || isMoving}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDenyForm(false);
+                void onReviewCard?.(card, 'approve');
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.12)] px-2 py-1 text-[10px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.22)] disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              {isReviewing ? 'Working...' : 'Approve'}
+            </button>
+            <button
+              type="button"
+              disabled={isReviewing || isMoving}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDenyForm((prev) => !prev);
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-2 py-1 text-[10px] font-medium text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-50"
+            >
+              <XCircle className="h-3 w-3" />
+              Deny
+            </button>
+          </div>
+
+          {showDenyForm && (
+            <div
+              className="space-y-1.5 rounded border border-[rgba(224,122,99,0.4)] bg-[var(--bh-bg-canvas)] p-2"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <input
+                type="text"
+                value={denyNote}
+                disabled={isReviewing || isMoving}
+                onChange={(e) => setDenyNote(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                placeholder="Denial reason (optional)..."
+                aria-label={`Denial reason for ${card.id}`}
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[#e07a63]"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  disabled={isReviewing || isMoving}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowDenyForm(false);
+                    setDenyNote('');
+                  }}
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isReviewing || isMoving}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const trimmed = denyNote.trim();
+                    setShowDenyForm(false);
+                    setDenyNote('');
+                    void onReviewCard?.(
+                      card,
+                      'deny',
+                      trimmed.length > 0 ? trimmed : undefined,
+                    );
+                  }}
+                  className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.2)] px-2 py-0.5 text-[10px] font-medium text-[#e07a63] hover:bg-[rgba(224,122,99,0.3)] disabled:opacity-50"
+                >
+                  Confirm Deny
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
