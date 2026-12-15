@@ -2,7 +2,11 @@
 
 Local-first, passive, pull-based control plane for multi-vendor coding agents (Claude Code, Codex, Gemini, Antigravity).
 
-![Bureauhaus 2:1 Isometric Cutaway Pixel Studio](docs/assets/bureauhaus-iso-studio.png)
+| **Ops Board** | **Pixel Studio** |
+| :---: | :---: |
+| ![Bureauhaus Ops Board](docs/assets/bureauhaus-ops-board.png) | ![Bureauhaus 2:1 Isometric Pixel Studio](docs/assets/bureauhaus-studio.png) |
+| **Decisions** | **Releases** |
+| ![Bureauhaus Decisions Governance](docs/assets/bureauhaus-decisions.png) | ![Bureauhaus Release Train](docs/assets/bureauhaus-releases.png) |
 
 ## Overview
 
