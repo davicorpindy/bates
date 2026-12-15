@@ -40,9 +40,11 @@ async function dispatchInProcessRequest(
   body: string;
 }> {
   const socket = new PassThrough();
-  if (options.remoteAddress !== undefined) {
+  const effectiveRemoteAddress =
+    'remoteAddress' in options ? options.remoteAddress : '127.0.0.1';
+  if (effectiveRemoteAddress !== undefined) {
     Object.defineProperty(socket, 'remoteAddress', {
-      value: options.remoteAddress,
+      value: effectiveRemoteAddress,
       configurable: true,
     });
   }
@@ -237,6 +239,18 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     });
     expect(cssRes.statusCode).toBe(200);
     expect(cssRes.body).toBe(cssBody);
+
+    // Non-loopback or missing remoteAddress -> index.html served WITHOUT token meta
+    for (const remoteAddress of ['192.168.1.42', undefined]) {
+      const remoteHtmlRes = await dispatchInProcessRequest(srv.server, {
+        method: 'GET',
+        url: '/',
+        remoteAddress,
+      });
+      expect(remoteHtmlRes.statusCode).toBe(200);
+      expect(remoteHtmlRes.body).not.toContain('bureauhaus-token');
+      expect(remoteHtmlRes.body).not.toContain(persistedToken);
+    }
 
     // Mutating API and /mcp still enforce Bearer auth
     const unauthPost = await dispatchInProcessRequest(srv.server, {

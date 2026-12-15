@@ -1,15 +1,25 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { errors } from '@bureauhaus/core';
 
 export const DEFAULT_BIND_HOST = '127.0.0.1' as const;
+export const SESSION_COOKIE_NAME = 'bureauhaus_session' as const;
+
+const SESSION_HMAC_PURPOSE = 'bureauhaus-session-v1';
 
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set([
   '127.0.0.1',
   'localhost',
   '::1',
+  '[::1]',
+]);
+
+const LOOPBACK_PARSED_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
   '[::1]',
 ]);
 
@@ -20,13 +30,22 @@ const MUTATING_METHODS: ReadonlySet<string> = new Set([
   'DELETE',
 ]);
 
-const HOST_PATTERN = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i;
+const RFC1123_HOSTNAME_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const LOOPBACK_ORIGIN_PATTERN =
   /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i;
+const HTTP_ORIGIN_PATTERN = /^(https?):\/\/([^/?#]+)$/i;
 const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/i;
 
 export interface ParsedHostHeader {
-  hostname: 'localhost' | '127.0.0.1' | '[::1]';
+  hostname: string;
+  port: number | null;
+}
+
+export interface NormalizedHttpOrigin {
+  origin: string;
+  protocol: 'http:' | 'https:';
+  hostname: string;
   port: number | null;
 }
 
@@ -65,13 +84,183 @@ function parseValidPort(portStr: string): number | null {
   return port;
 }
 
+function isValidHostnameOrIp(rawName: string): boolean {
+  if (rawName.length === 0 || rawName.length > 253) {
+    return false;
+  }
+  if (/^\d+(?:\.\d+)*$/.test(rawName)) {
+    return net.isIPv4(rawName);
+  }
+  return RFC1123_HOSTNAME_PATTERN.test(rawName);
+}
+
+function parseHostAndPort(rawHost: string): ParsedHostHeader | null {
+  if (
+    rawHost.length === 0 ||
+    rawHost !== rawHost.trim() ||
+    /[\s/\\@?#]/.test(rawHost)
+  ) {
+    return null;
+  }
+
+  if (rawHost.startsWith('[')) {
+    const closeIdx = rawHost.indexOf(']');
+    if (closeIdx <= 1) {
+      return null;
+    }
+    const inner = rawHost.slice(1, closeIdx);
+    if (!net.isIPv6(inner)) {
+      return null;
+    }
+    const rest = rawHost.slice(closeIdx + 1);
+    let port: number | null = null;
+    if (rest.length > 0) {
+      if (!rest.startsWith(':')) {
+        return null;
+      }
+      port = parseValidPort(rest.slice(1));
+      if (port === null) {
+        return null;
+      }
+    }
+    return { hostname: `[${inner.toLowerCase()}]`, port };
+  }
+
+  const colonIdx = rawHost.indexOf(':');
+  if (colonIdx !== rawHost.lastIndexOf(':')) {
+    return null;
+  }
+
+  const rawName = (colonIdx === -1 ? rawHost : rawHost.slice(0, colonIdx)).toLowerCase();
+  let port: number | null = null;
+  if (colonIdx !== -1) {
+    port = parseValidPort(rawHost.slice(colonIdx + 1));
+    if (port === null) {
+      return null;
+    }
+  }
+
+  if (!isValidHostnameOrIp(rawName)) {
+    return null;
+  }
+
+  return { hostname: rawName, port };
+}
+
+function isLoopbackParsedHost(hostname: string): boolean {
+  return LOOPBACK_PARSED_HOSTS.has(hostname.toLowerCase());
+}
+
+/**
+ * Returns true if the hostname is an RFC1918 private IPv4 address, a Tailscale
+ * CGNAT IPv4 address (`100.64.0.0/10`), or a `.local` / `.lan` / `.home.arpa` hostname.
+ */
+export function isLanOrPrivateHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return false;
+  }
+
+  if (net.isIPv4(normalized)) {
+    const octets = normalized.split('.').map(Number);
+    const a = octets[0] ?? -1;
+    const b = octets[1] ?? -1;
+    if (a === 10) {
+      return true;
+    }
+    if (a === 172 && b >= 16 && b <= 31) {
+      return true;
+    }
+    if (a === 192 && b === 168) {
+      return true;
+    }
+    if (a === 100 && b >= 64 && b <= 127) {
+      return true;
+    }
+    return false;
+  }
+
+  if (
+    normalized.length <= 253 &&
+    RFC1123_HOSTNAME_PATTERN.test(normalized) &&
+    !/^\d+(?:\.\d+)*$/.test(normalized)
+  ) {
+    return (
+      normalized.endsWith('.local') ||
+      normalized.endsWith('.lan') ||
+      normalized.endsWith('.home.arpa')
+    );
+  }
+
+  return false;
+}
+
+function matchesAllowedHosts(
+  hostname: string,
+  allowedHosts: ReadonlyArray<string>,
+): boolean {
+  const lowerHost = hostname.toLowerCase();
+  for (const rawPattern of allowedHosts) {
+    const pattern = rawPattern.trim().toLowerCase();
+    if (pattern.length === 0) {
+      continue;
+    }
+    if (pattern === 'lan') {
+      if (isLanOrPrivateHostname(lowerHost)) {
+        return true;
+      }
+      continue;
+    }
+    if (pattern.startsWith('*.')) {
+      const colonIdx = pattern.indexOf(':');
+      let domainPart = pattern;
+      if (colonIdx !== -1) {
+        if (colonIdx !== pattern.lastIndexOf(':')) {
+          continue;
+        }
+        if (parseValidPort(pattern.slice(colonIdx + 1)) === null) {
+          continue;
+        }
+        domainPart = pattern.slice(0, colonIdx);
+      }
+      const suffixDomain = domainPart.slice(2);
+      if (
+        suffixDomain.length === 0 ||
+        suffixDomain.length > 251 ||
+        /^\d+(?:\.\d+)*$/.test(suffixDomain) ||
+        !RFC1123_HOSTNAME_PATTERN.test(suffixDomain)
+      ) {
+        continue;
+      }
+      if (
+        !lowerHost.startsWith('[') &&
+        !net.isIP(lowerHost) &&
+        RFC1123_HOSTNAME_PATTERN.test(lowerHost) &&
+        lowerHost.endsWith(`.${suffixDomain}`) &&
+        lowerHost.length > suffixDomain.length + 1
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    const parsedPattern = parseHostAndPort(pattern);
+    if (parsedPattern !== null && parsedPattern.hostname === lowerHost) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strict DNS-rebinding guard for the HTTP `Host` header.
- * Allows ONLY `localhost`, `127.0.0.1`, or `[::1]` (with optional `:port`).
+ * Allows loopback (`localhost`, `127.0.0.1`, `[::1]`) by default, plus any
+ * explicit patterns in `allowedHosts` (`hostname`, `*.domain.tld`, or `'lan'`).
  */
 export function validateHostHeader(
   hostHeader: string | undefined,
   allowedPorts?: ReadonlySet<number> | ReadonlyArray<number>,
+  allowedHosts?: ReadonlyArray<string>,
 ): ParsedHostHeader {
   if (hostHeader === undefined || hostHeader.length === 0 || hostHeader !== hostHeader.trim()) {
     throw errors.forbiddenOrigin('Missing or malformed Host header', {
@@ -79,36 +268,38 @@ export function validateHostHeader(
     });
   }
 
-  const match = HOST_PATTERN.exec(hostHeader);
-  if (!match || !match[1]) {
+  const parsed = parseHostAndPort(hostHeader);
+  if (parsed === null) {
     throw errors.forbiddenOrigin(`Forbidden Host header "${hostHeader}"`, {
       host: hostHeader,
     });
   }
 
-  const rawHostname = match[1].toLowerCase() as 'localhost' | '127.0.0.1' | '[::1]';
-  let port: number | null = null;
-
-  if (match[2] !== undefined) {
-    port = parseValidPort(match[2]);
-    if (port === null) {
-      throw errors.forbiddenOrigin(`Invalid port in Host header "${hostHeader}"`, {
-        host: hostHeader,
-      });
-    }
-  }
-
   if (allowedPorts !== undefined) {
     const portSet = allowedPorts instanceof Set ? allowedPorts : new Set(allowedPorts);
-    if (portSet.size > 0 && port !== null && !portSet.has(port)) {
+    if (portSet.size > 0 && parsed.port !== null && !portSet.has(parsed.port)) {
       throw errors.forbiddenOrigin(
-        `Host header port ${String(port)} is not in allowed ports`,
-        { host: hostHeader, port },
+        `Host header port ${String(parsed.port)} is not in allowed ports`,
+        { host: hostHeader, port: parsed.port },
       );
     }
   }
 
-  return { hostname: rawHostname, port };
+  if (isLoopbackParsedHost(parsed.hostname)) {
+    return parsed;
+  }
+
+  if (
+    allowedHosts !== undefined &&
+    allowedHosts.length > 0 &&
+    matchesAllowedHosts(parsed.hostname, allowedHosts)
+  ) {
+    return parsed;
+  }
+
+  throw errors.forbiddenOrigin(`Forbidden Host header "${hostHeader}"`, {
+    host: hostHeader,
+  });
 }
 
 /**
@@ -134,42 +325,136 @@ export function normalizeLoopbackOrigin(origin: string): string | null {
 }
 
 /**
+ * Parses and normalizes an `http://` or `https://` origin, or returns null if invalid.
+ */
+export function normalizeHttpOrigin(origin: string): NormalizedHttpOrigin | null {
+  if (origin.length === 0 || origin !== origin.trim()) {
+    return null;
+  }
+  const match = HTTP_ORIGIN_PATTERN.exec(origin);
+  if (!match || !match[1] || !match[2]) {
+    return null;
+  }
+  const protocol: 'http:' | 'https:' =
+    match[1].toLowerCase() === 'https' ? 'https:' : 'http:';
+  const parsedHost = parseHostAndPort(match[2]);
+  if (parsedHost === null) {
+    return null;
+  }
+  const normalizedOrigin =
+    parsedHost.port !== null
+      ? `${protocol}//${parsedHost.hostname}:${String(parsedHost.port)}`
+      : `${protocol}//${parsedHost.hostname}`;
+  return {
+    origin: normalizedOrigin,
+    protocol,
+    hostname: parsedHost.hostname,
+    port: parsedHost.port,
+  };
+}
+
+function matchesSameRequestHost(
+  parsedOrigin: NormalizedHttpOrigin,
+  parsedReqHost: ParsedHostHeader,
+): boolean {
+  if (parsedOrigin.hostname !== parsedReqHost.hostname) {
+    return false;
+  }
+  if (parsedOrigin.port === parsedReqHost.port) {
+    return true;
+  }
+  const defaultPort = parsedOrigin.protocol === 'https:' ? 443 : 80;
+  if (parsedOrigin.port === null && parsedReqHost.port === defaultPort) {
+    return true;
+  }
+  if (parsedReqHost.port === null && parsedOrigin.port === defaultPort) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Strict CSRF / DNS-rebinding guard for the HTTP `Origin` header.
- * When `Origin` is present, requires an exact loopback origin
- * (`http://localhost:<port>`, `http://127.0.0.1:<port>`, or `http://[::1]:<port>`).
+ * Preserves strict `http://` loopback validation when neither `allowedOrigins`
+ * nor `allowedHosts` is configured; when configured, also permits `https://`
+ * loopback origins, explicitly listed `allowedOrigins`, `'lan'`, `'same-host'`,
+ * and origins whose hostname matches `allowedHosts`.
  */
 export function validateOriginHeader(
   originHeader: string | undefined,
   method: string,
   allowedOrigins?: ReadonlySet<string> | ReadonlyArray<string>,
+  allowedHosts?: ReadonlyArray<string>,
+  requestHostHeader?: string,
 ): void {
   if (originHeader === undefined) {
     return;
   }
 
-  const normalized = normalizeLoopbackOrigin(originHeader);
-  if (normalized === null) {
+  if (allowedOrigins === undefined && allowedHosts === undefined) {
+    const normalized = normalizeLoopbackOrigin(originHeader);
+    if (normalized === null) {
+      throw errors.forbiddenOrigin(`Forbidden Origin header "${originHeader}"`, {
+        origin: originHeader,
+        method,
+      });
+    }
+    return;
+  }
+
+  const parsedOrigin = normalizeHttpOrigin(originHeader);
+  if (parsedOrigin === null) {
     throw errors.forbiddenOrigin(`Forbidden Origin header "${originHeader}"`, {
       origin: originHeader,
       method,
     });
   }
 
+  if (isLoopbackParsedHost(parsedOrigin.hostname)) {
+    return;
+  }
+
   if (allowedOrigins !== undefined) {
-    const allowedSet = new Set<string>();
     for (const candidate of allowedOrigins) {
-      const normalizedCandidate = normalizeLoopbackOrigin(candidate);
-      if (normalizedCandidate !== null) {
-        allowedSet.add(normalizedCandidate);
+      const trimmed = candidate.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      const lower = trimmed.toLowerCase();
+      if (lower === 'lan') {
+        if (isLanOrPrivateHostname(parsedOrigin.hostname)) {
+          return;
+        }
+        continue;
+      }
+      if (lower === 'same-host') {
+        if (requestHostHeader !== undefined) {
+          const parsedReqHost = parseHostAndPort(requestHostHeader);
+          if (parsedReqHost !== null && matchesSameRequestHost(parsedOrigin, parsedReqHost)) {
+            return;
+          }
+        }
+        continue;
+      }
+      const normalizedCandidate = normalizeHttpOrigin(trimmed);
+      if (normalizedCandidate !== null && normalizedCandidate.origin === parsedOrigin.origin) {
+        return;
       }
     }
-    if (!allowedSet.has(normalized)) {
-      throw errors.forbiddenOrigin(`Origin "${originHeader}" is not in allowedOrigins`, {
-        origin: originHeader,
-        method,
-      });
-    }
   }
+
+  if (
+    allowedHosts !== undefined &&
+    allowedHosts.length > 0 &&
+    matchesAllowedHosts(parsedOrigin.hostname, allowedHosts)
+  ) {
+    return;
+  }
+
+  throw errors.forbiddenOrigin(`Origin "${originHeader}" is not allowed`, {
+    origin: originHeader,
+    method,
+  });
 }
 
 const AUTH_TOKEN_FILENAME = 'auth-token';
@@ -397,6 +682,81 @@ export function validateBearerToken(
 }
 
 /**
+ * Computes a deterministic HMAC-SHA256 session cookie value keyed by `bearerToken`,
+ * automatically invalidating prior sessions whenever the bearer token rotates.
+ */
+export function createSessionCookieValue(bearerToken: string): string {
+  return crypto
+    .createHmac('sha256', bearerToken)
+    .update(SESSION_HMAC_PURPOSE, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Parses an HTTP `Cookie` header and validates the `bureauhaus_session` cookie
+ * against `expectedToken` using constant-time `crypto.timingSafeEqual`.
+ */
+export function verifySessionCookieHeader(
+  cookieHeader: string | undefined,
+  expectedToken: string,
+): boolean {
+  if (!expectedToken || expectedToken.length === 0) {
+    return false;
+  }
+  if (cookieHeader === undefined || cookieHeader.trim().length === 0) {
+    return false;
+  }
+
+  let providedValue: string | null = null;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) {
+      continue;
+    }
+    const name = part.slice(0, eqIdx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      let rawVal = part.slice(eqIdx + 1).trim();
+      if (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) {
+        rawVal = rawVal.slice(1, -1);
+      }
+      providedValue = rawVal;
+      break;
+    }
+  }
+
+  if (providedValue === null || providedValue.length === 0) {
+    return false;
+  }
+
+  const expectedValue = createSessionCookieValue(expectedToken);
+  const providedDigest = sha256Digest(providedValue);
+  const expectedDigest = sha256Digest(expectedValue);
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+/**
+ * Formats a `Set-Cookie` header value for the Bureauhaus read/SSE session cookie.
+ */
+export function formatSessionCookieHeader(
+  value: string,
+  options: { secure: boolean; maxAgeSeconds?: number | undefined },
+): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${value}`,
+    'Path=/api',
+    'HttpOnly',
+    'SameSite=Strict',
+  ];
+  if (options.secure) {
+    parts.push('Secure');
+  }
+  if (options.maxAgeSeconds !== undefined) {
+    parts.push(`Max-Age=${String(Math.max(0, Math.floor(options.maxAgeSeconds)))}`);
+  }
+  return parts.join('; ');
+}
+
+/**
  * Returns true for mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`).
  */
 export function isMutatingMethod(method: string): boolean {
@@ -404,19 +764,36 @@ export function isMutatingMethod(method: string): boolean {
 }
 
 /**
- * Determines whether a request requires Bearer token authentication:
- * required on `/mcp` (all non-OPTIONS methods) and all mutating `/api/*` routes.
+ * Determines whether a request requires authentication:
+ * - Always exempts `OPTIONS`, `GET`/`HEAD /api/health`, and `GET /api/auth/local-token`.
+ * - Always requires Bearer auth on `/mcp` and mutating `/api/*` routes.
+ * - When `options?.requireAuthRead === true`, also requires auth on remaining `/api/*` reads.
  */
-export function requiresBearerAuth(method: string, pathname: string): boolean {
+export function requiresBearerAuth(
+  method: string,
+  pathname: string,
+  options?: { requireAuthRead?: boolean | undefined },
+): boolean {
   const upperMethod = method.toUpperCase();
   if (upperMethod === 'OPTIONS') {
+    return false;
+  }
+  if ((upperMethod === 'GET' || upperMethod === 'HEAD') && pathname === '/api/health') {
+    return false;
+  }
+  if (upperMethod === 'GET' && pathname === '/api/auth/local-token') {
     return false;
   }
   if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
     return true;
   }
-  if ((pathname === '/api' || pathname.startsWith('/api/')) && isMutatingMethod(upperMethod)) {
-    return true;
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    if (isMutatingMethod(upperMethod)) {
+      return true;
+    }
+    if (options?.requireAuthRead === true) {
+      return true;
+    }
   }
   return false;
 }

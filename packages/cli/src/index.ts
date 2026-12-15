@@ -120,6 +120,15 @@ const HELP_TEXT = [
   'Options:',
   '  -h, --help     Show help',
   '  -v, --version  Show version',
+  '',
+  'Serve Options (env fallbacks: BUREAUHAUS_*):',
+  '  --host <host>            Bind host (default: 127.0.0.1, env: BUREAUHAUS_HOST)',
+  '  --port <port>            Bind port (default: 8767)',
+  '  --allow-non-loopback     Allow non-loopback bind host (env: BUREAUHAUS_ALLOW_NON_LOOPBACK)',
+  '  --allow-host <csv>       Allowed Host patterns: host, *.domain, lan (env: BUREAUHAUS_ALLOWED_HOSTS)',
+  '  --allow-origin <csv>     Allowed Origins: url, lan, same-host (env: BUREAUHAUS_ALLOWED_ORIGINS)',
+  '  --trust-proxy            Trust X-Forwarded-* headers from proxy (env: BUREAUHAUS_TRUST_PROXY)',
+  '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BUREAUHAUS_REQUIRE_AUTH_READ)',
 ].join('\n');
 
 function openStore(dbPath: string): SqliteStore {
@@ -268,6 +277,22 @@ function resolveAutoStaticDir(cwd: string): string | undefined {
   return undefined;
 }
 
+function isTruthyEnv(value: string | undefined): boolean {
+  const lower = value?.trim().toLowerCase();
+  return lower === '1' || lower === 'true';
+}
+
+function parseCsvOption(value: string | undefined): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const items = value
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
 async function runServe(
   args: string[],
   cwd: string,
@@ -280,7 +305,12 @@ async function runServe(
     strict: true,
     options: {
       port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
-      host: { type: 'string', default: DEFAULT_SERVER_HOST },
+      host: { type: 'string' },
+      'allow-non-loopback': { type: 'boolean' },
+      'allow-host': { type: 'string' },
+      'allow-origin': { type: 'string' },
+      'trust-proxy': { type: 'boolean' },
+      'require-auth-read': { type: 'boolean' },
       db: { type: 'string', default: DEFAULT_DB_REL },
       artifacts: { type: 'string', default: DEFAULT_ARTIFACTS_REL },
       'static-dir': { type: 'string' },
@@ -294,6 +324,20 @@ async function runServe(
   }
 
   const port = parsePort(values.port);
+  const host =
+    values.host?.trim() || process.env.BUREAUHAUS_HOST?.trim() || DEFAULT_SERVER_HOST;
+  const allowNonLoopback =
+    values['allow-non-loopback'] ?? isTruthyEnv(process.env.BUREAUHAUS_ALLOW_NON_LOOPBACK);
+  const allowedHosts = parseCsvOption(
+    values['allow-host'] ?? process.env.BUREAUHAUS_ALLOWED_HOSTS,
+  );
+  const allowedOrigins = parseCsvOption(
+    values['allow-origin'] ?? process.env.BUREAUHAUS_ALLOWED_ORIGINS,
+  );
+  const trustProxy =
+    values['trust-proxy'] ?? isTruthyEnv(process.env.BUREAUHAUS_TRUST_PROXY);
+  const requireAuthRead =
+    values['require-auth-read'] ?? isTruthyEnv(process.env.BUREAUHAUS_REQUIRE_AUTH_READ);
   const dbPath = path.resolve(cwd, values.db);
   const artifactsDir = path.resolve(cwd, values.artifacts);
   const staticDir = values['static-dir']
@@ -379,8 +423,13 @@ async function runServe(
   server = createBureauhausServer({
     store,
     artifactsDir,
-    host: values.host,
+    host,
     port,
+    allowNonLoopback,
+    allowedHosts,
+    allowedOrigins,
+    trustProxy,
+    requireAuthRead,
     bearerToken,
     version: installedVersion,
     getUpdateStatus: () => latestUpdateStatus,
@@ -408,11 +457,13 @@ async function runServe(
 
   try {
     const address = await server.start();
+    const isWildcardBind = address.host === '0.0.0.0' || address.host === '::';
+    const runtimeHost = isWildcardBind ? DEFAULT_SERVER_HOST : address.host;
     if (shouldTrackRuntime) {
       try {
         await writeServerRuntime({
           pid: process.pid,
-          host: address.host,
+          host: runtimeHost,
           port: address.port,
           db_path: dbPath,
           artifacts_dir: artifactsDir,
@@ -436,6 +487,9 @@ async function runServe(
     }
     if (!values.quiet) {
       stdout(`Bureauhaus server listening on ${address.url}`);
+      if (isWildcardBind) {
+        stdout(`  local: http://${DEFAULT_SERVER_HOST}:${String(address.port)}/`);
+      }
       if (staticDir) {
         stdout(`  ui: ${address.url}/ (${staticDir})`);
       }
