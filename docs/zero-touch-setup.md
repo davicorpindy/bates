@@ -1,4 +1,4 @@
-# 06 — Zero-Touch Setup, Multi-Project Switching & Feedback Loop
+# Zero-Touch Setup, Multi-Project Switching & Feedback Loop
 
 Bureauhaus is designed to stay out of your way: agent harnesses launch `stdio` MCP on demand, the local Ops Board UI spins up automatically when needed, an optional OS service keeps the board alive across reboots, and human feedback flows straight back into active agent sessions.
 

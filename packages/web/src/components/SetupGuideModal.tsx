@@ -571,7 +571,7 @@ export function SetupGuideModal({
             className="text-[10px] text-[var(--bh-text-muted)]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
-            Docs: docs/setup-agents.md · docs/06-zero-touch-setup.md · Press Esc to close
+            Docs: docs/setup-agents.md · docs/zero-touch-setup.md · Press Esc to close
           </span>
           <button
             type="button"

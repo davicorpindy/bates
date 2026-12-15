@@ -11,7 +11,7 @@ All subagents working in `/Users/walter/Projects/bureauhaus` MUST follow this co
 ## 2. Grounding & Design (`how` / `why` / `architect`)
 
 - **Ground before editing**: inspect affected code and trace both `how` (call sites, types, tests, runtime boundaries) and `why` (design doc / contract / invariant intent) before any non-trivial edit.
-- **Respect module boundaries (`architect`)**: when crossing packages (`@bureauhaus/core`, `export`, `policy`, `release`, `mcp`, `server`, `web`, `cli`), validate against frozen `@bureauhaus/core` contracts and `docs/03-architecture.md` rather than inventing ad-hoc cross-package coupling.
+- **Respect module boundaries (`architect`)**: when crossing packages (`@bureauhaus/core`, `export`, `policy`, `release`, `mcp`, `server`, `web`, `cli`), validate against frozen `@bureauhaus/core` contracts and `docs/architecture.md` rather than inventing ad-hoc cross-package coupling.
 - **UX & Pixel Studio (`t_007`, `t_008`, `t_015`–`t_018`, `t_020`)**:
   - *Exhaust the Design Space*: evaluate layout, state transitions, reduced-motion, and failure states before locking UI/art choices.
   - *Experience First*: design for dark-matte legibility, crisp integer pixel scaling, responsiveness, and zero clutter before wiring polish.

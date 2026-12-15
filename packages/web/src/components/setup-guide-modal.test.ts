@@ -77,6 +77,7 @@ describe('SetupGuideModal and buildSetupCommands', () => {
       expect(html).toContain('bureauhaus token');
       expect(html).toContain('~/.bureauhaus/auth-token');
       expect(html).toContain('docs/setup-agents.md');
+      expect(html).toContain('docs/zero-touch-setup.md');
       expect(html).toContain('Antigravity');
       expect(html).toContain('Claude Code');
       expect(html).toContain('Codex');
