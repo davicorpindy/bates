@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.0-dev]
+
+- **Shared Creative Studio, Customizable Crew & Live Assignments**: Redesigned Pixel Studio into the shared Creative Studio (`iso-room`, `iso-exhibits`, `renderer`), added customizable crew names, wardrobe, and desk companions (`CrewEditor`, `studio/identity`), and surfaced live agent progress and assignment displays across `OpsBoard`, `CardModal`, and `ActivityLog`.
+- **Optional Per-Card Human Approval Gate (`requires_approval`)**: Added optional per-card `requires_approval` gating that enforces human review approval before completion, blocks metadata verdict/policy spoofing, and automatically extends active worker leases upon approval.
+- **Offline SHA-256-Pinned `pstack` Skills & Docker Build Context Fix**: Added vendored SHA-256-pinned `pstack` skills (`vendor/pstack`, `scripts/pstack.mjs`, `pstack_skill` MCP tool, `poteto-agent` prompt, `pstack://skills/*` resources, `b8s skills list|install`, weekly CI check workflow) and updated `.dockerignore` (`!vendor/pstack/**/*.md`) so vendored skill Markdown files are preserved in Docker builds.
+
 ## [0.13.0-dev]
 
 - **Human Review Approve / Deny Lifecycle (`t_094`)**: Added core `reviewCard` approve/deny verdict lifecycle, bearer-protected `POST /api/cards/:id/review` with live SSE broadcast, `inbox.review_decision` and `pending_feedback_cards.review_verdict` agent feedback surfacing, and updated compiled policy docs.
