@@ -524,16 +524,17 @@ describe('SqliteStore', () => {
       expect(storedReceipt).toEqual(completed.receipt);
 
       const allEvents = await store.listEventsSince(0);
-      expect(allEvents.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+      expect(allEvents.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
       expect(allEvents.map((e) => e.event_type)).toEqual([
         EVENT_TYPES.CARD_CREATED,
         EVENT_TYPES.CARD_CLAIMED,
+        EVENT_TYPES.CARD_PROGRESS,
         EVENT_TYPES.RECEIPT_VERIFIED,
         EVENT_TYPES.CARD_COMPLETED,
       ]);
 
       const replayTail = await store.listEventsSince(2);
-      expect(replayTail.map((e) => e.seq)).toEqual([3, 4]);
+      expect(replayTail.map((e) => e.seq)).toEqual([3, 4, 5]);
     } finally {
       await store.close();
     }
@@ -2471,6 +2472,202 @@ describe('SqliteStore', () => {
       const otherAbsQuery = await store.getPolicy({ repo: '/tmp/elsewhere/myrepo' });
       expect(otherAbsQuery.rules.map((r) => r.id)).toEqual(['dec_repo_slug']);
       expect(otherAbsQuery.pending_decisions).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('23. computes progress_hint (null/fresh/stale), omits message until stale, and excludes source: system milestones', async () => {
+    let nowMs = Date.parse('2026-12-15T12:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      now: () => new Date(nowMs),
+    });
+    try {
+      await store.createCard(
+        { id: 'c_hint', title: 'Progress hint test', column: 'ready' },
+        USER_ACTOR,
+      );
+
+      // Prior lease posts progress, then releases -> must NOT leak into next lease
+      const oldClaim = await store.claimCard(
+        { card_id: 'c_hint', agent_id: 'agent_old', session_id: 'sess_old' },
+        agentActor('agent_old', 'sess_old'),
+      );
+      await store.postProgress(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_old',
+          session_id: 'sess_old',
+          lease_token: oldClaim.lease_token,
+          summary: 'Old lease progress',
+          percent_complete: 10,
+        },
+        agentActor('agent_old', 'sess_old'),
+      );
+      await store.releaseCard(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_old',
+          session_id: 'sess_old',
+          lease_token: oldClaim.lease_token,
+          target_column: 'ready',
+        },
+        agentActor('agent_old', 'sess_old'),
+      );
+
+      nowMs += 30_000;
+      const claim = await store.claimCard(
+        { card_id: 'c_hint', agent_id: 'agent_new', session_id: 'sess_new' },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(claim.progress_hint).toEqual({
+        last_progress_at: null,
+        seconds_since_progress: 0,
+        recommended_interval_seconds: 90,
+      });
+      expect(claim.progress_hint?.message).toBeUndefined();
+
+      // Advance 60s (fresh, <= 90s): no message, null last_progress_at (system claim event ignored)
+      nowMs += 60_000;
+      const hbFresh = await store.heartbeatLease(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+          progress_note: 'Heartbeat note alone',
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(hbFresh.progress_hint).toEqual({
+        last_progress_at: null,
+        seconds_since_progress: 60,
+        recommended_interval_seconds: 90,
+      });
+      expect(hbFresh.progress_hint?.message).toBeUndefined();
+
+      // Advance another 60s (120s since lease start, stale > 90s): message appears
+      nowMs += 60_000;
+      const hbStaleFromLease = await store.heartbeatLease(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(hbStaleFromLease.progress_hint).toEqual({
+        last_progress_at: null,
+        seconds_since_progress: 120,
+        recommended_interval_seconds: 90,
+        message: 'No progress note in 2 min — call post_progress with a short summary and percent_complete.',
+      });
+
+      // Agent calls postProgress -> resets hint to fresh
+      nowMs += 5_000;
+      const prog = await store.postProgress(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+          summary: 'Implemented core store logic',
+          percent_complete: 50,
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(prog.progress_hint).toEqual({
+        last_progress_at: prog.created_at,
+        seconds_since_progress: 0,
+        recommended_interval_seconds: 90,
+      });
+
+      // Advance 90s (boundary: NOT > 90) -> still fresh, no message
+      nowMs += 90_000;
+      const hbBoundary = await store.heartbeatLease(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(hbBoundary.progress_hint).toEqual({
+        last_progress_at: prog.created_at,
+        seconds_since_progress: 90,
+        recommended_interval_seconds: 90,
+      });
+      expect(hbBoundary.progress_hint?.message).toBeUndefined();
+
+      // Advance 1s (91s > 90) -> stale with message
+      nowMs += 1_000;
+      const hbStaleAfterProgress = await store.heartbeatLease(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(hbStaleAfterProgress.progress_hint).toEqual({
+        last_progress_at: prog.created_at,
+        seconds_since_progress: 91,
+        recommended_interval_seconds: 90,
+        message: 'No progress note in 1 min — call post_progress with a short summary and percent_complete.',
+      });
+
+      // request_review + reviewCard emit system progress events labelled source: 'system'
+      nowMs += 10_000;
+      await store.requestReview(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+          summary: 'Ready for review',
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      nowMs += 10_000;
+      await store.reviewCard(
+        {
+          card_id: 'c_hint',
+          decision: 'deny',
+          note: 'Add more tests',
+        },
+        USER_ACTOR,
+      );
+
+      // Even after request_review & reviewCard system events, progress_hint still tracks prog.created_at!
+      nowMs += 10_000;
+      const hbAfterSystemMilestones = await store.heartbeatLease(
+        {
+          card_id: 'c_hint',
+          agent_id: 'agent_new',
+          session_id: 'sess_new',
+          lease_token: claim.lease_token,
+        },
+        agentActor('agent_new', 'sess_new'),
+      );
+      expect(hbAfterSystemMilestones.progress_hint?.last_progress_at).toBe(prog.created_at);
+      expect(hbAfterSystemMilestones.progress_hint?.seconds_since_progress).toBe(121);
+
+      // Verify system milestone payloads
+      const cardEvents = (await store.listEventsSince(0)).filter(
+        (e) => e.entity_id === 'c_hint' && e.event_type === EVENT_TYPES.CARD_PROGRESS,
+      );
+      const systemPayloads = cardEvents
+        .map((e) => JSON.parse(e.payload_json) as { source?: string; summary?: string; lease_token?: number | null })
+        .filter((p) => p.source === 'system');
+      expect(systemPayloads).toEqual([
+        { source: 'system', summary: 'Claimed by agent_old', lease_token: oldClaim.lease_token },
+        { source: 'system', summary: 'Claimed by agent_new', lease_token: claim.lease_token },
+        { source: 'system', summary: 'Submitted for review', lease_token: claim.lease_token },
+        { source: 'system', summary: 'Human denied', lease_token: claim.lease_token },
+      ]);
     } finally {
       await store.close();
     }

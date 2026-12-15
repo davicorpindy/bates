@@ -633,6 +633,15 @@ export const NextTaskOutputSchema = z.object({
   pending_decisions: z.array(PendingDecisionSummarySchema).optional(),
 });
 
+export const RECOMMENDED_PROGRESS_INTERVAL_SECONDS = 90 as const;
+
+export const ProgressHintSchema = z.object({
+  last_progress_at: IsoTimestampSchema.nullable(),
+  seconds_since_progress: z.number().int().min(0),
+  recommended_interval_seconds: z.literal(RECOMMENDED_PROGRESS_INTERVAL_SECONDS),
+  message: NonEmptyStringSchema.optional(),
+});
+
 // 3. claim_task
 export const ClaimTaskInputSchema = z.object({
   card_id: NonEmptyStringSchema,
@@ -659,6 +668,7 @@ export const ClaimTaskOutputSchema = z.object({
   worktree_path: NonEmptyStringSchema.nullable(),
   branch: NonEmptyStringSchema.nullable(),
   event_seq: z.number().int().min(1),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 4. heartbeat
@@ -688,6 +698,7 @@ export const HeartbeatOutputSchema = z.object({
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   event_seq: z.number().int().min(1),
   inbox: AgentInboxSchema.optional(),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 5. post_progress
@@ -717,6 +728,7 @@ export const PostProgressOutputSchema = z.object({
   latest_artifact_id: NonEmptyStringSchema.nullable(),
   created_at: IsoTimestampSchema,
   inbox: AgentInboxSchema.optional(),
+  progress_hint: ProgressHintSchema.optional(),
 });
 
 // 6. comment

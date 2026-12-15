@@ -23,6 +23,7 @@ import { applyMigrations } from './migrations.js';
 import {
   CommentKindSchema,
   EVENT_TYPES,
+  RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
   ReceiptSubmissionSchema,
   ReceiptTrustPolicySchema,
   RemoteGitBoardConfigSchema,
@@ -107,6 +108,7 @@ import type {
   PostProgressInput,
   PostProgressOutput,
   Priority,
+  ProgressHint,
   ProposeDecisionOutput,
   Receipt,
   ReceiptSubmission,
@@ -1297,6 +1299,105 @@ export class SqliteStore implements Store {
       unread_human_comments: unreadHumanComments,
       ...(reviewDecision !== undefined ? { review_decision: reviewDecision } : {}),
       latest_feedback_seq: Math.max(latestCommentSeq, latestHumanEditSeq, reviewDecisionSeq),
+    };
+  }
+
+  private emitSystemProgressInTx(params: {
+    card_id: string;
+    actor: ActorContext;
+    summary: string;
+    lease_token: number | null;
+    created_at: string;
+  }): EventRecord {
+    return this.appendEventInTx({
+      event_type: EVENT_TYPES.CARD_PROGRESS,
+      entity_type: 'card',
+      entity_id: params.card_id,
+      actor: params.actor,
+      idempotency_key: null,
+      before_json: null,
+      after_json: null,
+      payload_json: JSON.stringify({
+        source: 'system',
+        summary: params.summary,
+        lease_token: params.lease_token,
+      }),
+      created_at: params.created_at,
+    });
+  }
+
+  private computeProgressHintInTx(
+    cardId: string,
+    lease: Pick<LeaseRow, 'claim_seq' | 'lease_token' | 'created_at'>,
+    nowIso: string,
+  ): ProgressHint {
+    const minSeq = lease.claim_seq ?? 0;
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json, created_at
+         FROM events
+         WHERE entity_type = 'card'
+           AND entity_id = ?
+           AND event_type = ?
+           AND seq >= ?
+         ORDER BY seq DESC`,
+      )
+      .all(cardId, EVENT_TYPES.CARD_PROGRESS, minSeq) as Array<{
+      payload_json: string;
+      created_at: string;
+    }>;
+
+    const leaseCreatedMs = Date.parse(lease.created_at);
+    let lastProgressAt: string | null = null;
+    for (const row of rows) {
+      let payload: { source?: unknown; lease_token?: unknown } = {};
+      try {
+        payload = JSON.parse(row.payload_json) as {
+          source?: unknown;
+          lease_token?: unknown;
+        };
+      } catch {
+        continue;
+      }
+      if (payload.source === 'system') {
+        continue;
+      }
+      if (
+        typeof payload.lease_token === 'number' &&
+        payload.lease_token !== lease.lease_token
+      ) {
+        continue;
+      }
+      const eventMs = Date.parse(row.created_at);
+      if (!Number.isFinite(eventMs) || eventMs < leaseCreatedMs) {
+        continue;
+      }
+      lastProgressAt = row.created_at;
+      break;
+    }
+
+    const refMs =
+      lastProgressAt !== null ? Date.parse(lastProgressAt) : leaseCreatedMs;
+    const nowMs = Date.parse(nowIso);
+    const secondsSinceProgress =
+      Number.isFinite(nowMs) && Number.isFinite(refMs)
+        ? Math.max(0, Math.floor((nowMs - refMs) / 1000))
+        : 0;
+
+    if (secondsSinceProgress > RECOMMENDED_PROGRESS_INTERVAL_SECONDS) {
+      const minutes = Math.max(1, Math.floor(secondsSinceProgress / 60));
+      return {
+        last_progress_at: lastProgressAt,
+        seconds_since_progress: secondsSinceProgress,
+        recommended_interval_seconds: RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
+        message: `No progress note in ${minutes} min — call post_progress with a short summary and percent_complete.`,
+      };
+    }
+
+    return {
+      last_progress_at: lastProgressAt,
+      seconds_since_progress: secondsSinceProgress,
+      recommended_interval_seconds: RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
     };
   }
 
@@ -2900,9 +3001,17 @@ export class SqliteStore implements Store {
         )
         .run(afterCard.version, afterCard.version, event.seq, leaseId);
 
+      const systemProgressEvent = this.emitSystemProgressInTx({
+        card_id: card.id,
+        actor,
+        summary: `Claimed by ${input.agent_id}`,
+        lease_token: leaseToken,
+        created_at: nowIso,
+      });
+
       this.db
         .prepare('UPDATE cards SET last_agent_sync_seq = ? WHERE id = ?')
-        .run(event.seq, card.id);
+        .run(systemProgressEvent.seq, card.id);
 
       const result: ClaimTaskOutput = {
         card_id: card.id,
@@ -2915,7 +3024,12 @@ export class SqliteStore implements Store {
         reclaim_count: afterCard.reclaim_count,
         worktree_path: afterCard.worktree_path,
         branch: afterCard.branch,
-        event_seq: event.seq,
+        event_seq: systemProgressEvent.seq,
+        progress_hint: {
+          last_progress_at: null,
+          seconds_since_progress: 0,
+          recommended_interval_seconds: RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
+        },
       };
 
       this.saveIdempotencyInTx(
@@ -3033,6 +3147,12 @@ export class SqliteStore implements Store {
         created_at: nowIso,
       });
 
+      const progressHint = this.computeProgressHintInTx(
+        input.card_id,
+        leaseRow,
+        nowIso,
+      );
+
       const result: HeartbeatOutput = {
         card_id: input.card_id,
         lease_id: lease.id,
@@ -3042,6 +3162,7 @@ export class SqliteStore implements Store {
         latest_artifact_id: latestArtifactId,
         event_seq: event.seq,
         inbox,
+        progress_hint: progressHint,
       };
 
       this.saveIdempotencyInTx(
@@ -3153,6 +3274,12 @@ export class SqliteStore implements Store {
         created_at: nowIso,
       });
 
+      const progressHint = this.computeProgressHintInTx(
+        input.card_id,
+        leaseRow,
+        nowIso,
+      );
+
       const result: PostProgressOutput = {
         card_id: input.card_id,
         lease_token: lease.lease_token,
@@ -3161,6 +3288,7 @@ export class SqliteStore implements Store {
         latest_artifact_id: latestArtifactId,
         created_at: event.created_at,
         inbox,
+        progress_hint: progressHint,
       };
 
       this.saveIdempotencyInTx(
@@ -3585,7 +3713,7 @@ export class SqliteStore implements Store {
         }
       }
 
-      let latestSeq = reviewEvent.seq;
+      let humanEditSeq = reviewEvent.seq;
       if (targetColumn !== 'review') {
         const moveEvent = this.appendEventInTx({
           event_type: EVENT_TYPES.CARD_MOVED,
@@ -3604,12 +3732,21 @@ export class SqliteStore implements Store {
           }),
           created_at: nowIso,
         });
-        latestSeq = Math.max(reviewEvent.seq, moveEvent.seq);
+        humanEditSeq = Math.max(reviewEvent.seq, moveEvent.seq);
       }
+
+      const systemProgressEvent = this.emitSystemProgressInTx({
+        card_id: card.id,
+        actor,
+        summary: verdict === 'approved' ? 'Human approved' : 'Human denied',
+        lease_token: activeLease?.lease_token ?? releasedLeaseToken ?? null,
+        created_at: nowIso,
+      });
+      const latestSeq = Math.max(humanEditSeq, systemProgressEvent.seq);
 
       this.db
         .prepare('UPDATE cards SET last_human_edit_seq = ? WHERE id = ?')
-        .run(latestSeq, card.id);
+        .run(humanEditSeq, card.id);
 
       const comment = this.parseCommentFromEvent(commentEvent);
       const result: ReviewCardResult = {
@@ -3874,13 +4011,21 @@ export class SqliteStore implements Store {
         created_at: nowIso,
       });
 
+      const systemProgressEvent = this.emitSystemProgressInTx({
+        card_id: card.id,
+        actor,
+        summary: 'Submitted for review',
+        lease_token: lease.lease_token,
+        created_at: nowIso,
+      });
+
       const result: RequestReviewOutput = {
         card_id: card.id,
         column: afterCard.column,
         version: afterCard.version,
         lease_token: lease.lease_token,
         receipt_id: receiptId,
-        event_seq: event.seq,
+        event_seq: systemProgressEvent.seq,
       };
 
       this.saveIdempotencyInTx(
