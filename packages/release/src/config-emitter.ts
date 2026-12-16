@@ -4,7 +4,7 @@ import {
   type Receipt,
   type Release,
   type ReleaseStatus,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   compareAscii,
   formatReceiptBadge,

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EventRecord, ProjectEntry } from '@bureauhaus/core';
+import type { EventRecord, ProjectEntry } from '@bates/core';
 import {
   ApiRequestError,
   SSE_EVENT_TYPES,
@@ -53,8 +53,8 @@ function makeProject(id: string, name: string): ProjectEntry {
     id,
     name,
     repo_path: `/tmp/repos/${id}`,
-    db_path: `/tmp/repos/${id}/.bureauhaus/bureauhaus.db`,
-    artifacts_dir: `/tmp/repos/${id}/.bureauhaus/artifacts`,
+    db_path: `/tmp/repos/${id}/.bates/bates.db`,
+    artifacts_dir: `/tmp/repos/${id}/.bates/artifacts`,
     created_at: '2026-12-14T00:00:00.000Z',
     last_opened_at: '2026-12-14T01:00:00.000Z',
   };
@@ -169,7 +169,7 @@ describe('API client Wave 3a endpoints & SSE types', () => {
     expect(parsed.searchParams.get('event_type')).toBe('card.updated');
     expect(parsed.searchParams.get('project')).toBe('proj_1');
     const headers = init?.headers as Headers;
-    expect(headers.get('X-Bureauhaus-Project')).toBe('proj_1');
+    expect(headers.get('X-Bates-Project')).toBe('proj_1');
   });
 
   it('fetchWorkHoursMetrics queries /api/metrics/work-hours with optional filters', async () => {
@@ -512,7 +512,7 @@ describe('useAuthRecovery helpers & single-flight 401 retry', () => {
     );
     expect(always401Op).toHaveBeenCalledTimes(2);
     expect(openedRetry401).toHaveLength(1);
-    expect(openedRetry401[0]).toContain('bureauhaus token');
+    expect(openedRetry401[0]).toContain('bates token');
 
     // 3. Non-401 errors pass through without opening AuthModal
     const openedOther: Array<string | undefined> = [];
@@ -655,7 +655,7 @@ describe('useProjectSync URL & SSE state helpers', () => {
 });
 
 describe('AuthModal rendering', () => {
-  it('renders dark-matte auth modal with notice, Clear button, loopback Re-sync button, and bureauhaus token CLI command', () => {
+  it('renders dark-matte auth modal with notice, Clear button, loopback Re-sync button, and bates token CLI command', () => {
     const loopbackHtml = renderToStaticMarkup(
       createElement(AuthModal, {
         initialToken: 'tok_1234',

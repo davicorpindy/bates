@@ -213,7 +213,7 @@ async function writeAtomicFile(targetPath: string, content: string): Promise<voi
 }
 
 /**
- * Non-destructively merges and atomically writes the Bureauhaus MCP entry
+ * Non-destructively merges and atomically writes the Bates MCP entry
  * into the target client's configuration file.
  */
 export async function writeClientMcpConfig(

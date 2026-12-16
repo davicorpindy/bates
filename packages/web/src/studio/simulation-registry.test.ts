@@ -1,4 +1,4 @@
-import type { AgentIdentity, BoardSnapshotOutput } from '@bureauhaus/core';
+import type { AgentIdentity, BoardSnapshotOutput } from '@bates/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_REMOUNT_CATCHUP_TICKS,

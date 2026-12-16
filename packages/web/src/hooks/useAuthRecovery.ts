@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiRequestError, fetchLocalAuthToken } from '../api/client.js';
 
-export const STORAGE_AUTH_TOKEN_KEY = 'bureauhaus.auth_token';
+export const STORAGE_AUTH_TOKEN_KEY = 'bates.auth_token';
 export const HOSTED_AUTH_REQUIRED_NOTICE =
-  'This hosted Bureauhaus instance requires a Bearer token. Enter your BUREAUHAUS_TOKEN to authenticate.';
+  'This hosted Bates instance requires a Bearer token. Enter your BATES_TOKEN to authenticate.';
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set([
   '127.0.0.1',
@@ -222,7 +222,7 @@ export function createAuthRecoveryController(
       if (recoveredToken === null || recoveredToken.length === 0) {
         const notice =
           execOptions?.authPromptNotice ??
-          'Could not auto-sync the local bearer token. Run "bureauhaus token" and paste it below.';
+          'Could not auto-sync the local bearer token. Run "bates token" and paste it below.';
         const afterFail = getOptions();
         afterFail.onNotice?.(notice);
         afterFail.onOpenAuthModal?.(notice);
@@ -235,7 +235,7 @@ export function createAuthRecoveryController(
         if (isUnauthorizedError(retryErr)) {
           const notice =
             execOptions?.authPromptNotice ??
-            'Synced local bearer token was rejected (401). Run "bureauhaus token" to verify.';
+            'Synced local bearer token was rejected (401). Run "bates token" to verify.';
           const afterRetry = getOptions();
           afterRetry.onNotice?.(notice);
           afterRetry.onOpenAuthModal?.(notice);

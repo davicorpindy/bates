@@ -5,7 +5,7 @@ import type {
   Card,
   EventRecord,
   Lease,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { describe, expect, it } from 'vitest';
 import { resolveDisplayName } from './identity.js';
 import {

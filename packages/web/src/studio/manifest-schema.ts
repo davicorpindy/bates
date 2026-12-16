@@ -493,12 +493,12 @@ export function createBuiltInStudioManifest(): DecorationPackManifest {
   });
 
   return {
-    id: 'bureauhaus-hi-bit-core',
-    name: 'Bureauhaus Modern Hi-Bit Pixel Studio',
+    id: 'bates-hi-bit-core',
+    name: 'Bates Modern Hi-Bit Pixel Studio',
     version: '0.4.0',
     license: 'Apache-2.0',
     tileSize: 16,
-    author: 'Bureauhaus Contributors',
+    author: 'Bates Contributors',
     description:
       'Original procedural hi-bit architectural studio rooms, lighting, office props, and modular animated avatars.',
     props,

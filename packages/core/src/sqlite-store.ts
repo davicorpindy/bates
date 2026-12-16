@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
   alreadyClaimedError,
-  createBureauhausError,
+  createBatesError,
   dagCycleError,
   deadLetteredError,
   decisionApprovalRequiredError,
@@ -19,6 +19,7 @@ import {
   versionConflictError,
   wipLimitExceededError,
 } from './errors.js';
+import { readBatesEnv } from './env.js';
 import { applyMigrations } from './migrations.js';
 import {
   AgentDisplayNameSchema,
@@ -157,6 +158,7 @@ const DEFAULT_IDLE_AGENT_SWEEPER_ACTOR: ActorContext = {
 function resolveIdleTtlSeconds(
   explicit: number | undefined,
   envVarName: string,
+  legacyEnvVarName: string,
   fallbackSeconds: number,
   fieldName: string,
 ): number {
@@ -168,7 +170,7 @@ function resolveIdleTtlSeconds(
     }
     return explicit;
   }
-  const rawEnv = process.env[envVarName]?.trim();
+  const rawEnv = readBatesEnv(envVarName, legacyEnvVarName)?.trim();
   if (rawEnv !== undefined && rawEnv.length > 0) {
     const parsed = Number(rawEnv);
     if (Number.isFinite(parsed) && parsed >= 0) {
@@ -616,7 +618,7 @@ function rowToBoardSnapshotAgentSummary(
 }
 
 /**
- * SQLite WAL + STRICT implementation of the canonical Bureauhaus Store contract.
+ * SQLite WAL + STRICT implementation of the canonical Bates Store contract.
  */
 export class SqliteStore implements Store {
   readonly db: DatabaseSync;
@@ -2016,7 +2018,7 @@ export class SqliteStore implements Store {
     };
     const decision = await this.deps.policy_evaluator.evaluate(ctx);
     if (!decision.allowed) {
-      throw createBureauhausError(
+      throw createBatesError(
         decision.code ?? 'POLICY_DENIED',
         decision.reason ?? `Policy denied action '${action}' on card '${card.id}'`,
         { details: { violated_decision_ids: decision.violated_decision_ids } },
@@ -5950,12 +5952,14 @@ export class SqliteStore implements Store {
     return {
       subagentIdleTtlSeconds: resolveIdleTtlSeconds(
         options?.subagentIdleTtlSeconds ?? this.deps.subagentIdleTtlSeconds,
+        'BATES_AGENT_IDLE_TTL_SECONDS',
         'BUREAUHAUS_AGENT_IDLE_TTL_SECONDS',
         DEFAULT_SUBAGENT_IDLE_TTL_SECONDS,
         'subagentIdleTtlSeconds',
       ),
       pmIdleTtlSeconds: resolveIdleTtlSeconds(
         options?.pmIdleTtlSeconds ?? this.deps.pmIdleTtlSeconds,
+        'BATES_PM_IDLE_TTL_SECONDS',
         'BUREAUHAUS_PM_IDLE_TTL_SECONDS',
         DEFAULT_PM_IDLE_TTL_SECONDS,
         'pmIdleTtlSeconds',

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Card, Receipt, Release } from '@bureauhaus/core';
+import type { Card, Receipt, Release } from '@bates/core';
 import {
   ReleaseTrain,
   buildChangesetSnippetPreview,
@@ -27,7 +27,7 @@ function makeCard(overrides: Partial<Card> = {}): Card {
     priority: 'P1',
     rank: 'a',
     department: 'core',
-    repo: '@bureauhaus/core',
+    repo: '@bates/core',
     branch: 'feat/sample',
     worktree_path: '.worktrees/t_sample',
     pr_url: null,
@@ -192,7 +192,7 @@ describe('ReleaseTrain pure helpers', () => {
       id: 't_020',
       title: 'Release Train UI',
       department: 'art',
-      repo: '@bureauhaus/web',
+      repo: '@bates/web',
       semver_bump: 'minor',
     });
     const asserted = makeReceipt({
@@ -225,12 +225,12 @@ describe('ReleaseTrain pure helpers', () => {
     const release = makeRelease({ version: '0.4.0-dev' });
     const rpConfig = buildReleasePleaseConfigPreview(release, [card]);
     expect(rpConfig).toContain('"separate-pull-requests": true');
-    expect(rpConfig).toContain('"@bureauhaus/web"');
+    expect(rpConfig).toContain('"@bates/web"');
     expect(rpConfig).toContain('"extra-label": "0.4.0-dev"');
 
     const changeset = buildChangesetSnippetPreview(card, chosen);
     expect(changeset.filename).toBe('.changeset/t_020.md');
-    expect(changeset.content).toContain('"@bureauhaus/web": minor');
+    expect(changeset.content).toContain('"@bates/web": minor');
     expect(changeset.content).toContain('- Verification: [VERIFIED]');
   });
 });
@@ -309,7 +309,7 @@ describe('ReleaseTrain static markup rendering', () => {
 
     // What Ship Executes dry-run checklist panel on planned/proposed releases
     expect(markup).toContain('What Ship Executes');
-    expect(markup).toContain('Lock milestone in Bureauhaus ledger (SQLite + SSE + Bayer dither)');
+    expect(markup).toContain('Lock milestone in Bates ledger (SQLite + SSE + Bayer dither)');
     expect(markup).toContain('Update CHANGELOG.md');
     expect(markup).toContain('Bump package.json version');
     expect(markup).toContain('Commit &amp; create annotated Git tag');

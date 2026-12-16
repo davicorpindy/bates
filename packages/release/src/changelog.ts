@@ -3,7 +3,7 @@ import {
   type Card,
   type Receipt,
   type SemverBump,
-} from '@bureauhaus/core';
+} from '@bates/core';
 
 interface ChangelogGroupSpec {
   readonly bump: SemverBump;

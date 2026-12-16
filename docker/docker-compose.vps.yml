@@ -1,37 +1,37 @@
-# Bureauhaus HTTPS VPS Overlay (fronted by Caddy on 80/443)
+# Bates HTTPS VPS Overlay (fronted by Caddy on 80/443)
 # Usage:
 #   cp .env.docker.example .env
 #   cp docker/Caddyfile.example docker/Caddyfile
 #   docker compose -f docker-compose.yml -f docker/docker-compose.vps.yml up -d
 
 services:
-  bureauhaus:
+  bates:
     # Clear direct host port binding so 8767 is only reachable via Caddy on the internal network
     ports: !reset []
     expose:
       - "8767"
     environment:
-      BUREAUHAUS_ALLOWED_HOSTS: "${BUREAUHAUS_ALLOWED_HOSTS:-board.example.com}"
-      BUREAUHAUS_ALLOWED_ORIGINS: "${BUREAUHAUS_ALLOWED_ORIGINS:-same-host}"
-      BUREAUHAUS_TRUST_PROXY: "${BUREAUHAUS_TRUST_PROXY:-1}"
-      BUREAUHAUS_REQUIRE_AUTH_READ: "${BUREAUHAUS_REQUIRE_AUTH_READ:-1}"
-      BUREAUHAUS_MIRRORS_DIR: "${BUREAUHAUS_MIRRORS_DIR:-/data/mirrors}"
-      BUREAUHAUS_GITHUB_TOKEN: "${BUREAUHAUS_GITHUB_TOKEN:-}"
-      BUREAUHAUS_ATTESTATION_SECRET: "${BUREAUHAUS_ATTESTATION_SECRET:-}"
-      BUREAUHAUS_PATH_MAPPINGS: "${BUREAUHAUS_PATH_MAPPINGS:-}"
+      BATES_ALLOWED_HOSTS: "${BATES_ALLOWED_HOSTS:-board.example.com}"
+      BATES_ALLOWED_ORIGINS: "${BATES_ALLOWED_ORIGINS:-same-host}"
+      BATES_TRUST_PROXY: "${BATES_TRUST_PROXY:-1}"
+      BATES_REQUIRE_AUTH_READ: "${BATES_REQUIRE_AUTH_READ:-1}"
+      BATES_MIRRORS_DIR: "${BATES_MIRRORS_DIR:-/data/mirrors}"
+      BATES_GITHUB_TOKEN: "${BATES_GITHUB_TOKEN:-}"
+      BATES_ATTESTATION_SECRET: "${BATES_ATTESTATION_SECRET:-}"
+      BATES_PATH_MAPPINGS: "${BATES_PATH_MAPPINGS:-}"
 
   caddy:
     image: caddy:2-alpine
-    container_name: bureauhaus-caddy
+    container_name: bates-caddy
     restart: unless-stopped
     depends_on:
-      bureauhaus:
+      bates:
         condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
     environment:
-      BUREAUHAUS_DOMAIN: "${BUREAUHAUS_DOMAIN:-board.example.com}"
+      BATES_DOMAIN: "${BATES_DOMAIN:-board.example.com}"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

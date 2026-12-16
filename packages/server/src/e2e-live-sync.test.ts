@@ -22,10 +22,10 @@ import {
   registerProject,
   type Card,
   type EventRecord,
-} from '@bureauhaus/core';
-import { DefaultPolicyEvaluator } from '@bureauhaus/policy';
+} from '@bates/core';
+import { DefaultPolicyEvaluator } from '@bates/policy';
 import { loadOrCreateAuthToken, resolveGlobalAuthTokenDir } from './security.js';
-import { createBureauhausServer, type BureauhausServer } from './server.js';
+import { createBatesServer, type BatesServer } from './server.js';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ENTRY_PATH = path.resolve(THIS_DIR, '../../cli/dist/index.js');
@@ -62,7 +62,7 @@ interface McpErrorPayload {
 interface CleanupRegistry {
   clients: Client[];
   sseHandles: LiveSseHandle[];
-  servers: BureauhausServer[];
+  servers: BatesServer[];
   stores: SqliteStore[];
   tempDirs: string[];
   prevProjectsFile: string | undefined;
@@ -114,14 +114,14 @@ afterEach(async () => {
   }
   if (cleanups.restoreEnv) {
     if (cleanups.prevProjectsFile === undefined) {
-      delete process.env.BUREAUHAUS_PROJECTS_FILE;
+      delete process.env.BATES_PROJECTS_FILE;
     } else {
-      process.env.BUREAUHAUS_PROJECTS_FILE = cleanups.prevProjectsFile;
+      process.env.BATES_PROJECTS_FILE = cleanups.prevProjectsFile;
     }
     if (cleanups.prevAuthTokenDir === undefined) {
-      delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+      delete process.env.BATES_AUTH_TOKEN_DIR;
     } else {
-      process.env.BUREAUHAUS_AUTH_TOKEN_DIR = cleanups.prevAuthTokenDir;
+      process.env.BATES_AUTH_TOKEN_DIR = cleanups.prevAuthTokenDir;
     }
     cleanups.restoreEnv = false;
   }
@@ -139,10 +139,10 @@ function runGit(cwd: string, args: ReadonlyArray<string>): string {
     encoding: 'utf8',
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: 'Bureauhaus E2E',
-      GIT_AUTHOR_EMAIL: 'e2e@bureauhaus.local',
-      GIT_COMMITTER_NAME: 'Bureauhaus E2E',
-      GIT_COMMITTER_EMAIL: 'e2e@bureauhaus.local',
+      GIT_AUTHOR_NAME: 'Bates E2E',
+      GIT_AUTHOR_EMAIL: 'e2e@bates.local',
+      GIT_COMMITTER_NAME: 'Bates E2E',
+      GIT_COMMITTER_EMAIL: 'e2e@bates.local',
     },
   }).trim();
 }
@@ -394,24 +394,24 @@ function parseToolError(result: ToolCallResult): McpErrorPayload {
   return parsed as McpErrorPayload;
 }
 
-describe('@bureauhaus/server live E2E sync & regression matrix (#5, #1–#15)', () => {
+describe('@bates/server live E2E sync & regression matrix (#5, #1–#15)', () => {
   it('synchronizes external stdio MCP mutations over WAL->SSE, enforces decision approval gate, computes work hours, and registers multi-project names', async () => {
-    cleanups.prevProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
-    cleanups.prevAuthTokenDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+    cleanups.prevProjectsFile = process.env.BATES_PROJECTS_FILE;
+    cleanups.prevAuthTokenDir = process.env.BATES_AUTH_TOKEN_DIR;
     cleanups.restoreEnv = true;
 
-    const tempRoot = createTempDir('bureauhaus-e2e-live-');
+    const tempRoot = createTempDir('bates-e2e-live-');
     const authTokenDir = path.join(tempRoot, 'auth-state');
     const projectsFile = path.join(tempRoot, 'projects.json');
-    process.env.BUREAUHAUS_AUTH_TOKEN_DIR = authTokenDir;
-    process.env.BUREAUHAUS_PROJECTS_FILE = projectsFile;
+    process.env.BATES_AUTH_TOKEN_DIR = authTokenDir;
+    process.env.BATES_PROJECTS_FILE = projectsFile;
 
     const repo1Dir = path.join(tempRoot, 'alpha-service');
     const branch = 'feat/e2e-live-sync';
     initGitRepo(repo1Dir, branch, '@acme/alpha-service');
 
-    const dbDir = path.join(repo1Dir, '.bureauhaus');
-    const dbPath = path.join(dbDir, 'bureauhaus.db');
+    const dbDir = path.join(repo1Dir, '.bates');
+    const dbPath = path.join(dbDir, 'bates.db');
     const artifactsDir = path.join(dbDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
 
@@ -432,7 +432,7 @@ describe('@bureauhaus/server live E2E sync & regression matrix (#5, #1–#15)', 
     );
 
     const token = await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store,
       artifactsDir,
       host: '127.0.0.1',
@@ -510,8 +510,8 @@ describe('@bureauhaus/server live E2E sync & regression matrix (#5, #1–#15)', 
       cwd: repo1Dir,
       env: {
         ...process.env,
-        BUREAUHAUS_PROJECTS_FILE: projectsFile,
-        BUREAUHAUS_AUTH_TOKEN_DIR: authTokenDir,
+        BATES_PROJECTS_FILE: projectsFile,
+        BATES_AUTH_TOKEN_DIR: authTokenDir,
         NODE_ENV: 'test',
       },
       stderr: 'pipe',
@@ -830,7 +830,7 @@ describe('@bureauhaus/server live E2E sync & regression matrix (#5, #1–#15)', 
     expect(metricsBody.summary.total_active_work_ms).toBeGreaterThanOrEqual(0);
     expect(metricsBody.summary.total_waiting_ms).toBeGreaterThanOrEqual(0);
 
-    // 5. Register second repo -> inferred project name (not 'Bureauhaus') & live projects.changed SSE (#9, #11, #5)
+    // 5. Register second repo -> inferred project name (not 'Bates') & live projects.changed SSE (#9, #11, #5)
     const repo2Dir = path.join(tempRoot, 'beta-widget-app');
     initGitRepo(repo2Dir, 'main', '@acme/beta-widget-app');
 
@@ -848,7 +848,7 @@ describe('@bureauhaus/server live E2E sync & regression matrix (#5, #1–#15)', 
     };
     expect(regResult.initialized_db).toBe(true);
     expect(regResult.project.name).toBe('beta-widget-app');
-    expect(regResult.project.name).not.toMatch(/^bureauhaus$/i);
+    expect(regResult.project.name).not.toMatch(/^bates$/i);
 
     const registryRaw = await fsPromises.readFile(projectsFile, 'utf8');
     const registryParsed = ProjectsRegistrySchema.parse(JSON.parse(registryRaw));

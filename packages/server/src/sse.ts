@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { errors, type EventRecord, type Store } from '@bureauhaus/core';
+import { errors, type EventRecord, type Store } from '@bates/core';
 
 export const DEFAULT_SSE_KEEPALIVE_MS = 15_000;
 

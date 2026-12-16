@@ -8,51 +8,54 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BUREAUHAUS_CORE_VERSION,
+  BATES_CORE_VERSION,
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
   inferProjectName,
   loadPathMappingsFromEnv,
   loadProjectsRegistry,
+  readBatesEnv,
   registerProject,
+  resolveDefaultBatesStateDir,
+  resolveProjectLocalPaths,
   resolveProjectsRegistryPath,
   type ActorContext,
   type GitReceiptVerifierOptions,
   type ProjectEntry,
   type RemoteGitConfig,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
-  BUREAUHAUS_EXPORT_VERSION,
+  BATES_EXPORT_VERSION,
   exportBoard,
   importBoard,
   migrateProjectKanban,
-} from '@bureauhaus/export';
+} from '@bates/export';
 import {
-  BUREAUHAUS_MCP_VERSION,
+  BATES_MCP_VERSION,
   createRegistryProjectRouter,
   createStatelessHttpMcpHandler,
   normalizeRemoteMcpUrl,
   startRemoteMcpStdioBridge,
   startStdioMcpServer,
   syncRemotePolicyToLocalRepo,
-  type BureauhausMcpProjectRouter,
+  type BatesMcpProjectRouter,
   type McpProjectIdentity,
-} from '@bureauhaus/mcp';
+} from '@bates/mcp';
 import {
-  BUREAUHAUS_POLICY_VERSION,
+  BATES_POLICY_VERSION,
   DefaultPolicyEvaluator,
   reconcilePolicyFiles,
-} from '@bureauhaus/policy';
-import { BUREAUHAUS_RELEASE_VERSION } from '@bureauhaus/release';
+} from '@bates/policy';
+import { BATES_RELEASE_VERSION } from '@bates/release';
 import {
-  BUREAUHAUS_SERVER_VERSION,
-  createBureauhausServer,
+  BATES_SERVER_VERSION,
+  createBatesServer,
   loadOrCreateAuthToken,
   resolveGlobalAuthTokenDir,
   rotateAuthToken,
-  type BureauhausServer,
-} from '@bureauhaus/server';
+  type BatesServer,
+} from '@bates/server';
 import {
   SUPPORTED_CLIENTS,
   SupportedClientSchema,
@@ -81,14 +84,14 @@ import {
   type UpdateCheckResult,
 } from './update-checker.js';
 
-export const BUREAUHAUS_CLI_VERSION = resolveInstalledVersion(BUREAUHAUS_CORE_VERSION);
-export const BUREAUHAUS_PACKAGES = {
-  core: BUREAUHAUS_CORE_VERSION,
-  export: BUREAUHAUS_EXPORT_VERSION,
-  policy: BUREAUHAUS_POLICY_VERSION,
-  release: BUREAUHAUS_RELEASE_VERSION,
-  mcp: BUREAUHAUS_MCP_VERSION,
-  server: BUREAUHAUS_SERVER_VERSION,
+export const BATES_CLI_VERSION = resolveInstalledVersion(BATES_CORE_VERSION);
+export const BATES_PACKAGES = {
+  core: BATES_CORE_VERSION,
+  export: BATES_EXPORT_VERSION,
+  policy: BATES_POLICY_VERSION,
+  release: BATES_RELEASE_VERSION,
+  mcp: BATES_MCP_VERSION,
+  server: BATES_SERVER_VERSION,
 } as const;
 
 export interface CliIo {
@@ -98,8 +101,8 @@ export interface CliIo {
   signal?: AbortSignal | undefined;
 }
 
-const DEFAULT_DB_REL = path.join('.bureauhaus', 'bureauhaus.db');
-const DEFAULT_ARTIFACTS_REL = path.join('.bureauhaus', 'artifacts');
+const DEFAULT_DB_REL = path.join('.bates', 'bates.db');
+const DEFAULT_ARTIFACTS_REL = path.join('.bates', 'artifacts');
 const DEFAULT_SERVER_HOST = '127.0.0.1';
 const DEFAULT_SERVER_PORT = 8767;
 
@@ -109,10 +112,10 @@ const LOCAL_OPERATOR_ACTOR: ActorContext = {
 };
 
 const HELP_TEXT = [
-  'Usage: bureauhaus (or b8s) <command> [options]',
+  'Usage: bates (or b8s) <command> [options]',
   '',
   'Commands:',
-  '  init      Initialize a local .bureauhaus board database',
+  '  init      Initialize a local .bates board database',
   '  serve     Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
   '  mcp       Start the MCP server over stdio (or --remote stdio bridge)',
   '  export    Deterministically export board state to disk',
@@ -120,32 +123,34 @@ const HELP_TEXT = [
   '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
-  '  projects  Manage globally registered Bureauhaus projects',
-  '  token     Print or rotate the local Bureauhaus bearer auth token',
-  '  service   Manage the Bureauhaus OS background service (install, uninstall, restart, status)',
+  '  projects  Manage globally registered Bates projects',
+  '  token     Print or rotate the local Bates bearer auth token',
+  '  service   Manage the Bates OS background service (install, uninstall, restart, status)',
   '  skills    list | install [name]  Local pstack skills',
-  '  update    Check for or install Bureauhaus CLI/UI updates',
+  '  update    Check for or install Bates CLI/UI updates',
   '',
   'Options:',
   '  -h, --help     Show help',
   '  -v, --version  Show version',
   '',
-  'Serve Options (env fallbacks: BUREAUHAUS_*):',
-  '  --host <host>            Bind host (default: 127.0.0.1, env: BUREAUHAUS_HOST)',
+  'Serve Options (env fallbacks: BATES_*):',
+  '  --host <host>            Bind host (default: 127.0.0.1, env: BATES_HOST)',
   '  --port <port>            Bind port (default: 8767)',
-  '  --allow-non-loopback     Allow non-loopback bind host (env: BUREAUHAUS_ALLOW_NON_LOOPBACK)',
-  '  --allow-host <csv>       Allowed Host patterns: host, *.domain, lan (env: BUREAUHAUS_ALLOWED_HOSTS)',
-  '  --allow-origin <csv>     Allowed Origins: url, lan, same-host (env: BUREAUHAUS_ALLOWED_ORIGINS)',
-  '  --trust-proxy            Trust X-Forwarded-* headers from proxy (env: BUREAUHAUS_TRUST_PROXY)',
-  '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BUREAUHAUS_REQUIRE_AUTH_READ)',
+  '  --allow-non-loopback     Allow non-loopback bind host (env: BATES_ALLOW_NON_LOOPBACK)',
+  '  --allow-host <csv>       Allowed Host patterns: host, *.domain, lan (env: BATES_ALLOWED_HOSTS)',
+  '  --allow-origin <csv>     Allowed Origins: url, lan, same-host (env: BATES_ALLOWED_ORIGINS)',
+  '  --trust-proxy            Trust X-Forwarded-* headers from proxy (env: BATES_TRUST_PROXY)',
+  '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BATES_REQUIRE_AUTH_READ)',
 ].join('\n');
 
 function resolveVerifierOptionsFromEnv(): GitReceiptVerifierOptions | undefined {
   const pathMappings = loadPathMappingsFromEnv();
-  const attestationSecret = process.env.BUREAUHAUS_ATTESTATION_SECRET?.trim() || undefined;
-  const mirrorsDir = process.env.BUREAUHAUS_MIRRORS_DIR?.trim() || undefined;
+  const attestationSecret =
+    readBatesEnv('BATES_ATTESTATION_SECRET', 'BUREAUHAUS_ATTESTATION_SECRET')?.trim() || undefined;
+  const mirrorsDir =
+    readBatesEnv('BATES_MIRRORS_DIR', 'BUREAUHAUS_MIRRORS_DIR')?.trim() || undefined;
   const githubToken =
-    process.env.BUREAUHAUS_GITHUB_TOKEN?.trim() ||
+    readBatesEnv('BATES_GITHUB_TOKEN', 'BUREAUHAUS_GITHUB_TOKEN')?.trim() ||
     process.env.GITHUB_TOKEN?.trim() ||
     undefined;
 
@@ -261,7 +266,7 @@ async function runInit(
       },
       LOCAL_OPERATOR_ACTOR,
     );
-    if (process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1') {
+    if (readBatesEnv('BATES_NO_PROJECT_REGISTRY', 'BUREAUHAUS_NO_PROJECT_REGISTRY') !== '1') {
       await registerProject({
         repoPath: baseDir,
         name: meta.name,
@@ -272,12 +277,12 @@ async function runInit(
     }
     const localToken = await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
 
-    stdout(`Initialized Bureauhaus board "${meta.name}" (id: ${meta.id})`);
+    stdout(`Initialized Bates board "${meta.name}" (id: ${meta.id})`);
     stdout(`  db: ${dbPath}`);
     stdout(`  artifacts: ${artifactsDir}`);
     stdout(`  token: ${localToken}`);
-    stdout(`  serve: bureauhaus serve --db ${dbPath} --artifacts ${artifactsDir}`);
-    stdout(`  mcp: bureauhaus mcp --db ${dbPath}`);
+    stdout(`  serve: bates serve --db ${dbPath} --artifacts ${artifactsDir}`);
+    stdout(`  mcp: bates mcp --db ${dbPath}`);
     return 0;
   } finally {
     await store.close();
@@ -352,8 +357,8 @@ async function runServe(
       'allow-origin': { type: 'string' },
       'trust-proxy': { type: 'boolean' },
       'require-auth-read': { type: 'boolean' },
-      db: { type: 'string', default: DEFAULT_DB_REL },
-      artifacts: { type: 'string', default: DEFAULT_ARTIFACTS_REL },
+      db: { type: 'string' },
+      artifacts: { type: 'string' },
       'static-dir': { type: 'string' },
       token: { type: 'string' },
       quiet: { type: 'boolean', short: 'q', default: false },
@@ -366,27 +371,34 @@ async function runServe(
 
   const port = parsePort(values.port);
   const host =
-    values.host?.trim() || process.env.BUREAUHAUS_HOST?.trim() || DEFAULT_SERVER_HOST;
+    values.host?.trim() ||
+    readBatesEnv('BATES_HOST', 'BUREAUHAUS_HOST')?.trim() ||
+    DEFAULT_SERVER_HOST;
   const allowNonLoopback =
-    values['allow-non-loopback'] ?? isTruthyEnv(process.env.BUREAUHAUS_ALLOW_NON_LOOPBACK);
+    values['allow-non-loopback'] ??
+    isTruthyEnv(readBatesEnv('BATES_ALLOW_NON_LOOPBACK', 'BUREAUHAUS_ALLOW_NON_LOOPBACK'));
   const allowedHosts = parseCsvOption(
-    values['allow-host'] ?? process.env.BUREAUHAUS_ALLOWED_HOSTS,
+    values['allow-host'] ?? readBatesEnv('BATES_ALLOWED_HOSTS', 'BUREAUHAUS_ALLOWED_HOSTS'),
   );
   const allowedOrigins = parseCsvOption(
-    values['allow-origin'] ?? process.env.BUREAUHAUS_ALLOWED_ORIGINS,
+    values['allow-origin'] ?? readBatesEnv('BATES_ALLOWED_ORIGINS', 'BUREAUHAUS_ALLOWED_ORIGINS'),
   );
   const trustProxy =
-    values['trust-proxy'] ?? isTruthyEnv(process.env.BUREAUHAUS_TRUST_PROXY);
+    values['trust-proxy'] ?? isTruthyEnv(readBatesEnv('BATES_TRUST_PROXY', 'BUREAUHAUS_TRUST_PROXY'));
   const requireAuthRead =
-    values['require-auth-read'] ?? isTruthyEnv(process.env.BUREAUHAUS_REQUIRE_AUTH_READ);
-  const dbPath = path.resolve(cwd, values.db);
-  const artifactsDir = path.resolve(cwd, values.artifacts);
+    values['require-auth-read'] ??
+    isTruthyEnv(readBatesEnv('BATES_REQUIRE_AUTH_READ', 'BUREAUHAUS_REQUIRE_AUTH_READ'));
+  const defaultLocal = resolveProjectLocalPaths(cwd);
+  const dbPath = values.db ? path.resolve(cwd, values.db) : defaultLocal.dbPath;
+  const artifactsDir = values.artifacts
+    ? path.resolve(cwd, values.artifacts)
+    : defaultLocal.artifactsDir;
   const staticDir = values['static-dir']
     ? path.resolve(cwd, values['static-dir'])
     : resolveAutoStaticDir(cwd);
 
   await fs.mkdir(artifactsDir, { recursive: true });
-  const envToken = process.env.BUREAUHAUS_TOKEN?.trim();
+  const envToken = readBatesEnv('BATES_TOKEN', 'BUREAUHAUS_TOKEN')?.trim();
   const bearerToken =
     values.token !== undefined && values.token.length > 0
       ? values.token
@@ -395,12 +407,16 @@ async function runServe(
         : await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
   const store = openStore(dbPath);
 
-  const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
+  const registryEnabled =
+    readBatesEnv('BATES_NO_PROJECT_REGISTRY', 'BUREAUHAUS_NO_PROJECT_REGISTRY') !== '1';
   let registeredProject: ProjectEntry | undefined;
   if (registryEnabled) {
     const dbParent = path.dirname(dbPath);
+    const dbParentName = path.basename(dbParent);
     const repoPath =
-      path.basename(dbParent) === '.bureauhaus' ? path.dirname(dbParent) : cwd;
+      dbParentName === '.bates' || dbParentName === '.bureauhaus'
+        ? path.dirname(dbParent)
+        : cwd;
     const boardMeta = await store.getBoardMeta();
     const registered = await registerProject({
       repoPath,
@@ -412,12 +428,12 @@ async function runServe(
     registeredProject = registered.project;
   }
 
-  const installedVersion = resolveInstalledVersion(BUREAUHAUS_CORE_VERSION);
+  const installedVersion = resolveInstalledVersion(BATES_CORE_VERSION);
   const updateCachePath = resolveGlobalUpdateCachePath();
   let latestUpdateStatus: UpdateCheckResult | null = null;
   let updateCheckTimer: NodeJS.Timeout | null = null;
 
-  let server: BureauhausServer | undefined;
+  let server: BatesServer | undefined;
   const runBackgroundUpdateCheck = (emitStdoutNotice: boolean): void => {
     void checkForUpdates({
       currentVersion: installedVersion,
@@ -462,7 +478,7 @@ async function runServe(
   }
 
   const verifierEnvOptions = resolveVerifierOptionsFromEnv();
-  server = createBureauhausServer({
+  server = createBatesServer({
     store,
     artifactsDir,
     host,
@@ -496,7 +512,9 @@ async function runServe(
     onShutdown: triggerShutdown,
   });
 
-  const hasExplicitRuntimeFile = Boolean(process.env.BUREAUHAUS_RUNTIME_FILE?.trim());
+  const hasExplicitRuntimeFile = Boolean(
+    readBatesEnv('BATES_RUNTIME_FILE', 'BUREAUHAUS_RUNTIME_FILE')?.trim(),
+  );
   const shouldTrackRuntime = process.env.VITEST !== 'true' || hasExplicitRuntimeFile;
   let runtimeWritten = false;
 
@@ -531,7 +549,7 @@ async function runServe(
       updateCheckTimer.unref();
     }
     if (!values.quiet) {
-      stdout(`Bureauhaus server listening on ${address.url}`);
+      stdout(`Bates server listening on ${address.url}`);
       if (isWildcardBind) {
         stdout(`  local: http://${DEFAULT_SERVER_HOST}:${String(address.port)}/`);
       }
@@ -559,9 +577,9 @@ async function runServe(
 }
 
 /**
- * Resolves the database path for `bureauhaus mcp`, honoring an explicit `--db`,
+ * Resolves the database path for `bates mcp`, honoring an explicit `--db`,
  * otherwise walking upward from `--repo` (or `cwd`) and falling back to the
- * active registered project before defaulting to `.bureauhaus/bureauhaus.db`.
+ * active registered project before defaulting to `.bates/bates.db`.
  */
 export async function resolveMcpDbPath(
   cwd: string,
@@ -661,10 +679,12 @@ async function runMcp(
     const repoPath = values.repo ? path.resolve(cwd, values.repo) : undefined;
     const project = values.project?.trim() || undefined;
     const token =
-      values.token?.trim() || process.env.BUREAUHAUS_TOKEN?.trim() || undefined;
+      values.token?.trim() ||
+      readBatesEnv('BATES_TOKEN', 'BUREAUHAUS_TOKEN')?.trim() ||
+      undefined;
     const attestationSecret =
       values['attestation-secret']?.trim() ||
-      process.env.BUREAUHAUS_ATTESTATION_SECRET?.trim() ||
+      readBatesEnv('BATES_ATTESTATION_SECRET', 'BUREAUHAUS_ATTESTATION_SECRET')?.trim() ||
       undefined;
 
     if (values['sync-policy']) {
@@ -705,7 +725,8 @@ async function runMcp(
     }
   }
 
-  const registryEnabled = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1';
+  const registryEnabled =
+    readBatesEnv('BATES_NO_PROJECT_REGISTRY', 'BUREAUHAUS_NO_PROJECT_REGISTRY') !== '1';
   if (!registryEnabled && hasExplicitProject) {
     throw new Error('Option --project requires project registry to be enabled');
   }
@@ -714,16 +735,17 @@ async function runMcp(
     process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test';
 
   let store: SqliteStore | undefined;
-  let projectRouter: BureauhausMcpProjectRouter | undefined;
+  let projectRouter: BatesMcpProjectRouter | undefined;
   let handle: Awaited<ReturnType<typeof startStdioMcpServer>>;
 
   if (hasExplicitDb || !registryEnabled) {
     const explicitDb = hasExplicitDb ? values.db : undefined;
     const dbPath = await resolveMcpDbPath(cwd, explicitDb, values.repo);
     const dbParent = path.dirname(dbPath);
+    const dbParentName = path.basename(dbParent);
     const repoPath = values.repo
       ? path.resolve(cwd, values.repo)
-      : path.basename(dbParent) === '.bureauhaus'
+      : dbParentName === '.bates' || dbParentName === '.bureauhaus'
         ? path.dirname(dbParent)
         : cwd;
 
@@ -732,7 +754,7 @@ async function runMcp(
         dbPath,
         port,
         staticDir: resolveAutoStaticDir(cwd),
-        stateDir: path.join(os.homedir(), '.bureauhaus'),
+        stateDir: resolveDefaultBatesStateDir(),
       });
     }
 
@@ -821,7 +843,7 @@ async function runMcp(
         dbPath: uiDbPath,
         port,
         staticDir: resolveAutoStaticDir(cwd),
-        stateDir: path.join(os.homedir(), '.bureauhaus'),
+        stateDir: resolveDefaultBatesStateDir(),
       });
     }
 
@@ -872,7 +894,7 @@ async function runExport(
     strict: true,
     options: {
       out: { type: 'string' },
-      db: { type: 'string', default: DEFAULT_DB_REL },
+      db: { type: 'string' },
     },
   });
 
@@ -883,7 +905,9 @@ async function runExport(
     throw new Error('Missing required option: --out <dir>');
   }
 
-  const dbPath = path.resolve(cwd, values.db);
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : resolveProjectLocalPaths(cwd).dbPath;
   const outDir = path.resolve(cwd, values.out);
   const store = openStore(dbPath);
 
@@ -907,7 +931,7 @@ async function runImport(
     strict: true,
     options: {
       'from-project-kanban': { type: 'string' },
-      db: { type: 'string', default: DEFAULT_DB_REL },
+      db: { type: 'string' },
     },
   });
 
@@ -917,11 +941,13 @@ async function runImport(
   }
   if (!projectKanbanPath && positionals.length !== 1) {
     throw new Error(
-      'Usage: bureauhaus import <dir> | --from-project-kanban <board.json> [--db <path>]',
+      'Usage: bates import <dir> | --from-project-kanban <board.json> [--db <path>]',
     );
   }
 
-  const dbPath = path.resolve(cwd, values.db);
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : resolveProjectLocalPaths(cwd).dbPath;
   const store = openStore(dbPath);
 
   try {
@@ -957,7 +983,7 @@ async function runPolicy(
 ): Promise<number> {
   const [subcommand, ...rest] = args;
   if (subcommand !== 'check' && subcommand !== 'write') {
-    throw new Error('Usage: bureauhaus policy <check|write> [--repo <dir>] [--db <path>]');
+    throw new Error('Usage: bates policy <check|write> [--repo <dir>] [--db <path>]');
   }
 
   const { values, positionals } = parseArgs({
@@ -979,7 +1005,7 @@ async function runPolicy(
   const repoDir = path.resolve(cwd, values.repo);
   const dbPath = values.db
     ? path.resolve(cwd, values.db)
-    : path.resolve(repoDir, DEFAULT_DB_REL);
+    : resolveProjectLocalPaths(repoDir).dbPath;
   const store = openStore(dbPath);
 
   try {
@@ -1026,7 +1052,7 @@ async function runStatus(
     allowPositionals: true,
     strict: true,
     options: {
-      db: { type: 'string', default: DEFAULT_DB_REL },
+      db: { type: 'string' },
     },
   });
 
@@ -1034,7 +1060,9 @@ async function runStatus(
     throw new Error(`Unexpected positional arguments for status: ${positionals.join(' ')}`);
   }
 
-  const dbPath = path.resolve(cwd, values.db);
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : resolveProjectLocalPaths(cwd).dbPath;
   const store = openStore(dbPath);
 
   try {
@@ -1046,7 +1074,7 @@ async function runStatus(
 
     const c = snapshot.counts;
     stdout(
-      `Board: ${meta?.name ?? 'Bureauhaus'} (seq: ${String(snapshot.latest_event_seq)}, ready: ${String(snapshot.ready_count)})`,
+      `Board: ${meta?.name ?? 'Bates'} (seq: ${String(snapshot.latest_event_seq)}, ready: ${String(snapshot.ready_count)})`,
     );
     stdout(
       `Columns: backlog=${String(c.backlog)} ready=${String(c.ready)} in_progress=${String(c.in_progress)} review=${String(c.review)} blocked=${String(c.blocked)} done=${String(c.done)} archived=${String(c.archived)}`,
@@ -1060,7 +1088,7 @@ async function runStatus(
     if (!shouldSkipBackgroundUpdateNotice()) {
       const updateCachePath = resolveGlobalUpdateCachePath();
       const updateResult = await checkForUpdates({
-        currentVersion: resolveInstalledVersion(BUREAUHAUS_CORE_VERSION),
+        currentVersion: resolveInstalledVersion(BATES_CORE_VERSION),
         cachePath: updateCachePath,
         timeoutMs: 1_500,
       }).catch(() => null);
@@ -1103,7 +1131,7 @@ async function runConfig(
 
   if (positionals.length !== 1) {
     throw new Error(
-      `Usage: bureauhaus config <${SUPPORTED_CLIENTS.join('|')}> [--write] [--out <path>] [--name <server>] [--use-node] [--cli-entry <path>] [--server-url <url>] [--bridge] [--project <id>] [--sync-policy] [--attestation-secret <secret>] [--token <token>] [--db <path>] [--repo <dir>]`,
+      `Usage: bates config <${SUPPORTED_CLIENTS.join('|')}> [--write] [--out <path>] [--name <server>] [--use-node] [--cli-entry <path>] [--server-url <url>] [--bridge] [--project <id>] [--sync-policy] [--attestation-secret <secret>] [--token <token>] [--db <path>] [--repo <dir>]`,
     );
   }
 
@@ -1204,7 +1232,7 @@ async function runUpdateCommand(
     noLink: values['no-link'],
     noRestart: values['no-restart'],
     cwd: resolveUpdateRepoCwd(cwd),
-    currentVersion: resolveInstalledVersion(BUREAUHAUS_CORE_VERSION),
+    currentVersion: resolveInstalledVersion(BATES_CORE_VERSION),
     cachePath: resolveGlobalUpdateCachePath(),
     stdout: values.json ? () => undefined : stdout,
     stderr: values.json ? () => undefined : stderr,
@@ -1235,7 +1263,7 @@ async function runToken(
 
   const tokenDir = resolveGlobalAuthTokenDir();
   const tokenPath = path.join(tokenDir, 'auth-token');
-  const envToken = process.env.BUREAUHAUS_TOKEN?.trim();
+  const envToken = readBatesEnv('BATES_TOKEN', 'BUREAUHAUS_TOKEN')?.trim();
 
   let token: string;
   let source: 'env' | 'file';
@@ -1270,7 +1298,7 @@ async function runToken(
 }
 
 /**
- * Executes the Bureauhaus CLI without touching process-global exit hooks.
+ * Executes the Bates CLI without touching process-global exit hooks.
  */
 export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
@@ -1283,7 +1311,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
     return 0;
   }
   if (command === '--version' || command === '-v') {
-    stdout(BUREAUHAUS_CLI_VERSION);
+    stdout(BATES_CLI_VERSION);
     return 0;
   }
 

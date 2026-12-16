@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { Decision, PendingDecisionSummary } from '@bureauhaus/core';
+import type { Decision, PendingDecisionSummary } from '@bates/core';
 import {
   GovernanceBanner,
   countPendingDecisions,

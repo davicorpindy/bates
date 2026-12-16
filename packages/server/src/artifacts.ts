@@ -7,7 +7,7 @@ import {
   type Artifact,
   type EventRecord,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 
 export const DEFAULT_MAX_ARTIFACT_BYTES = 10 * 1024 * 1024; // 10 MiB
 

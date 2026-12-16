@@ -1,12 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { expect, it, vi } from 'vitest';
-import { createBureauhausMcpServer } from './server-factory.js';
+import { createBatesMcpServer } from './server-factory.js';
 import { PSTACK_SKILLS, PSTACK_REVISION } from './pstack.js';
 
 it.each(['0','1'])('serves offline pstack with default guidance set to %s', async mode => {
-  vi.stubEnv('BUREAUHAUS_POTETO_MODE',mode);
-  const server = createBureauhausMcpServer(undefined);
+  vi.stubEnv('BATES_POTETO_MODE',mode);
+  const server = createBatesMcpServer(undefined);
   const client = new Client({name:'codex', version:'1'});
   const [left,right] = InMemoryTransport.createLinkedPair();
   try {

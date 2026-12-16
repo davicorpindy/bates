@@ -175,10 +175,10 @@ describe('CardModal editor and two-way feedback markup', () => {
 });
 
 describe('API client auth bootstrap & project URL scoping helpers', () => {
-  it('extractMetaBearerToken reads and trims <meta name="bureauhaus-token">', () => {
+  it('extractMetaBearerToken reads and trims <meta name="bates-token">', () => {
     const mockDoc = {
       querySelector(selector: string) {
-        if (selector === 'meta[name="bureauhaus-token"]') {
+        if (selector === 'meta[name="bates-token"]') {
           return {
             getAttribute(attr: string) {
               return attr === 'content' ? '  deadbeef01234567  ' : null;

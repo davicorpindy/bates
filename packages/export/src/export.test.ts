@@ -69,7 +69,7 @@ import {
   type UpsertAgentInput,
   type UpsertBoardMetaInput,
   type UpsertDepartmentInput,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   FileExportAdapter,
@@ -89,7 +89,7 @@ const TEST_ACTOR: ActorContext = {
 };
 
 /**
- * Clean, local in-memory Store implementation for testing @bureauhaus/export.
+ * Clean, local in-memory Store implementation for testing @bates/export.
  */
 class MemoryTestStore implements Store {
   private readonly nowFn: () => Date;
@@ -1043,7 +1043,7 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/export deterministic exporter, drift importer & project-kanban migrator', () => {
+describe('@bates/export deterministic exporter, drift importer & project-kanban migrator', () => {
   it('achieves 0-byte round-trip determinism across exportBoard -> importBoard -> exportBoard', async () => {
     const fixedClock = () => new Date(FIXED_ISO);
     const storeA = new MemoryTestStore(fixedClock);
@@ -1221,7 +1221,7 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
     const adapter = new FileExportAdapter();
     const exportA = await adapter.exportBoard(storeA, dirA);
     expect(exportA.files_written).toEqual([
-      '.bureauhaus-hashes.json',
+      '.bates-hashes.json',
       'board.json',
       'board.toml',
       'cards/a_000.md',
@@ -1329,7 +1329,7 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
     const exportDir = await makeTempDir('bureauhaus-new-card-');
     await exportBoard(store, exportDir);
 
-    // Add a valid new card file not in .bureauhaus-hashes.json
+    // Add a valid new card file not in .bates-hashes.json
     const validNewCardMd = [
       '---',
       'branch: null',
@@ -1950,6 +1950,46 @@ describe('@bureauhaus/export deterministic exporter, drift importer & project-ka
       expect(after.completed_at).toBe(before.completed_at);
     } finally {
       await store.close();
+    }
+  });
+
+  it('imports legacy boards using .bureauhaus-hashes.json fallback when .bates-hashes.json is absent', async () => {
+    const dir = await makeTempDir('bates-legacy-hashes-');
+    const dbPath = path.join(dir, 'legacy-hashes.db');
+    const outDir = path.join(dir, 'legacy-hashes-export');
+    const sourceStore = new SqliteStore(dbPath);
+    const targetStore = new SqliteStore(':memory:');
+    try {
+      await sourceStore.createCard(
+        {
+          id: 't_legacy_hash',
+          title: 'Legacy hash manifest card',
+          description: 'Testing .bureauhaus-hashes.json fallback',
+          column: 'ready',
+          priority: 'P1',
+        },
+        TEST_ACTOR,
+      );
+      await exportBoard(sourceStore, outDir);
+      await fs.rename(
+        path.join(outDir, '.bates-hashes.json'),
+        path.join(outDir, '.bureauhaus-hashes.json'),
+      );
+
+      const cleanRes = await importBoard(targetStore, outDir, TEST_ACTOR);
+      expect(cleanRes.drifts).toEqual([]);
+      expect(cleanRes.imported_cards).toBe(1);
+
+      // Modify markdown on disk and confirm .bureauhaus-hashes.json triggers drift detection
+      const cardMdPath = path.join(outDir, 'cards', 't_legacy_hash.md');
+      const cardMd = await fs.readFile(cardMdPath, 'utf8');
+      await fs.writeFile(cardMdPath, cardMd.replace('Legacy hash manifest card', 'Tampered title'), 'utf8');
+      const driftRes = await importBoard(targetStore, outDir, TEST_ACTOR);
+      expect(driftRes.drifts).toHaveLength(1);
+      expect(driftRes.drifts[0]?.reason).toBe('modified_on_disk');
+    } finally {
+      await targetStore.close();
+      await sourceStore.close();
     }
   });
 });

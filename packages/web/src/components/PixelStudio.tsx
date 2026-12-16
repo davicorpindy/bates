@@ -8,7 +8,7 @@ import type {
   Card,
   EventRecord,
   Lease,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   Clock,
   Crown,
@@ -912,7 +912,7 @@ export function PixelStudio({
 
   return (
     <section
-      aria-label="Bureauhaus Pixel Studio"
+      aria-label="Bates Pixel Studio"
       data-demo-crew={showDemoCrew ? 'true' : 'false'}
       className="flex min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]"
     >
@@ -1149,7 +1149,7 @@ export function PixelStudio({
                   onMouseMove={handleCanvasMouseMove}
                   onMouseLeave={() => setHoveredTarget(null)}
                   onClick={handleCanvasClick}
-                  aria-label="Bureauhaus Pixel Studio Canvas"
+                  aria-label="Bates Pixel Studio Canvas"
                   className={
                     isPanning
                       ? 'block cursor-grabbing'
@@ -1318,7 +1318,7 @@ export function PixelStudio({
                         <div className="flex items-center gap-1.5 truncate">
                           <GitBranch className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)]" />
                           <span className="truncate">
-                            {inspectedRepo ?? 'bureauhaus'}
+                            {inspectedRepo ?? 'bates'}
                             {inspectedBranch ? ` · ${inspectedBranch}` : ''}
                           </span>
                         </div>

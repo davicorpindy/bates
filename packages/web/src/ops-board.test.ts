@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { EventRecord, Receipt } from '@bureauhaus/core';
+import type { EventRecord, Receipt } from '@bates/core';
 import {
   App,
   applySseEventPreservingGovernance,
@@ -546,8 +546,8 @@ describe('Ops Board pure state & projection helpers', () => {
         onReturnToBoard: () => undefined,
       }),
     );
-    expect(studioMarkup).toContain('Bureauhaus Pixel Studio');
-    expect(studioMarkup).toContain('Bureauhaus Pixel Studio Canvas');
+    expect(studioMarkup).toContain('Bates Pixel Studio');
+    expect(studioMarkup).toContain('Bates Pixel Studio Canvas');
     expect(studioMarkup).toContain('Crew profile');
     expect(studioMarkup).toContain('Edit character');
 

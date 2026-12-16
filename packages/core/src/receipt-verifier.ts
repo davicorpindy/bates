@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { readBatesEnv } from './env.js';
 import { verifyClientAttestation } from './receipt-attestation.js';
 import { verifyRemoteGit, type RemoteGitConfig } from './remote-git-verifier.js';
 import {
@@ -132,7 +133,9 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     if (this.hasExplicitAttestationSecret) {
       return this.explicitAttestationSecret;
     }
-    return normalizeOptionalString(process.env.BUREAUHAUS_ATTESTATION_SECRET);
+    return normalizeOptionalString(
+      readBatesEnv('BATES_ATTESTATION_SECRET', 'BUREAUHAUS_ATTESTATION_SECRET'),
+    );
   }
 
   private resolveRemoteGitConfig(input: ReceiptVerificationInput): RemoteGitConfig | undefined {
@@ -150,11 +153,11 @@ export class GitReceiptVerifier implements ReceiptVerifier {
     const mirrorsDir =
       normalizeOptionalString(override?.mirrorsDir) ??
       normalizeOptionalString(base?.mirrorsDir) ??
-      normalizeOptionalString(process.env.BUREAUHAUS_MIRRORS_DIR);
+      normalizeOptionalString(readBatesEnv('BATES_MIRRORS_DIR', 'BUREAUHAUS_MIRRORS_DIR'));
     const githubToken =
       normalizeOptionalString(override?.githubToken) ??
       normalizeOptionalString(base?.githubToken) ??
-      normalizeOptionalString(process.env.BUREAUHAUS_GITHUB_TOKEN) ??
+      normalizeOptionalString(readBatesEnv('BATES_GITHUB_TOKEN', 'BUREAUHAUS_GITHUB_TOKEN')) ??
       normalizeOptionalString(process.env.GITHUB_TOKEN);
     const projectSlug =
       normalizeOptionalString(override?.projectSlug) ??

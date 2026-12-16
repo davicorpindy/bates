@@ -1,4 +1,4 @@
-import type { AgentIdentity } from '@bureauhaus/core';
+import type { AgentIdentity } from '@bates/core';
 import { describe, expect, it } from 'vitest';
 import {
   ACCESSORY_IDS,

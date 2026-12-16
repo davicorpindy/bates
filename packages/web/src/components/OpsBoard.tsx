@@ -1,5 +1,5 @@
 import { useMemo, useState, type DragEvent } from 'react';
-import type { AgentIdentity, EventRecord } from '@bureauhaus/core';
+import type { AgentIdentity, EventRecord } from '@bates/core';
 import {
   AlertOctagon,
   AlertTriangle,

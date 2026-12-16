@@ -9,11 +9,12 @@ import {
   inferProjectName,
   loadProjectsRegistry,
   registerProject,
+  resolveProjectLocalPaths,
   setActiveProject,
   unregisterProject,
   type ActorContext,
-} from '@bureauhaus/core';
-import { DefaultPolicyEvaluator } from '@bureauhaus/policy';
+} from '@bates/core';
+import { DefaultPolicyEvaluator } from '@bates/policy';
 
 const LOCAL_OPERATOR_ACTOR: ActorContext = {
   actor_type: 'user',
@@ -21,7 +22,7 @@ const LOCAL_OPERATOR_ACTOR: ActorContext = {
 };
 
 const PROJECTS_HELP = [
-  'Usage: bureauhaus projects <subcommand> [options]',
+  'Usage: bates (or b8s) projects <subcommand> [options]',
   '',
   'Subcommands:',
   '  list [--json]                              List registered projects',
@@ -95,7 +96,7 @@ async function runProjectsAdd(
 
   if (positionals.length !== 1 || !positionals[0]?.trim()) {
     throw new Error(
-      'Usage: bureauhaus projects add <repoPath> [--name <name>] [--db <path>] [--artifacts <dir>] [--use]',
+      'Usage: bates projects add <repoPath> [--name <name>] [--db <path>] [--artifacts <dir>] [--use]',
     );
   }
 
@@ -113,12 +114,13 @@ async function runProjectsAdd(
     throw new Error(`Project path is not a directory: ${resolvedRepoPath}`);
   }
 
+  const defaultLocal = resolveProjectLocalPaths(resolvedRepoPath);
   const dbPath = values.db
     ? path.resolve(cwd, values.db)
-    : path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
+    : defaultLocal.dbPath;
   const artifactsDir = values.artifacts
     ? path.resolve(cwd, values.artifacts)
-    : path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
+    : defaultLocal.artifactsDir;
 
   const explicitName = values.name?.trim();
   const boardName = explicitName || inferProjectName(resolvedRepoPath);
@@ -167,7 +169,7 @@ async function runProjectsUse(
   });
 
   if (positionals.length !== 1 || !positionals[0]?.trim()) {
-    throw new Error('Usage: bureauhaus projects use <projectId>');
+    throw new Error('Usage: bates projects use <projectId>');
   }
 
   const { project } = await setActiveProject(positionals[0]);
@@ -187,7 +189,7 @@ async function runProjectsRemove(
   });
 
   if (positionals.length !== 1 || !positionals[0]?.trim()) {
-    throw new Error('Usage: bureauhaus projects remove <projectId>');
+    throw new Error('Usage: bates projects remove <projectId>');
   }
 
   const projectId = positionals[0].trim();
@@ -199,7 +201,7 @@ async function runProjectsRemove(
 }
 
 /**
- * Handles `bureauhaus projects <list|add|use|remove>`.
+ * Handles `bates projects <list|add|use|remove>`.
  */
 export async function runProjectsCommand(
   args: string[],
@@ -224,7 +226,7 @@ export async function runProjectsCommand(
       return runProjectsRemove(rest, stdout);
     default:
       throw new Error(
-        'Usage: bureauhaus projects <list|add|use|remove> [options]',
+        'Usage: bates projects <list|add|use|remove> [options]',
       );
   }
 }

@@ -16,7 +16,7 @@ import {
   type ImportDriftItem,
   type ImportResult,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { compareStrings, normalizeLf, sha256Hex } from './exporter.js';
@@ -94,11 +94,16 @@ function parseMarkdownFrontmatter(rawText: string): ParsedMarkdownDocument | nul
 }
 
 async function readManifestHashes(inputDir: string): Promise<Map<string, string>> {
-  const manifestPath = path.join(inputDir, '.bureauhaus-hashes.json');
-  let raw: string;
-  try {
-    raw = await fs.readFile(manifestPath, 'utf8');
-  } catch {
+  let raw: string | undefined;
+  for (const filename of ['.bates-hashes.json', '.bureauhaus-hashes.json']) {
+    try {
+      raw = await fs.readFile(path.join(inputDir, filename), 'utf8');
+      break;
+    } catch {
+      // Try next manifest name
+    }
+  }
+  if (raw === undefined) {
     return new Map();
   }
 
@@ -131,7 +136,7 @@ async function recordDriftDecision(
 ): Promise<void> {
   const summaryReason =
     drift.reason === 'modified_on_disk'
-      ? `Disk file ${drift.rel_path} was modified outside Bureauhaus (expected sha256 ${drift.expected_sha256}, actual sha256 ${drift.actual_sha256}).`
+      ? `Disk file ${drift.rel_path} was modified outside Bates (expected sha256 ${drift.expected_sha256}, actual sha256 ${drift.actual_sha256}).`
       : `Disk file ${drift.rel_path} failed schema validation (${drift.reason}).`;
 
   await store.proposeDecision(
@@ -303,7 +308,7 @@ function preserveSqliteCardSummaryAndTiming(
 /**
  * Import exported board artifacts (`board.json`, `cards/*.md`, `decisions/*.md`)
  * with 3-way SHA-256 drift detection against `store.getExportHash(...)` and
- * `.bureauhaus-hashes.json`.
+ * `.bates-hashes.json` (with `.bureauhaus-hashes.json` fallback).
  */
 export async function importBoard(
   store: Store,

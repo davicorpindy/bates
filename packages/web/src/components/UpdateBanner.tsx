@@ -44,8 +44,8 @@ export function formatAskAgentUpdatePrompt(
 ): string {
   const versionTag = formatVersionTag(latestVersion);
   return versionTag
-    ? `Update Bureauhaus to ${versionTag} by running ${UPDATE_CLI_COMMAND}`
-    : `Update Bureauhaus by running ${UPDATE_CLI_COMMAND}`;
+    ? `Update Bates to ${versionTag} by running ${UPDATE_CLI_COMMAND}`
+    : `Update Bates by running ${UPDATE_CLI_COMMAND}`;
 }
 
 export function resolveUpdateBannerMode(

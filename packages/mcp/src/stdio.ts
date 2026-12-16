@@ -1,9 +1,9 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Store } from '@bureauhaus/core';
+import type { Store } from '@bates/core';
 import {
-  createBureauhausMcpServer,
-  type BureauhausMcpServerOptions,
+  createBatesMcpServer,
+  type BatesMcpServerOptions,
 } from './server-factory.js';
 
 export interface StdioMcpServerHandle {
@@ -13,13 +13,13 @@ export interface StdioMcpServerHandle {
 }
 
 /**
- * Starts a Bureauhaus MCP server over stdin/stdout using StdioServerTransport.
+ * Starts a Bates MCP server over stdin/stdout using StdioServerTransport.
  */
 export async function startStdioMcpServer(
   store: Store | undefined,
-  options?: BureauhausMcpServerOptions,
+  options?: BatesMcpServerOptions,
 ): Promise<StdioMcpServerHandle> {
-  const server = createBureauhausMcpServer(store, options);
+  const server = createBatesMcpServer(store, options);
   const transport = new StdioServerTransport();
   let closed = false;
 

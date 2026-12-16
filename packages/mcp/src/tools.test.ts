@@ -18,10 +18,10 @@ import {
   type EventRecord,
   type PolicyEvaluator,
   type StoreDependencies,
-} from '@bureauhaus/core';
-import { createBureauhausMcpServer } from './server-factory.js';
+} from '@bates/core';
+import { createBatesMcpServer } from './server-factory.js';
 import {
-  BUREAUHAUS_MCP_TOOL_NAMES,
+  BATES_MCP_TOOL_NAMES,
   fileUriToFsPath,
   readCachedUpdateNotice,
 } from './tools.js';
@@ -48,14 +48,14 @@ async function createTestHarness(
   });
 
   const events: EventRecord[] = [];
-  const server = createBureauhausMcpServer(store, {
+  const server = createBatesMcpServer(store, {
     onEvent: (event) => {
       events.push(event);
     },
   });
 
   const client = new Client({
-    name: 'bureauhaus-test-client',
+    name: 'bates-test-client',
     version: '0.1.0-dev',
   });
 
@@ -127,8 +127,8 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
-  it('lists all 16 Bureauhaus tools (12 core + 3 project tools + pstack) and executes the full lifecycle end-to-end', async () => {
+describe('@bates/mcp 12-tool core, project routing & resources', () => {
+  it('lists all 16 Bates tools (12 core + 3 project tools + pstack) and executes the full lifecycle end-to-end', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store, events } = harness;
@@ -137,7 +137,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     const listedTools = await client.listTools();
     expect(listedTools.tools).toHaveLength(16);
     expect(listedTools.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
-    expect(listedTools.tools.map((t) => t.name)).toEqual([...BUREAUHAUS_MCP_TOOL_NAMES]);
+    expect(listedTools.tools.map((t) => t.name)).toEqual([...BATES_MCP_TOOL_NAMES]);
 
     // 2. create_task (prerequisite + dependent + releasable card)
     const depCreateRes = await client.callTool({
@@ -515,7 +515,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect((await harness.store.listCards())[0]?.requires_approval).toBe(true);
   });
 
-  it('serves board and skill resources (board://snapshot, board://card/{id}, policy://agents-md, ui://bureauhaus/studio)', async () => {
+  it('serves board and skill resources (board://snapshot, board://card/{id}, policy://agents-md, ui://bates/studio)', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store } = harness;
@@ -524,7 +524,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect(listedResources.resources.map((r) => r.uri)).toEqual([
       'board://snapshot',
       'policy://agents-md',
-      'ui://bureauhaus/studio',
+      'ui://bates/studio',
       'pstack://skills/poteto-mode',
       'pstack://skills/how',
       'pstack://skills/unslop',
@@ -574,7 +574,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     expect(populatedResources.resources.map((r) => r.uri)).toEqual([
       'board://snapshot',
       'policy://agents-md',
-      'ui://bureauhaus/studio',
+      'ui://bates/studio',
       'pstack://skills/poteto-mode',
       'pstack://skills/how',
       'pstack://skills/unslop',
@@ -692,7 +692,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
 
     const activePolicyRead = await client.readResource({ uri: 'policy://agents-md' });
     const policyMd = readResourceText(activePolicyRead);
-    expect(policyMd).toContain('# Bureauhaus Active Policy');
+    expect(policyMd).toContain('# Bates Active Policy');
     expect(policyMd).toContain('[global] require `default_tier`');
     expect(policyMd).toContain('cheap');
   });
@@ -888,7 +888,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
   });
 
   it('supports list_projects, register_project, select_project, per-call project routing, and child store cleanup', async () => {
-    const rootDir = await makeTempDir('bureauhaus-mcp-proj-');
+    const rootDir = await makeTempDir('bates-mcp-proj-');
     const registryPath = path.join(rootDir, 'projects.json');
     const repoA = path.join(rootDir, 'repo-alpha');
     const repoB = path.join(rootDir, 'repo-beta');
@@ -900,7 +900,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       'utf8',
     );
 
-    const server = createBureauhausMcpServer(undefined, {
+    const server = createBatesMcpServer(undefined, {
       projectsRegistryPath: registryPath,
       workspaceRouting: true,
     });
@@ -1078,7 +1078,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
   });
 
   it('auto-binds session from MCP roots/list, respects lockProject, handles roots/list_changed, and fails closed on unmatched workspace', async () => {
-    const rootDir = await makeTempDir('bureauhaus-mcp-roots-');
+    const rootDir = await makeTempDir('bates-mcp-roots-');
     const registryPath = path.join(rootDir, 'projects.json');
     const repoOne = path.join(rootDir, 'workspace-one');
     const repoOneSubdir = path.join(repoOne, '.worktrees', 't_999');
@@ -1113,7 +1113,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
 
     // 1. Client whose root is a subdirectory/worktree inside repoTwo (even though p1 is active!)
     let currentRoots = [{ uri: `file://${repoTwo}`, name: 'repo-two' }];
-    const server = createBureauhausMcpServer(undefined, {
+    const server = createBatesMcpServer(undefined, {
       projectsRegistryPath: registryPath,
       workspaceRouting: true,
     });
@@ -1158,7 +1158,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
     });
 
     // 3. Unregistered workspace root fails closed with guidance (never invents $HOME DB or leaks p1)
-    const serverUnmatched = createBureauhausMcpServer(undefined, {
+    const serverUnmatched = createBatesMcpServer(undefined, {
       projectsRegistryPath: registryPath,
       workspaceRouting: true,
     });
@@ -1214,7 +1214,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       { id: 'c_locked', title: 'Locked board card', column: 'ready' },
       OPERATOR_ACTOR,
     );
-    const lockedServer = createBureauhausMcpServer(lockedStore, {
+    const lockedServer = createBatesMcpServer(lockedStore, {
       projectsRegistryPath: registryPath,
       lockProject: true,
       defaultProject: {
@@ -1270,7 +1270,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       },
       winRegistryPath,
     );
-    const winServer = createBureauhausMcpServer(undefined, {
+    const winServer = createBatesMcpServer(undefined, {
       projectsRegistryPath: winRegistryPath,
       workspaceRouting: true,
     });
@@ -1309,7 +1309,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       now: () => new Date(nowMs),
     });
 
-    const server = createBureauhausMcpServer(store, {
+    const server = createBatesMcpServer(store, {
       resolveStore: () => ({
         store,
         project: {
@@ -1494,19 +1494,19 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
   });
 
   it('surfaces _update on board_snapshot and next_task from cached update-check.json and fails silently when disabled, stale, up-to-date, or malformed', async () => {
-    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
-    const prevNoCheck = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
-    delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
-    delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+    const prevCacheFile = process.env.BATES_UPDATE_CACHE_FILE;
+    const prevNoCheck = process.env.BATES_NO_UPDATE_CHECK;
+    delete process.env.BATES_UPDATE_CACHE_FILE;
+    delete process.env.BATES_NO_UPDATE_CHECK;
 
     try {
-      // Under VITEST=true with no explicit cache path, skips ~/.bureauhaus/update-check.json
+      // Under VITEST=true with no explicit cache path, skips ~/.bates/update-check.json
       expect(readCachedUpdateNotice()).toBeUndefined();
 
-      const tmpDir = await makeTempDir('bureauhaus-mcp-update-');
+      const tmpDir = await makeTempDir('bates-mcp-update-');
       const cacheFile = path.join(tmpDir, 'update-check.json');
 
-      // 1. Valid update cache with leading UTF-8 BOM via BUREAUHAUS_UPDATE_CACHE_FILE
+      // 1. Valid update cache with leading UTF-8 BOM via BATES_UPDATE_CACHE_FILE
       const freshCheckedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
       await fs.writeFile(
         cacheFile,
@@ -1514,17 +1514,17 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
           current_version: '0.1.0',
           latest_version: '0.2.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.2.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.2.0',
           checked_at: freshCheckedAt,
         })}`,
         'utf8',
       );
-      process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cacheFile;
+      process.env.BATES_UPDATE_CACHE_FILE = cacheFile;
 
       const store = new SqliteStore(':memory:', {
         dag_engine: new DefaultDagEngine(),
       });
-      const server = createBureauhausMcpServer(store, {
+      const server = createBatesMcpServer(store, {
         defaultProject: {
           id: 'upd-proj',
           name: 'Update Test Project',
@@ -1553,9 +1553,9 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       const expectedUpdate = {
         current_version: '0.1.0',
         latest_version: '0.2.0',
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.2.0',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.2.0',
         command: 'b8s update',
-        hint: 'A newer Bureauhaus release (v0.2.0) is available. Let the user know so they can instruct you to run b8s update.',
+        hint: 'A newer Bates release (v0.2.0) is available. Let the user know so they can instruct you to run b8s update.',
       };
 
       const snapWithUpdate = parseToolJson<{
@@ -1577,16 +1577,16 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       expect(nextWithUpdate._project?.id).toBe('upd-proj');
       expect(nextWithUpdate._update).toEqual(expectedUpdate);
 
-      // 2. BUREAUHAUS_NO_UPDATE_CHECK=1 and ='true' suppress _update
-      process.env.BUREAUHAUS_NO_UPDATE_CHECK = '1';
+      // 2. BATES_NO_UPDATE_CHECK=1 and ='true' suppress _update
+      process.env.BATES_NO_UPDATE_CHECK = '1';
       const snapDisabled1 = parseToolJson<{ _update?: unknown }>(
         await client.callTool({ name: 'board_snapshot', arguments: {} }),
       );
       expect(snapDisabled1._update).toBeUndefined();
 
-      process.env.BUREAUHAUS_NO_UPDATE_CHECK = 'true';
+      process.env.BATES_NO_UPDATE_CHECK = 'true';
       expect(readCachedUpdateNotice()).toBeUndefined();
-      delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+      delete process.env.BATES_NO_UPDATE_CHECK;
 
       // 3. Up-to-date cache (update_available: false) omits _update
       await fs.writeFile(
@@ -1648,7 +1648,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       expect(readCachedUpdateNotice()).toBeUndefined();
 
       // 6. Explicit updateCachePath option works independently of env var
-      delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+      delete process.env.BATES_UPDATE_CACHE_FILE;
       const optionCacheFile = path.join(tmpDir, 'option-update-check.json');
       await fs.writeFile(
         optionCacheFile,
@@ -1664,7 +1664,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       const optStore = new SqliteStore(':memory:', {
         dag_engine: new DefaultDagEngine(),
       });
-      const optServer = createBureauhausMcpServer(optStore, {
+      const optServer = createBatesMcpServer(optStore, {
         updateCachePath: optionCacheFile,
       });
       const optClient = new Client({
@@ -1691,27 +1691,27 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
         latest_version: 'v0.3.0',
         release_url: null,
         command: 'b8s update',
-        hint: 'A newer Bureauhaus release (v0.3.0) is available. Let the user know so they can instruct you to run b8s update.',
+        hint: 'A newer Bates release (v0.3.0) is available. Let the user know so they can instruct you to run b8s update.',
       });
     } finally {
       if (prevCacheFile === undefined) {
-        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+        delete process.env.BATES_UPDATE_CACHE_FILE;
       } else {
-        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+        process.env.BATES_UPDATE_CACHE_FILE = prevCacheFile;
       }
       if (prevNoCheck === undefined) {
-        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+        delete process.env.BATES_NO_UPDATE_CHECK;
       } else {
-        process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevNoCheck;
+        process.env.BATES_NO_UPDATE_CHECK = prevNoCheck;
       }
     }
   });
 
   it('supports PM force-release via release_task and project-scoped repo resolution in get_policy', async () => {
-    const tmpDir = await makeTempDir('bureauhaus-mcp-t096-');
+    const tmpDir = await makeTempDir('bates-mcp-t096-');
     const repoDir = path.join(tmpDir, 'my-project');
     await fs.mkdir(repoDir, { recursive: true });
-    const dbPath = path.join(repoDir, '.bureauhaus', 'bureauhaus.db');
+    const dbPath = path.join(repoDir, '.bates', 'bates.db');
 
     const store = new SqliteStore(dbPath, {
       dag_engine: new DefaultDagEngine(),
@@ -1757,7 +1757,7 @@ describe('@bureauhaus/mcp 12-tool core, project routing & resources', () => {
       { actor_type: 'agent', actor_id: 'pm-lead' },
     );
 
-    const server = createBureauhausMcpServer(store, {
+    const server = createBatesMcpServer(store, {
       defaultProject: {
         id: 'proj_my_project',
         name: 'my-project',

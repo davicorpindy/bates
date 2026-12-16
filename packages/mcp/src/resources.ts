@@ -3,7 +3,7 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { GetPolicyOutput, Store } from '@bureauhaus/core';
+import type { GetPolicyOutput, Store } from '@bates/core';
 
 function decodeCardId(raw: string | string[] | undefined): string {
   const value = Array.isArray(raw) ? raw[0] : raw;
@@ -19,7 +19,7 @@ function decodeCardId(raw: string | string[] | undefined): string {
 
 function formatPolicyMarkdown(policy: GetPolicyOutput): string {
   const lines: string[] = [
-    '# Bureauhaus Active Policy',
+    '# Bates Active Policy',
     '',
     `source_hash: ${policy.source_hash ?? 'none'}`,
   ];
@@ -47,9 +47,9 @@ function formatPolicyMarkdown(policy: GetPolicyOutput): string {
 }
 
 /**
- * Registers Bureauhaus board and policy MCP resources on an McpServer instance.
+ * Registers Bates board and policy MCP resources on an McpServer instance.
  */
-export function registerBureauhausResources(server: McpServer, store: Store): void {
+export function registerBatesResources(server: McpServer, store: Store): void {
   server.registerResource(
     'board-snapshot',
     'board://snapshot',

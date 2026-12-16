@@ -21,7 +21,7 @@ function assertStrictLexOrder(keys: ReadonlyArray<string>): void {
   }
 }
 
-describe('@bureauhaus/core fractional-index', () => {
+describe('@bates/core fractional-index', () => {
   it('handles null/null, prepend, append, and adjacent keys ("a0", "a1")', () => {
     const initial = generateKeyBetween(null, null);
     expect(initial).toBe('a0');

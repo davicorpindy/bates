@@ -13,17 +13,17 @@ import {
   MCP_TOOL_NAMES,
   SqliteStore,
   type EventRecord,
-} from '@bureauhaus/core';
-import { createBureauhausServer, type BureauhausServer } from '@bureauhaus/server';
+} from '@bates/core';
+import { createBatesServer, type BatesServer } from '@bates/server';
 import {
-  BUREAUHAUS_MCP_TOOL_NAMES,
+  BATES_MCP_TOOL_NAMES,
   createStatelessHttpMcpHandler,
   startStdioMcpServer,
 } from './index.js';
 
 interface Cleanups {
   clients: Client[];
-  servers: BureauhausServer[];
+  servers: BatesServer[];
   stores: SqliteStore[];
   tempDirs: string[];
 }
@@ -72,7 +72,7 @@ function createMemoryStore(): SqliteStore {
 }
 
 async function createTempArtifactsDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mcp-http-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-mcp-http-'));
   cleanups.tempDirs.push(dir);
   return dir;
 }
@@ -118,17 +118,17 @@ class MockServerResponse extends EventEmitter {
   }
 }
 
-describe('@bureauhaus/mcp transports', () => {
+describe('@bates/mcp transports', () => {
   it('exports startStdioMcpServer', () => {
     expect(typeof startStdioMcpServer).toBe('function');
   });
 
-  it('serves stateless Streamable HTTP MCP over createBureauhausServer with Bearer auth', async () => {
+  it('serves stateless Streamable HTTP MCP over createBatesServer with Bearer auth', async () => {
     const store = createMemoryStore();
     const artifactsDir = await createTempArtifactsDir();
     const broadcastedEvents: EventRecord[] = [];
 
-    let httpServer: BureauhausServer | undefined;
+    let httpServer: BatesServer | undefined;
     const mcpHandler = createStatelessHttpMcpHandler(store, {
       onEvent: (event) => {
         broadcastedEvents.push(event);
@@ -136,7 +136,7 @@ describe('@bureauhaus/mcp transports', () => {
       },
     });
 
-    httpServer = createBureauhausServer({
+    httpServer = createBatesServer({
       store,
       artifactsDir,
       host: '127.0.0.1',
@@ -179,7 +179,7 @@ describe('@bureauhaus/mcp transports', () => {
     const toolsList = await client1.listTools();
     expect(toolsList.tools).toHaveLength(16);
     expect(toolsList.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
-    expect(toolsList.tools.map((t) => t.name)).toEqual([...BUREAUHAUS_MCP_TOOL_NAMES]);
+    expect(toolsList.tools.map((t) => t.name)).toEqual([...BATES_MCP_TOOL_NAMES]);
 
     const createResult = await client1.callTool({
       name: 'create_task',
@@ -297,7 +297,7 @@ describe('@bureauhaus/mcp transports', () => {
       workspaceRouting: true,
     });
 
-    const httpServer = createBureauhausServer({
+    const httpServer = createBatesServer({
       store,
       artifactsDir,
       host: '127.0.0.1',

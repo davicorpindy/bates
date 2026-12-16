@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { readBatesEnv } from './env.js';
 
 export interface PathMapping {
   hostPrefix: string;
@@ -54,7 +55,7 @@ function normalizeContainerPrefix(raw: string): string {
 }
 
 /**
- * Parses `BUREAUHAUS_PATH_MAPPINGS` (`hostPrefix=containerPrefix` pairs separated
+ * Parses `BATES_PATH_MAPPINGS` (`hostPrefix=containerPrefix` pairs separated
  * by commas or semicolons) into normalized `PathMapping` entries.
  */
 export function parsePathMappings(raw?: string): PathMapping[] {
@@ -88,12 +89,15 @@ export function parsePathMappings(raw?: string): PathMapping[] {
 }
 
 /**
- * Loads path mappings from `env.BUREAUHAUS_PATH_MAPPINGS` (defaults to `process.env`).
+ * Loads path mappings from `env.BATES_PATH_MAPPINGS` (falling back to
+ * `env.BUREAUHAUS_PATH_MAPPINGS` with a deprecation warning).
  */
 export function loadPathMappingsFromEnv(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): PathMapping[] {
-  return parsePathMappings(env.BUREAUHAUS_PATH_MAPPINGS);
+  return parsePathMappings(
+    readBatesEnv('BATES_PATH_MAPPINGS', 'BUREAUHAUS_PATH_MAPPINGS', { env }),
+  );
 }
 
 /**

@@ -1,6 +1,7 @@
 # Git & local worktree/state directories
 .git
 .worktrees
+.bates
 .bureauhaus
 
 # Dependencies & build outputs (rebuilt inside BuildKit stages)

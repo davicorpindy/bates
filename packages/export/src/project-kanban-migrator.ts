@@ -10,7 +10,7 @@ import {
   type Priority,
   type ReleaseStatus,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { z } from 'zod';
 import { compareStrings, sortKeysDeep } from './exporter.js';
 
@@ -239,7 +239,7 @@ function buildDepartmentPolicyJson(board: ProjectKanbanBoard): string {
 }
 
 /**
- * Migrate an in-memory parsed `/project-kanban` `board.json` payload into a Bureauhaus `Store`.
+ * Migrate an in-memory parsed `/project-kanban` `board.json` payload into a Bates `Store`.
  */
 export async function migrateProjectKanbanData(
   store: Store,
@@ -487,7 +487,7 @@ export async function migrateProjectKanbanData(
 }
 
 /**
- * Read a `/project-kanban` `board.json` file from disk and migrate it into a Bureauhaus `Store`.
+ * Read a `/project-kanban` `board.json` file from disk and migrate it into a Bates `Store`.
  */
 export async function migrateProjectKanban(
   store: Store,

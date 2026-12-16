@@ -11,7 +11,7 @@ export interface Migration {
 export const MIGRATIONS: readonly Migration[] = [
   {
     id: '001_init',
-    description: 'Initial Bureauhaus STRICT WAL schema, indexes, and counters',
+    description: 'Initial Bates STRICT WAL schema, indexes, and counters',
     sql: `
       CREATE TABLE IF NOT EXISTS counters (
         name TEXT PRIMARY KEY,
@@ -470,7 +470,7 @@ function hasExistingSqliteObjects(db: DatabaseSync): boolean {
 }
 
 /**
- * Configure per-connection SQLite PRAGMAs required by Bureauhaus.
+ * Configure per-connection SQLite PRAGMAs required by Bates.
  */
 export function configureSqliteConnection(db: DatabaseSync): void {
   db.exec(`

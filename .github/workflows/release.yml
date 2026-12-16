@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      BUREAUHAUS_NO_UPDATE_CHECK: '1'
+      BATES_NO_UPDATE_CHECK: '1'
 
     steps:
       - name: Checkout repository

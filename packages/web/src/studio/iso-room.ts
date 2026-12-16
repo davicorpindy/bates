@@ -7,7 +7,7 @@
  */
 
 import { renderIsoSkylineWindow } from './iso-skyline.js';
-import type { RoomZone } from '@bureauhaus/core';
+import type { RoomZone } from '@bates/core';
 import {
   ISO_HALF_H,
   ISO_HALF_W,
@@ -245,8 +245,8 @@ export function createDefaultIsoStudioLayout(): IsoStudioLayout {
   ];
 
   return {
-    id: 'bureauhaus-iso-studio',
-    name: 'Bureauhaus Creative HQ',
+    id: 'bates-iso-studio',
+    name: 'Bates Creative HQ',
     widthTiles: ISO_STUDIO_WIDTH_TILES,
     heightTiles: ISO_STUDIO_HEIGHT_TILES,
     tileW: ISO_TILE_W,

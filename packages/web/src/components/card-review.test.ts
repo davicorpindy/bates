@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EventRecord } from '@bureauhaus/core';
+import type { EventRecord } from '@bates/core';
 import {
   type BoardCardView,
   cardToView,
@@ -214,7 +214,7 @@ describe('submitCardReview HTTP contract', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sends POST /api/cards/:id/review with Authorization, X-Bureauhaus-Project, and JSON body', async () => {
+  it('sends POST /api/cards/:id/review with Authorization, X-Bates-Project, and JSON body', async () => {
     let capturedUrl = '';
     let capturedInit: RequestInit | undefined;
 
@@ -266,7 +266,7 @@ describe('submitCardReview HTTP contract', () => {
 
     const headers = new Headers(capturedInit?.headers);
     expect(headers.get('Authorization')).toBe('Bearer secret-token-123');
-    expect(headers.get('X-Bureauhaus-Project')).toBe('proj_alpha');
+    expect(headers.get('X-Bates-Project')).toBe('proj_alpha');
     expect(headers.get('Content-Type')).toBe('application/json');
 
     const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
@@ -447,7 +447,7 @@ describe('CardModal Release Lease action & releaseCardLease HTTP contract', () =
     expect(unleasedMarkup).not.toContain('data-testid="card-release-lease-btn"');
   });
 
-  it('sends POST /api/cards/:id/release with Authorization, X-Bureauhaus-Project, and JSON body', async () => {
+  it('sends POST /api/cards/:id/release with Authorization, X-Bates-Project, and JSON body', async () => {
     let capturedUrl = '';
     let capturedInit: RequestInit | undefined;
 
@@ -490,7 +490,7 @@ describe('CardModal Release Lease action & releaseCardLease HTTP contract', () =
 
     const headers = new Headers(capturedInit?.headers);
     expect(headers.get('Authorization')).toBe('Bearer secret-token-456');
-    expect(headers.get('X-Bureauhaus-Project')).toBe('proj_beta');
+    expect(headers.get('X-Bates-Project')).toBe('proj_beta');
     expect(headers.get('Content-Type')).toBe('application/json');
 
     const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;

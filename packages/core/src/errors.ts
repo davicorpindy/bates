@@ -38,13 +38,13 @@ export const ERROR_STATUS_CODES: Readonly<Record<ErrorCode, number>> = {
   FORBIDDEN_ORIGIN: 403,
 };
 
-export interface BureauhausErrorOptions {
+export interface BatesErrorOptions {
   statusCode?: number | undefined;
   details?: Record<string, unknown> | undefined;
   cause?: unknown;
 }
 
-export interface SerializedBureauhausError {
+export interface SerializedBatesError {
   error: {
     code: ErrorCode;
     message: string;
@@ -54,26 +54,26 @@ export interface SerializedBureauhausError {
 }
 
 /**
- * Typed domain and transport error used across all Bureauhaus packages.
+ * Typed domain and transport error used across all Bates packages.
  */
-export class BureauhausError extends Error {
+export class BatesError extends Error {
   readonly code: ErrorCode;
   readonly statusCode: number;
   readonly details?: Record<string, unknown> | undefined;
 
-  constructor(code: ErrorCode, message: string, options?: BureauhausErrorOptions) {
+  constructor(code: ErrorCode, message: string, options?: BatesErrorOptions) {
     super(
       message,
       options?.cause !== undefined ? { cause: options.cause } : undefined,
     );
-    this.name = 'BureauhausError';
+    this.name = 'BatesError';
     this.code = code;
     this.statusCode = options?.statusCode ?? ERROR_STATUS_CODES[code];
     this.details = options?.details;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 
-  toJSON(): SerializedBureauhausError {
+  toJSON(): SerializedBatesError {
     return {
       error: {
         code: this.code,
@@ -88,10 +88,10 @@ export class BureauhausError extends Error {
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
 
 /**
- * Type guard checking whether an unknown value is a BureauhausError.
+ * Type guard checking whether an unknown value is a BatesError.
  */
-export function isBureauhausError(value: unknown): value is BureauhausError {
-  if (value instanceof BureauhausError) {
+export function isBatesError(value: unknown): value is BatesError {
+  if (value instanceof BatesError) {
     return true;
   }
   if (typeof value !== 'object' || value === null) {
@@ -104,7 +104,7 @@ export function isBureauhausError(value: unknown): value is BureauhausError {
     message?: unknown;
   };
   return (
-    candidate.name === 'BureauhausError' &&
+    candidate.name === 'BatesError' &&
     typeof candidate.code === 'string' &&
     ERROR_CODE_SET.has(candidate.code) &&
     typeof candidate.statusCode === 'number' &&
@@ -113,130 +113,130 @@ export function isBureauhausError(value: unknown): value is BureauhausError {
 }
 
 /**
- * Construct a BureauhausError for the given ErrorCode.
+ * Construct a BatesError for the given ErrorCode.
  */
-export function createBureauhausError(
+export function createBatesError(
   code: ErrorCode,
   message: string,
-  options?: BureauhausErrorOptions,
-): BureauhausError {
-  return new BureauhausError(code, message, options);
+  options?: BatesErrorOptions,
+): BatesError {
+  return new BatesError(code, message, options);
 }
 
 export function notFoundError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('NOT_FOUND', message, { details });
+): BatesError {
+  return new BatesError('NOT_FOUND', message, { details });
 }
 
 export function versionConflictError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('VERSION_CONFLICT', message, { details });
+): BatesError {
+  return new BatesError('VERSION_CONFLICT', message, { details });
 }
 
 export function alreadyClaimedError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('ALREADY_CLAIMED', message, { details });
+): BatesError {
+  return new BatesError('ALREADY_CLAIMED', message, { details });
 }
 
 export function leaseExpiredError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('LEASE_EXPIRED', message, { details });
+): BatesError {
+  return new BatesError('LEASE_EXPIRED', message, { details });
 }
 
 export function leaseSupersededError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('LEASE_SUPERSEDED', message, { details });
+): BatesError {
+  return new BatesError('LEASE_SUPERSEDED', message, { details });
 }
 
 export function wipLimitExceededError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('WIP_LIMIT_EXCEEDED', message, { details });
+): BatesError {
+  return new BatesError('WIP_LIMIT_EXCEEDED', message, { details });
 }
 
 export function dagCycleError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('DAG_CYCLE', message, { details });
+): BatesError {
+  return new BatesError('DAG_CYCLE', message, { details });
 }
 
 export function receiptRequiredError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('RECEIPT_REQUIRED', message, { details });
+): BatesError {
+  return new BatesError('RECEIPT_REQUIRED', message, { details });
 }
 
 export function receiptInvalidError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('RECEIPT_INVALID', message, { details });
+): BatesError {
+  return new BatesError('RECEIPT_INVALID', message, { details });
 }
 
 export function policyDeniedError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('POLICY_DENIED', message, { details });
+): BatesError {
+  return new BatesError('POLICY_DENIED', message, { details });
 }
 
 export function policyViolationError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('POLICY_VIOLATION', message, { details });
+): BatesError {
+  return new BatesError('POLICY_VIOLATION', message, { details });
 }
 
 export function decisionApprovalRequiredError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('DECISION_APPROVAL_REQUIRED', message, { details });
+): BatesError {
+  return new BatesError('DECISION_APPROVAL_REQUIRED', message, { details });
 }
 
 export function deadLetteredError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('DEAD_LETTERED', message, { details });
+): BatesError {
+  return new BatesError('DEAD_LETTERED', message, { details });
 }
 
 export function validationError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('VALIDATION_ERROR', message, { details });
+): BatesError {
+  return new BatesError('VALIDATION_ERROR', message, { details });
 }
 
 export function unauthorizedError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('UNAUTHORIZED', message, { details });
+): BatesError {
+  return new BatesError('UNAUTHORIZED', message, { details });
 }
 
 export function forbiddenOriginError(
   message: string,
   details?: Record<string, unknown> | undefined,
-): BureauhausError {
-  return new BureauhausError('FORBIDDEN_ORIGIN', message, { details });
+): BatesError {
+  return new BatesError('FORBIDDEN_ORIGIN', message, { details });
 }
 
 export const errors = {
-  create: createBureauhausError,
+  create: createBatesError,
   notFound: notFoundError,
   versionConflict: versionConflictError,
   alreadyClaimed: alreadyClaimedError,

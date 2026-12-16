@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { errors, type Release } from '@bureauhaus/core';
+import { errors, type Release } from '@bates/core';
 
 const execFileAsync = promisify(execFile);
 

@@ -494,7 +494,7 @@ async function verifyViaGitMirror(input: VerifyRemoteGitInput): Promise<ReceiptV
       branch,
       commitShas,
       submittedDiffstat,
-      'Remote git mirror verification requires mirrorsDir (or BUREAUHAUS_MIRRORS_DIR)',
+      'Remote git mirror verification requires mirrorsDir (or BATES_MIRRORS_DIR)',
       {
         remote_source: 'git_mirror',
         remote_url: urlCheck.sanitizedUrl,
@@ -916,7 +916,7 @@ async function verifyViaGithubApi(input: VerifyRemoteGitInput): Promise<ReceiptV
   const timeoutMs = config.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'bureauhaus-receipt-verifier',
+    'User-Agent': 'bates-receipt-verifier',
   };
   if (githubToken) {
     headers.Authorization = `Bearer ${githubToken}`;

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { readBatesEnv, resolveDefaultBatesStateDir } from '@bates/core';
 import { z } from 'zod';
 
 export const ServerRuntimeRecordSchema = z.object({
@@ -21,7 +22,7 @@ export type ServerRuntimeRecord = z.infer<typeof ServerRuntimeRecordSchema>;
 
 /**
  * Resolves the server runtime metadata file path from an explicit override,
- * `BUREAUHAUS_RUNTIME_FILE`, or `~/.bureauhaus/server-runtime.json`.
+ * `BATES_RUNTIME_FILE` (with `BUREAUHAUS_RUNTIME_FILE` fallback), or `~/.bates/server-runtime.json`.
  */
 export function resolveServerRuntimePath(
   overridePath?: string,
@@ -31,11 +32,11 @@ export function resolveServerRuntimePath(
   if (explicit !== undefined && explicit.length > 0) {
     return path.resolve(explicit);
   }
-  const envPath = env.BUREAUHAUS_RUNTIME_FILE?.trim();
+  const envPath = readBatesEnv('BATES_RUNTIME_FILE', 'BUREAUHAUS_RUNTIME_FILE', { env })?.trim();
   if (envPath !== undefined && envPath.length > 0) {
     return path.resolve(envPath);
   }
-  return path.join(os.homedir(), '.bureauhaus', 'server-runtime.json');
+  return path.join(resolveDefaultBatesStateDir(), 'server-runtime.json');
 }
 
 /**

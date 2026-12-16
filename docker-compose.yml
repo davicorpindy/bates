@@ -1,31 +1,31 @@
-# Bureauhaus LAN / Homelab Compose Configuration
+# Bates LAN / Homelab Compose Configuration
 # Copy .env.docker.example to .env before customizing hostnames, origins, or tokens.
 
 services:
-  bureauhaus:
+  bates:
     build:
       context: .
       dockerfile: Dockerfile
-    image: bureauhaus:local
-    container_name: bureauhaus
+    image: bates:local
+    container_name: bates
     restart: unless-stopped
     ports:
-      - "${BUREAUHAUS_PORT:-8767}:8767"
+      - "${BATES_PORT:-8767}:8767"
     environment:
-      BUREAUHAUS_HOST: "0.0.0.0"
-      BUREAUHAUS_ALLOW_NON_LOOPBACK: "1"
-      BUREAUHAUS_ALLOWED_HOSTS: "${BUREAUHAUS_ALLOWED_HOSTS:-lan}"
-      BUREAUHAUS_ALLOWED_ORIGINS: "${BUREAUHAUS_ALLOWED_ORIGINS:-same-host}"
-      BUREAUHAUS_TRUST_PROXY: "${BUREAUHAUS_TRUST_PROXY:-0}"
-      BUREAUHAUS_REQUIRE_AUTH_READ: "${BUREAUHAUS_REQUIRE_AUTH_READ:-0}"
-      BUREAUHAUS_TOKEN: "${BUREAUHAUS_TOKEN:-}"
-      BUREAUHAUS_AUTH_TOKEN_DIR: "/data/.bureauhaus"
-      BUREAUHAUS_PROJECTS_FILE: "/data/.bureauhaus/projects.json"
-      BUREAUHAUS_NO_AUTO_UI: "1"
+      BATES_HOST: "0.0.0.0"
+      BATES_ALLOW_NON_LOOPBACK: "1"
+      BATES_ALLOWED_HOSTS: "${BATES_ALLOWED_HOSTS:-lan}"
+      BATES_ALLOWED_ORIGINS: "${BATES_ALLOWED_ORIGINS:-same-host}"
+      BATES_TRUST_PROXY: "${BATES_TRUST_PROXY:-0}"
+      BATES_REQUIRE_AUTH_READ: "${BATES_REQUIRE_AUTH_READ:-0}"
+      BATES_TOKEN: "${BATES_TOKEN:-}"
+      BATES_AUTH_TOKEN_DIR: "/data/.bates"
+      BATES_PROJECTS_FILE: "/data/.bates/projects.json"
+      BATES_NO_AUTO_UI: "1"
     volumes:
-      - bureauhaus_data:/data
+      - bates_data:/data
       # Optional: mount host Git repositories for receipt verification or board sync
-      # - ${BUREAUHAUS_WORKSPACES_DIR:-./workspaces}:/workspaces
+      # - ${BATES_WORKSPACES_DIR:-./workspaces}:/workspaces
 
 volumes:
-  bureauhaus_data:
+  bates_data:

@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import type { ColumnCounts } from '@bureauhaus/core';
+import type { ColumnCounts } from '@bates/core';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -273,7 +273,7 @@ export function ProjectManagerModal({
       const updated = await executeWithAuthRecovery(
         (token) => renameProjectOnServer(apiBaseUrl, projectId, trimmed, token),
         {
-          authPromptNotice: 'Enter your Bureauhaus Bearer token to rename a project.',
+          authPromptNotice: 'Enter your Bates Bearer token to rename a project.',
         },
       );
       setRenamingProjectId(null);
@@ -304,7 +304,7 @@ export function ProjectManagerModal({
       const removed = await executeWithAuthRecovery(
         (token) => removeProjectOnServer(apiBaseUrl, project.id, token),
         {
-          authPromptNotice: 'Enter your Bureauhaus Bearer token to remove a project.',
+          authPromptNotice: 'Enter your Bates Bearer token to remove a project.',
         },
       );
       setConfirmRemoveId(null);
@@ -339,7 +339,7 @@ export function ProjectManagerModal({
         (token) => syncProjectInstructionsOnServer(apiBaseUrl, projectId, token),
         {
           authPromptNotice:
-            'Enter your Bureauhaus Bearer token to sync agent instruction files.',
+            'Enter your Bates Bearer token to sync agent instruction files.',
         },
       );
       setSyncResult(result);
@@ -384,7 +384,7 @@ export function ProjectManagerModal({
             activate: true,
           }),
         {
-          authPromptNotice: 'Enter your Bureauhaus Bearer token to register a project.',
+          authPromptNotice: 'Enter your Bates Bearer token to register a project.',
         },
       );
       setAddRepoPath('');
@@ -421,7 +421,7 @@ export function ProjectManagerModal({
             activate: true,
           }),
         {
-          authPromptNotice: 'Enter your Bureauhaus Bearer token to register a project.',
+          authPromptNotice: 'Enter your Bates Bearer token to register a project.',
         },
       );
       setSelectedProjectId(added.project.id);
@@ -761,7 +761,7 @@ export function ProjectManagerModal({
                               {candidate.name}
                             </span>
                             <div className="flex shrink-0 items-center gap-1">
-                              {candidate.has_bureauhaus_db && (
+                              {candidate.has_bates_db && (
                                 <span
                                   className="rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] px-1.5 py-0.5 text-[9px] text-[#e0a63e]"
                                   style={{ fontFamily: 'var(--bh-font-mono)' }}

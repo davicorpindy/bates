@@ -1,6 +1,6 @@
-import { BUREAUHAUS_CORE_VERSION } from '@bureauhaus/core';
+import { BATES_CORE_VERSION } from '@bates/core';
 
-export const BUREAUHAUS_EXPORT_VERSION = BUREAUHAUS_CORE_VERSION;
+export const BATES_EXPORT_VERSION = BATES_CORE_VERSION;
 
 export * from './exporter.js';
 export * from './importer.js';

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registerProject } from '@bureauhaus/core';
+import { registerProject } from '@bates/core';
 import { ensureUiServerRunning, resolveWorkspaceDbPath } from './ensure-ui.js';
 import { resolveMcpDbPath } from './index.js';
 
@@ -17,7 +17,7 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-ensure-ui-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-ensure-ui-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -26,7 +26,7 @@ async function makeTempDir(prefix = 'bureauhaus-ensure-ui-'): Promise<string> {
 describe('resolveWorkspaceDbPath', () => {
   it('prefers explicit --db path over local files and registry', async () => {
     const root = await makeTempDir();
-    const localDb = path.join(root, '.bureauhaus', 'bureauhaus.db');
+    const localDb = path.join(root, '.bates', 'bates.db');
     await fs.mkdir(path.dirname(localDb), { recursive: true });
     await fs.writeFile(localDb, 'local', 'utf8');
 
@@ -34,18 +34,31 @@ describe('resolveWorkspaceDbPath', () => {
     expect(resolved).toBe(path.resolve(root, 'custom/explicit.db'));
   });
 
-  it('walks upward from cwd to find the nearest .bureauhaus/bureauhaus.db', async () => {
+  it('walks upward from cwd to find the nearest .bates/bates.db (and recognizes legacy .bureauhaus/bureauhaus.db)', async () => {
     const root = await makeTempDir();
-    const parentDb = path.join(root, '.bureauhaus', 'bureauhaus.db');
+    const parentDb = path.join(root, '.bates', 'bates.db');
     const nested = path.join(root, 'packages', 'cli', 'src');
     await fs.mkdir(path.dirname(parentDb), { recursive: true });
     await fs.mkdir(nested, { recursive: true });
     await fs.writeFile(parentDb, 'sqlite-stub', 'utf8');
 
     const resolved = await resolveWorkspaceDbPath(nested, undefined, {
-      BUREAUHAUS_NO_PROJECT_REGISTRY: '1',
+      BATES_NO_PROJECT_REGISTRY: '1',
     });
     expect(resolved).toBe(parentDb);
+
+    // Legacy board directory recognition when .bates/bates.db is absent
+    const legacyRoot = await makeTempDir();
+    const legacyParentDb = path.join(legacyRoot, '.bureauhaus', 'bureauhaus.db');
+    const legacyNested = path.join(legacyRoot, 'src');
+    await fs.mkdir(path.dirname(legacyParentDb), { recursive: true });
+    await fs.mkdir(legacyNested, { recursive: true });
+    await fs.writeFile(legacyParentDb, 'legacy-sqlite-stub', 'utf8');
+
+    const resolvedLegacy = await resolveWorkspaceDbPath(legacyNested, undefined, {
+      BATES_NO_PROJECT_REGISTRY: '1',
+    });
+    expect(resolvedLegacy).toBe(legacyParentDb);
   });
 
   it('falls back to the active project db_path in projects.json when no local DB exists', async () => {
@@ -53,7 +66,7 @@ describe('resolveWorkspaceDbPath', () => {
     const registryDir = await makeTempDir();
     const projectRepo = await makeTempDir();
     const registryFile = path.join(registryDir, 'projects.json');
-    const expectedDbPath = path.join(projectRepo, '.bureauhaus', 'bureauhaus.db');
+    const expectedDbPath = path.join(projectRepo, '.bates', 'bates.db');
 
     await registerProject(
       {
@@ -66,30 +79,30 @@ describe('resolveWorkspaceDbPath', () => {
     );
 
     const resolved = await resolveWorkspaceDbPath(workDir, undefined, {
-      BUREAUHAUS_PROJECTS_FILE: registryFile,
+      BATES_PROJECTS_FILE: registryFile,
     });
     expect(resolved).toBe(expectedDbPath);
 
     const skippedRegistry = await resolveWorkspaceDbPath(workDir, undefined, {
-      BUREAUHAUS_PROJECTS_FILE: registryFile,
-      BUREAUHAUS_NO_PROJECT_REGISTRY: '1',
+      BATES_PROJECTS_FILE: registryFile,
+      BATES_NO_PROJECT_REGISTRY: '1',
     });
-    expect(skippedRegistry).toBe(path.join(workDir, '.bureauhaus', 'bureauhaus.db'));
+    expect(skippedRegistry).toBe(path.join(workDir, '.bates', 'bates.db'));
   });
 
-  it('falls back to cwd/.bureauhaus/bureauhaus.db when no local DB or active project exists', async () => {
+  it('falls back to cwd/.bates/bates.db when no local DB or active project exists', async () => {
     const workDir = await makeTempDir();
     const emptyRegistry = path.join(workDir, 'missing-projects.json');
 
     const resolved = await resolveWorkspaceDbPath(workDir, undefined, {
-      BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+      BATES_PROJECTS_FILE: emptyRegistry,
     });
-    expect(resolved).toBe(path.join(workDir, '.bureauhaus', 'bureauhaus.db'));
+    expect(resolved).toBe(path.join(workDir, '.bates', 'bates.db'));
   });
 
-  it('skips $HOME/.bureauhaus/bureauhaus.db during upward walk and fails closed at $HOME or root', async () => {
-    const fakeHome = await makeTempDir('bureauhaus-fake-home-');
-    const orphanHomeDb = path.join(fakeHome, '.bureauhaus', 'bureauhaus.db');
+  it('skips $HOME/.bates/bates.db during upward walk and fails closed at $HOME or root', async () => {
+    const fakeHome = await makeTempDir('bates-fake-home-');
+    const orphanHomeDb = path.join(fakeHome, '.bates', 'bates.db');
     const projectDir = path.join(fakeHome, 'Projects', 'fresh-repo');
     const emptyRegistry = path.join(fakeHome, 'empty-projects.json');
     await fs.mkdir(path.dirname(orphanHomeDb), { recursive: true });
@@ -98,30 +111,30 @@ describe('resolveWorkspaceDbPath', () => {
 
     const resolvedNested = await resolveWorkspaceDbPath(projectDir, undefined, {
       HOME: fakeHome,
-      BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+      BATES_PROJECTS_FILE: emptyRegistry,
     });
-    expect(resolvedNested).toBe(path.join(projectDir, '.bureauhaus', 'bureauhaus.db'));
+    expect(resolvedNested).toBe(path.join(projectDir, '.bates', 'bates.db'));
 
     await expect(
       resolveWorkspaceDbPath(fakeHome, undefined, {
         HOME: fakeHome,
-        BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+        BATES_PROJECTS_FILE: emptyRegistry,
       }),
-    ).rejects.toThrow(/Refusing to create orphan Bureauhaus database/i);
+    ).rejects.toThrow(/Refusing to create orphan Bates database/i);
 
     await expect(
       resolveWorkspaceDbPath(path.parse(fakeHome).root, undefined, {
         HOME: fakeHome,
-        BUREAUHAUS_PROJECTS_FILE: emptyRegistry,
+        BATES_PROJECTS_FILE: emptyRegistry,
       }),
-    ).rejects.toThrow(/Refusing to create orphan Bureauhaus database/i);
+    ).rejects.toThrow(/Refusing to create orphan Bates database/i);
   });
 
   it('resolveMcpDbPath resolves explicit --db relative to cwd and walks up from --repo otherwise', async () => {
     const root = await makeTempDir();
     const repoDir = path.join(root, 'repo');
     const repoNested = path.join(repoDir, 'sub');
-    const repoDb = path.join(repoDir, '.bureauhaus', 'bureauhaus.db');
+    const repoDb = path.join(repoDir, '.bates', 'bates.db');
     await fs.mkdir(path.dirname(repoDb), { recursive: true });
     await fs.mkdir(repoNested, { recursive: true });
     await fs.writeFile(repoDb, 'repo-db', 'utf8');
@@ -156,7 +169,7 @@ describe('ensureUiServerRunning', () => {
     const byEnv = await ensureUiServerRunning({
       dbPath: path.join(stateDir, 'board.db'),
       stateDir,
-      env: { BUREAUHAUS_NO_AUTO_UI: '1' },
+      env: { BATES_NO_AUTO_UI: '1' },
       fetchFn,
       spawnFn,
     });

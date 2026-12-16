@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { BUREAUHAUS_CORE_VERSION } from './index.js';
+import { BATES_CORE_VERSION } from './index.js';
 
-describe('@bureauhaus/core smoke', () => {
+describe('@bates/core smoke', () => {
   it('supports node:sqlite STRICT tables and zod validation', () => {
     const db = new DatabaseSync(':memory:');
     db.exec(`
@@ -21,7 +21,7 @@ describe('@bureauhaus/core smoke', () => {
     const parsed = schema.parse(row);
 
     expect(parsed).toEqual({ id: 'a', qty: 1 });
-    expect(BUREAUHAUS_CORE_VERSION).toBe('0.1.0-dev');
+    expect(BATES_CORE_VERSION).toBe('0.1.0-dev');
     db.close();
   });
 });

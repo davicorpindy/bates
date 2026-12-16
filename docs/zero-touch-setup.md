@@ -1,92 +1,92 @@
 # Zero-Touch Setup, Multi-Project Switching & Feedback Loop
 
-Bureauhaus is designed to stay out of your way: agent harnesses launch `stdio` MCP on demand, the local Ops Board UI spins up automatically when needed, an optional OS service keeps the board alive across reboots, and human feedback flows straight back into active agent sessions.
+Bates is designed to stay out of your way: agent harnesses launch `stdio` MCP on demand, the local Ops Board UI spins up automatically when needed, an optional OS service keeps the board alive across reboots, and human feedback flows straight back into active agent sessions.
 
 ---
 
 ## 1. How Harness-Managed MCP Works (Never Start MCP Manually)
 
-You do **not** need to keep a terminal open running `bureauhaus mcp` or `bureauhaus serve`.
+You do **not** need to keep a terminal open running `bates mcp` or `bates serve`.
 
-When an agent harness (Antigravity, Claude Code, Codex, or Gemini CLI) starts a session, it spawns `bureauhaus mcp` over `stdio` on demand:
+When an agent harness (Antigravity, Claude Code, Codex, or Gemini CLI) starts a session, it spawns `bates mcp` over `stdio` on demand:
 
-1. **On-Demand `stdio` MCP:** The harness communicates directly with `bureauhaus mcp` over standard I/O against your active project's SQLite WAL database (`.bureauhaus/bureauhaus.db`). Concurrent agent sessions share the database safely via SQLite WAL + `BEGIN IMMEDIATE` CAS leases.
-2. **Automatic Detached UI Server (`http://127.0.0.1:8767/`):** When `bureauhaus mcp` starts, it checks whether the local HTTP/SSE Ops Board server is already reachable on `http://127.0.0.1:8767/`. If not, it automatically spawns a detached background `bureauhaus serve` instance so the Ops Board UI is always ready in your browser.
-3. **Opting Out (Headless / CI / Tests):** Pass `--no-ui` to `bureauhaus mcp` or set `BUREAUHAUS_NO_AUTO_UI=1` in the environment to disable automatic UI spawning.
+1. **On-Demand `stdio` MCP:** The harness communicates directly with `bates mcp` over standard I/O against your active project's SQLite WAL database (`.bates/bates.db`, or `.bureauhaus/bureauhaus.db` for existing boards). Concurrent agent sessions share the database safely via SQLite WAL + `BEGIN IMMEDIATE` CAS leases.
+2. **Automatic Detached UI Server (`http://127.0.0.1:8767/`):** When `bates mcp` starts, it checks whether the local HTTP/SSE Ops Board server is already reachable on `http://127.0.0.1:8767/`. If not, it automatically spawns a detached background `bates serve` instance so the Ops Board UI is always ready in your browser.
+3. **Opting Out (Headless / CI / Tests):** Pass `--no-ui` to `bates mcp` or set `BATES_NO_AUTO_UI=1` in the environment to disable automatic UI spawning.
 
 ```bash
 # Headless stdio MCP without auto-starting the background UI server
-bureauhaus mcp --no-ui
+bates mcp --no-ui
 
 # Equivalent environment variable opt-out
-BUREAUHAUS_NO_AUTO_UI=1 bureauhaus mcp
+BATES_NO_AUTO_UI=1 bates mcp
 ```
 
 ---
 
 ## 2. One-Command Client Config (`--write`)
 
-Configure any supported agent harness with a single command. Using `--write` non-destructively merges the `bureauhaus` MCP entry into your existing client configuration file without clobbering other MCP servers or settings:
+Configure any supported agent harness with a single command. Using `--write` non-destructively merges the `bates` MCP entry into your existing client configuration file without clobbering other MCP servers or settings:
 
 ```bash
 # Antigravity  -> ~/.gemini/config/mcp_config.json
-bureauhaus config antigravity --write
+bates config antigravity --write
 
 # Claude Code  -> ~/.claude.json
-bureauhaus config claude --write
+bates config claude --write
 
 # Codex        -> ~/.codex/config.toml
-bureauhaus config codex --write
+bates config codex --write
 
 # Gemini CLI   -> ~/.gemini/settings.json
-bureauhaus config gemini --write
+bates config gemini --write
 ```
 
 | Client | Target Config File | Format |
 | --- | --- | --- |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | JSON (`mcpServers.bureauhaus`) |
-| `claude` | `~/.claude.json` | JSON (`mcpServers.bureauhaus`) |
-| `codex` | `~/.codex/config.toml` | TOML (`[mcp_servers.bureauhaus]`) |
-| `gemini` | `~/.gemini/settings.json` | JSON (`mcpServers.bureauhaus`) |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | JSON (`mcpServers.bates`) |
+| `claude` | `~/.claude.json` | JSON (`mcpServers.bates`) |
+| `codex` | `~/.codex/config.toml` | TOML (`[mcp_servers.bates]`) |
+| `gemini` | `~/.gemini/settings.json` | JSON (`mcpServers.bates`) |
 
 > [!TIP]
-> Omit `--write` at any time (for example, `bureauhaus config claude`) to preview the exact generated snippet on stdout before modifying any file.
+> Omit `--write` at any time (for example, `bates config claude`) to preview the exact generated snippet on stdout before modifying any file.
 
 ---
 
 ## 3. Always-On Background Service Across Reboots
 
-If you want `http://127.0.0.1:8767/` available immediately after logging in—even before opening an agent harness—install Bureauhaus as a user-level OS service:
+If you want `http://127.0.0.1:8767/` available immediately after logging in—even before opening an agent harness—install Bates as a user-level OS service:
 
 ```bash
 # Install and start the background service (launchd on macOS, systemd --user on Linux)
-bureauhaus service install
+bates service install
 
 # Check service status, PID, and listening URL
-bureauhaus service status
+bates service status
 
 # Stop and remove the background service
-bureauhaus service uninstall
+bates service uninstall
 ```
 
-- **macOS (`launchd`):** Installs a per-user `LaunchAgent` plist so `bureauhaus serve` starts on login and restarts cleanly if interrupted.
-- **Linux (`systemd --user`):** Installs and enables a `--user` unit managed by `systemctl --user`.
+- **macOS (`launchd`):** Installs a per-user `LaunchAgent` plist (`com.bates.server`) so `bates serve` starts on login and restarts cleanly if interrupted.
+- **Linux (`systemd --user`):** Installs and enables `bates.service` managed by `systemctl --user`.
 
 ---
 
 ## 4. Multi-Project Switching
 
-One Bureauhaus UI server at `http://127.0.0.1:8767/` can manage boards across multiple repositories via the global project registry:
+One Bates UI server at `http://127.0.0.1:8767/` can manage boards across multiple repositories via the global project registry:
 
 ```bash
-# Register a repository (initializes .bureauhaus/bureauhaus.db if missing) and activate it
-bureauhaus projects add /path/to/repo --name "My Project" --use
+# Register a repository (initializes .bates/bates.db if missing) and activate it
+bates projects add /path/to/repo --name "My Project" --use
 
 # List all registered projects (* marks the active project)
-bureauhaus projects list
+bates projects list
 
 # Switch the active project from the CLI
-bureauhaus projects use <id>
+bates projects use <id>
 ```
 
 You can also switch boards or register another repository directly in the Ops Board UI using the **Project Switcher** dropdown and **Add Project** button in the top navbar.
@@ -135,12 +135,12 @@ In the **Release Train** view, select a planned release and run **Preview Dry-Ru
 
 ### Keeping Users Updated
 
-Bureauhaus checks for new releases and surfaces a compact update pill in the Ops Board navbar (and an inline `Reload UI` prompt if the running server version advances underneath an open browser tab). Upgrade at any time with:
+Bates checks for new releases and surfaces a compact update pill in the Ops Board navbar (and an inline `Reload UI` prompt if the running server version advances underneath an open browser tab). Upgrade at any time with:
 
 ```bash
-# Check and install the latest Bureauhaus release
-bureauhaus update
+# Check and install the latest Bates release
+bates update
 
 # Or check for updates without installing
-bureauhaus update --check
+bates update --check
 ```

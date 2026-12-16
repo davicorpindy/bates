@@ -1,4 +1,4 @@
-import type { Decision, DecisionScope } from '@bureauhaus/core';
+import type { Decision, DecisionScope } from '@bates/core';
 
 export interface DecisionProposalInput {
   id?: string | undefined;

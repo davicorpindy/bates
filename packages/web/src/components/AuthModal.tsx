@@ -13,7 +13,7 @@ import {
 import { fetchLocalAuthToken } from '../api/client.js';
 import { isLoopbackApiOrigin } from '../hooks/useAuthRecovery.js';
 
-export const AUTH_TOKEN_CLI_COMMAND = 'bureauhaus token';
+export const AUTH_TOKEN_CLI_COMMAND = 'bates token';
 
 export interface AuthModalProps {
   initialToken: string;
@@ -88,14 +88,14 @@ export function AuthModal({
       } else {
         setResyncFeedback({
           kind: 'error',
-          text: 'Could not auto-sync local token. Run "bureauhaus token" in your terminal and paste it above.',
+          text: 'Could not auto-sync local token. Run "bates token" in your terminal and paste it above.',
         });
       }
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Auto-sync failed';
       setResyncFeedback({
         kind: 'error',
-        text: `${detail}. Run "bureauhaus token" in your terminal and paste it above.`,
+        text: `${detail}. Run "bates token" in your terminal and paste it above.`,
       });
     } finally {
       setLocalResyncing(false);
@@ -237,7 +237,7 @@ export function AuthModal({
                   Loopback Auto-Sync
                 </div>
                 <div className="text-[10px] text-[var(--bh-text-muted)]">
-                  Fetch current token from <code className="text-[var(--bh-text-secondary)]">~/.bureauhaus/auth-token</code>
+                  Fetch current token from <code className="text-[var(--bh-text-secondary)]">~/.bates/auth-token</code>
                 </div>
               </div>
               <button
@@ -270,7 +270,7 @@ export function AuthModal({
               <button
                 type="button"
                 onClick={handleCopyCli}
-                aria-label="Copy bureauhaus token command"
+                aria-label="Copy bates token command"
                 className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >

@@ -15,7 +15,7 @@ import {
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-runtime-test-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-runtime-test-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -34,8 +34,8 @@ function sampleRecord(overrides: Partial<ServerRuntimeRecord> = {}): ServerRunti
     pid: process.pid,
     host: '127.0.0.1',
     port: 8767,
-    db_path: '/tmp/repo/.bureauhaus/bureauhaus.db',
-    artifacts_dir: '/tmp/repo/.bureauhaus/artifacts',
+    db_path: '/tmp/repo/.bates/bates.db',
+    artifacts_dir: '/tmp/repo/.bates/artifacts',
     static_dir: '/tmp/packages/web/dist',
     cli_entry_path: '/tmp/packages/cli/dist/index.js',
     version: '0.10.0-dev',
@@ -45,22 +45,22 @@ function sampleRecord(overrides: Partial<ServerRuntimeRecord> = {}): ServerRunti
   };
 }
 
-describe('@bureauhaus/cli server-runtime', () => {
-  it('resolves runtime path in precedence: override > BUREAUHAUS_RUNTIME_FILE > homedir default', () => {
+describe('@bates/cli server-runtime', () => {
+  it('resolves runtime path in precedence: override > BATES_RUNTIME_FILE > homedir default', () => {
     expect(
       resolveServerRuntimePath('/tmp/custom/runtime.json', {
-        BUREAUHAUS_RUNTIME_FILE: '/tmp/env/runtime.json',
+        BATES_RUNTIME_FILE: '/tmp/env/runtime.json',
       }),
     ).toBe(path.resolve('/tmp/custom/runtime.json'));
 
     expect(
       resolveServerRuntimePath('   ', {
-        BUREAUHAUS_RUNTIME_FILE: '/tmp/env/runtime.json',
+        BATES_RUNTIME_FILE: '/tmp/env/runtime.json',
       }),
     ).toBe(path.resolve('/tmp/env/runtime.json'));
 
     expect(resolveServerRuntimePath(undefined, {})).toBe(
-      path.join(os.homedir(), '.bureauhaus', 'server-runtime.json'),
+      path.join(os.homedir(), '.bates', 'server-runtime.json'),
     );
   });
 

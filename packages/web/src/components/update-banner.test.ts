@@ -60,7 +60,7 @@ describe('UpdateBanner component and helpers', () => {
           current_version: '0.5.0-dev',
           latest_version: '0.6.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
         },
       }),
     ).toBe('update');
@@ -73,7 +73,7 @@ describe('UpdateBanner component and helpers', () => {
           current_version: '0.5.0-dev',
           latest_version: '0.6.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
         },
       }),
     ).toBe('reload');
@@ -198,40 +198,40 @@ describe('UpdateBanner component and helpers', () => {
           current_version: '0.5.0-dev',
           latest_version: '0.6.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
         },
       }),
     );
     expect(html).toContain('Update v0.6.0');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noreferrer"');
-    expect(html).toContain('https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0');
+    expect(html).toContain('https://github.com/davicorpindy/bates/releases/tag/v0.6.0');
     expect(html).toContain(UPDATE_CLI_COMMAND);
     expect(UPDATE_CLI_COMMAND).toBe('b8s update');
     expect(html).toContain('Ask Agent');
     expect(html).toContain(
-      'Update Bureauhaus to v0.6.0 by running b8s update',
+      'Update Bates to v0.6.0 by running b8s update',
     );
   });
 
   it('formats Ask Agent update prompts with version tags and fallback', () => {
     expect(formatAskAgentUpdatePrompt('0.6.0')).toBe(
-      'Update Bureauhaus to v0.6.0 by running b8s update',
+      'Update Bates to v0.6.0 by running b8s update',
     );
     expect(formatAskAgentUpdatePrompt('v0.6.1')).toBe(
-      'Update Bureauhaus to v0.6.1 by running b8s update',
+      'Update Bates to v0.6.1 by running b8s update',
     );
     expect(formatAskAgentUpdatePrompt('V0.6.2-rc.1')).toBe(
-      'Update Bureauhaus to v0.6.2-rc.1 by running b8s update',
+      'Update Bates to v0.6.2-rc.1 by running b8s update',
     );
     expect(formatAskAgentUpdatePrompt(null)).toBe(
-      'Update Bureauhaus by running b8s update',
+      'Update Bates by running b8s update',
     );
     expect(formatAskAgentUpdatePrompt(undefined)).toBe(
-      'Update Bureauhaus by running b8s update',
+      'Update Bates by running b8s update',
     );
     expect(formatAskAgentUpdatePrompt('   ')).toBe(
-      'Update Bureauhaus by running b8s update',
+      'Update Bates by running b8s update',
     );
   });
 
@@ -250,7 +250,7 @@ describe('UpdateBanner component and helpers', () => {
     expect(html).toContain('b8s update');
     expect(html).toContain('Ask Agent');
     expect(html).toContain(
-      'Update Bureauhaus to v0.9.1 by running b8s update',
+      'Update Bates to v0.9.1 by running b8s update',
     );
   });
 });
@@ -264,7 +264,7 @@ describe('update.available SSE parsing and subscription', () => {
         current_version: '0.9.0',
         latest_version: '0.9.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.1',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.1',
         checked_at: '2026-12-14T21:00:00.000Z',
         source: 'network',
       }),
@@ -273,7 +273,7 @@ describe('update.available SSE parsing and subscription', () => {
       current_version: '0.9.0',
       latest_version: '0.9.1',
       update_available: true,
-      release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.1',
+      release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.1',
       checked_at: '2026-12-14T21:00:00.000Z',
       source: 'network',
     });
@@ -350,7 +350,7 @@ describe('update.available SSE parsing and subscription', () => {
           current_version: '0.9.0',
           latest_version: '0.9.1',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.1',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.1',
           source: 'network',
         }),
       }),
@@ -363,7 +363,7 @@ describe('update.available SSE parsing and subscription', () => {
         current_version: '0.9.0',
         latest_version: '0.9.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.1',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.1',
         checked_at: undefined,
         source: 'network',
       },

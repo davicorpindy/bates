@@ -10,8 +10,8 @@ import {
   SqliteStore,
   type ActorContext,
   type EventRecord,
-} from '@bureauhaus/core';
-import { createBureauhausMcpServer } from './server-factory.js';
+} from '@bates/core';
+import { createBatesMcpServer } from './server-factory.js';
 
 interface InboxHarness {
   store: SqliteStore;
@@ -30,11 +30,11 @@ async function createInboxHarness(): Promise<InboxHarness> {
     dag_engine: new DefaultDagEngine(),
   });
   const events: EventRecord[] = [];
-  const server = createBureauhausMcpServer(store, {
+  const server = createBatesMcpServer(store, {
     onEvent: (event) => events.push(event),
   });
   const client = new Client({
-    name: 'bureauhaus-inbox-test-client',
+    name: 'bates-inbox-test-client',
     version: '0.1.0-dev',
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -82,7 +82,7 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/mcp two-way card feedback & heartbeat inbox', () => {
+describe('@bates/mcp two-way card feedback & heartbeat inbox', () => {
   it('delivers operator edits & comments via heartbeat/post_progress, enforces ack_card_version on complete_task, and surfaces sendBackWithFeedback in next_task', async () => {
     const harness = await createInboxHarness();
     harnesses.push(harness);

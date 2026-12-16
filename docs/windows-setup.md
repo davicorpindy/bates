@@ -1,6 +1,6 @@
 # Windows Setup Guide (PowerShell 5.1 & PowerShell 7)
 
-This guide covers setting up Bureauhaus on Windows using either **Windows PowerShell 5.1** (`powershell.exe`) or **PowerShell 7+** (`pwsh.exe`), writing BOM-free JSON MCP configs, and installing the native Task Scheduler background service.
+This guide covers setting up Bates on Windows using either **Windows PowerShell 5.1** (`powershell.exe`) or **PowerShell 7+** (`pwsh.exe`), writing BOM-free JSON MCP configs, and installing the native Task Scheduler background service.
 
 ---
 
@@ -28,7 +28,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 ### Interactive Run (Prompts for Primary Repository)
 
-If you omit `-RepoPath`, the script asks which repository should be registered as your primary Bureauhaus project (pressing Enter selects the current Bureauhaus repository):
+If you omit `-RepoPath`, the script asks which repository should be registered as your primary Bates project (pressing Enter selects the current Bates repository):
 
 ```powershell
 # Windows PowerShell 5.1
@@ -52,26 +52,26 @@ pwsh -NoProfile -File .\scripts\install.ps1
 | --- | --- | --- |
 | `-RepoPath` | Directory path | Primary repository to initialize/register (`--use`). Prompts interactively if omitted. |
 | `-Client` | `antigravity`, `claude`, `codex`, `gemini`, `all`, `none` | Target MCP client config(s) to update (default: `all`). |
-| `-InstallService` | Switch | Installs and starts the `BureauhausServer` Windows Task Scheduler background task. |
+| `-InstallService` | Switch | Installs and starts the `BatesServer` Windows Task Scheduler background task. |
 | `-SkipBuild` | Switch | Skips `npm install` and `npm run build`, validating existing `packages\cli\dist\index.js`. |
 
 ### How MCP Clients Are Configured
 
 Each MCP client is configured to launch `node.exe` directly with `packages\cli\dist\index.js`:
 
-- **Antigravity:** `%USERPROFILE%\.gemini\config\mcp_config.json` (`mcpServers.bureauhaus`)
-- **Claude Code:** `%USERPROFILE%\.claude.json` (`mcpServers.bureauhaus`)
-- **Gemini CLI:** `%USERPROFILE%\.gemini\settings.json` (`mcpServers.bureauhaus`)
-- **Codex:** `%USERPROFILE%\.codex\config.toml` (`[mcp_servers.bureauhaus]`)
+- **Antigravity:** `%USERPROFILE%\.gemini\config\mcp_config.json` (`mcpServers.bates`)
+- **Claude Code:** `%USERPROFILE%\.claude.json` (`mcpServers.bates`)
+- **Gemini CLI:** `%USERPROFILE%\.gemini\settings.json` (`mcpServers.bates`)
+- **Codex:** `%USERPROFILE%\.codex\config.toml` (`[mcp_servers.bates]`)
 
 > [!IMPORTANT]
 > **UTF-8 without BOM for JSON configs:** In Windows PowerShell 5.1, `Set-Content -Encoding UTF8` and `Out-File -Encoding utf8` write a UTF-8 Byte Order Mark (`EF BB BF`) that breaks strict JSON parsers used by Node.js and MCP clients. `scripts\install.ps1` always writes JSON files using `[System.IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($false)))` (and strips any pre-existing BOM when merging). If you ever hand-edit JSON from PowerShell 5.1, avoid `Set-Content -Encoding UTF8`.
 
 ---
 
-## 3. Native Windows Background Service (`bureauhaus service`)
+## 3. Native Windows Background Service (`bates service`)
 
-To keep the Bureauhaus Ops Board UI (`http://127.0.0.1:8767/`) running across reboots without keeping a terminal window open, use `bureauhaus service`:
+To keep the Bates Ops Board UI (`http://127.0.0.1:8767/`) running across reboots without keeping a terminal window open, use `bates service`:
 
 ```powershell
 # Install and immediately start the background service
@@ -96,16 +96,16 @@ node .\packages\cli\dist\index.js service uninstall --dry-run
 
 | Artifact | Path | Purpose |
 | --- | --- | --- |
-| Task Scheduler XML | `%USERPROFILE%\.bureauhaus\service\bureauhaus-task.xml` | Logon-triggered Task Scheduler definition (`BureauhausServer`) with `ExecutionTimeLimit=PT0S` and failure restarts |
-| Hidden VBScript Launcher | `%USERPROFILE%\.bureauhaus\service\bureauhaus-launch.vbs` | Runs `node.exe ... serve` via `wscript.exe //B //Nologo` (`WshShell.Run(..., 0, True)`) with **no flashing console window** |
-| Stdout Log | `%USERPROFILE%\.bureauhaus\logs\bureauhaus.log` | Background server standard output |
-| Stderr Log | `%USERPROFILE%\.bureauhaus\logs\bureauhaus.err.log` | Background server standard error |
+| Task Scheduler XML | `%USERPROFILE%\.bates\service\bates-task.xml` | Logon-triggered Task Scheduler definition (`BatesServer`) with `ExecutionTimeLimit=PT0S` and failure restarts |
+| Hidden VBScript Launcher | `%USERPROFILE%\.bates\service\bates-launch.vbs` | Runs `node.exe ... serve` via `wscript.exe //B //Nologo` (`WshShell.Run(..., 0, True)`) with **no flashing console window** |
+| Stdout Log | `%USERPROFILE%\.bates\logs\bates.log` | Background server standard output |
+| Stderr Log | `%USERPROFILE%\.bates\logs\bates.err.log` | Background server standard error |
 
-Under the hood, `bureauhaus service` invokes `schtasks.exe`:
+Under the hood, `bates service` invokes `schtasks.exe`:
 
-- `install`: `schtasks.exe /Create /TN BureauhausServer /XML <xml> /F` followed by `schtasks.exe /Run /TN BureauhausServer`
-- `status`: `schtasks.exe /Query /TN BureauhausServer /FO LIST` + live probe of `http://127.0.0.1:8767/api/health`
-- `uninstall`: `schtasks.exe /End /TN BureauhausServer` and `schtasks.exe /Delete /TN BureauhausServer /F`, then deletes the `.xml` and `.vbs` files
+- `install`: `schtasks.exe /Create /TN BatesServer /XML <xml> /F` followed by `schtasks.exe /Run /TN BatesServer`
+- `status`: `schtasks.exe /Query /TN BatesServer /FO LIST` + live probe of `http://127.0.0.1:8767/api/health`
+- `uninstall`: `schtasks.exe /End /TN BatesServer` and `schtasks.exe /Delete /TN BatesServer /F`, then deletes the `.xml` and `.vbs` files
 
 ---
 

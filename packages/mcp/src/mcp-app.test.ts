@@ -4,13 +4,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
+import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bates/core';
 import {
-  BUREAUHAUS_UI_URI,
+  BATES_UI_URI,
   buildMcpAppHtml,
-  createBureauhausMcpServer,
-  registerBureauhausMcpAppResource,
-  type BureauhausMcpAppOptions,
+  createBatesMcpServer,
+  registerBatesMcpAppResource,
+  type BatesMcpAppOptions,
 } from './index.js';
 
 interface TestHarness {
@@ -30,24 +30,24 @@ afterEach(async () => {
 });
 
 async function makeTempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mcp-app-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-mcp-app-'));
   tempDirs.push(dir);
   return dir;
 }
 
 async function createAppTestHarness(
-  appOptions?: BureauhausMcpAppOptions,
+  appOptions?: BatesMcpAppOptions,
 ): Promise<TestHarness> {
   const store = new SqliteStore(':memory:', {
     dag_engine: new DefaultDagEngine(),
     receipt_verifier: new GitReceiptVerifier(),
   });
 
-  const server = createBureauhausMcpServer(store, { mcpApp: appOptions });
-  expect(typeof registerBureauhausMcpAppResource).toBe('function');
+  const server = createBatesMcpServer(store, { mcpApp: appOptions });
+  expect(typeof registerBatesMcpAppResource).toBe('function');
 
   const client = new Client({
-    name: 'bureauhaus-mcp-app-test-client',
+    name: 'bates-mcp-app-test-client',
     version: '0.1.0-dev',
   });
 
@@ -66,8 +66,8 @@ async function createAppTestHarness(
   };
 }
 
-describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
-  it('registers ui://bureauhaus/studio and serves self-contained dark-matte Canvas 2D HTML over InMemoryTransport', async () => {
+describe('@bates/mcp mcp-app ui:// resource', () => {
+  it('registers ui://bates/studio and serves self-contained dark-matte Canvas 2D HTML over InMemoryTransport', async () => {
     const harness = await createAppTestHarness({
       serverUrl: 'http://127.0.0.1:8767/',
       bearerToken: 'test-token-123',
@@ -76,10 +76,10 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
     try {
       const listed = await harness.client.listResources();
       const studioResource = listed.resources.find(
-        (res) => res.uri === BUREAUHAUS_UI_URI,
+        (res) => res.uri === BATES_UI_URI,
       );
 
-      expect(BUREAUHAUS_UI_URI).toBe('ui://bureauhaus/studio');
+      expect(BATES_UI_URI).toBe('ui://bates/studio');
       expect(studioResource).toBeDefined();
       expect(studioResource?.mimeType).toBe('text/html');
       expect(studioResource?._meta).toEqual({
@@ -92,21 +92,21 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
       });
 
       const readResult = await harness.client.readResource({
-        uri: BUREAUHAUS_UI_URI,
+        uri: BATES_UI_URI,
       });
       const content = readResult.contents[0];
       expect(content).toBeDefined();
-      expect(content?.uri).toBe(BUREAUHAUS_UI_URI);
+      expect(content?.uri).toBe(BATES_UI_URI);
       expect(content?.mimeType).toBe('text/html');
       if (!content || !('text' in content)) {
-        throw new Error('Expected text content for ui://bureauhaus/studio');
+        throw new Error('Expected text content for ui://bates/studio');
       }
 
       const html = content.text;
       expect(html.toLowerCase()).toContain('<!doctype html>');
       expect(html).toContain('<html');
-      expect(html).toContain('<meta name="bureauhaus-server-url" content="http://127.0.0.1:8767">');
-      expect(html).toContain('<meta name="bureauhaus-bearer-token" content="test-token-123">');
+      expect(html).toContain('<meta name="bates-server-url" content="http://127.0.0.1:8767">');
+      expect(html).toContain('<meta name="bates-bearer-token" content="test-token-123">');
       expect(html).toContain('<canvas id="studio-canvas"');
       expect(html).toContain('/api/board');
       expect(html).toContain('/api/events');
@@ -116,7 +116,7 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
     }
   });
 
-  it('embeds staticHtmlPath when readable and injects bureauhaus-server-url meta tag', async () => {
+  it('embeds staticHtmlPath when readable and injects bates-server-url meta tag', async () => {
     const dir = await makeTempDir();
     const staticHtmlPath = path.join(dir, 'index.html');
     await fs.writeFile(
@@ -132,7 +132,7 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
 
     try {
       const readResult = await harness.client.readResource({
-        uri: BUREAUHAUS_UI_URI,
+        uri: BATES_UI_URI,
       });
       const content = readResult.contents[0];
       if (!content || !('text' in content)) {
@@ -141,20 +141,20 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
 
       expect(content.text).toContain('Static Studio');
       expect(content.text).toContain(
-        '<meta name="bureauhaus-server-url" content="http://127.0.0.1:9123">',
+        '<meta name="bates-server-url" content="http://127.0.0.1:9123">',
       );
-      expect(content.text).not.toContain('bureauhaus-bearer-token');
+      expect(content.text).not.toContain('bates-bearer-token');
     } finally {
       await harness.close();
     }
   });
 
-  it('updates an existing bureauhaus-server-url meta tag and falls back when staticHtmlPath is missing', async () => {
+  it('updates an existing bates-server-url meta tag and falls back when staticHtmlPath is missing', async () => {
     const dir = await makeTempDir();
     const existingMetaPath = path.join(dir, 'with-meta.html');
     await fs.writeFile(
       existingMetaPath,
-      '<!doctype html><html><head><meta name="bureauhaus-server-url" content="http://old.local"></head><body>OK</body></html>',
+      '<!doctype html><html><head><meta name="bates-server-url" content="http://old.local"></head><body>OK</body></html>',
       'utf8',
     );
 
@@ -163,7 +163,7 @@ describe('@bureauhaus/mcp mcp-app ui:// resource', () => {
       serverUrl: 'http://127.0.0.1:8788',
     });
     expect(updated).toContain(
-      '<meta name="bureauhaus-server-url" content="http://127.0.0.1:8788">',
+      '<meta name="bates-server-url" content="http://127.0.0.1:8788">',
     );
     expect(updated).not.toContain('http://old.local');
 

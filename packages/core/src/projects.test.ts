@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { isBureauhausError } from './errors.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetLegacyWarningsForTests } from './env.js';
+import { isBatesError } from './errors.js';
 import {
   ProjectsRegistrySchema,
   deriveProjectId,
@@ -18,13 +19,20 @@ import {
 } from './projects.js';
 
 const tempDirs: string[] = [];
-const originalProjectsEnv = process.env.BUREAUHAUS_PROJECTS_FILE;
+const originalProjectsEnv = process.env.BATES_PROJECTS_FILE;
+const originalLegacyProjectsEnv = process.env.BUREAUHAUS_PROJECTS_FILE;
 
 afterEach(async () => {
+  resetLegacyWarningsForTests();
   if (originalProjectsEnv === undefined) {
+    delete process.env.BATES_PROJECTS_FILE;
+  } else {
+    process.env.BATES_PROJECTS_FILE = originalProjectsEnv;
+  }
+  if (originalLegacyProjectsEnv === undefined) {
     delete process.env.BUREAUHAUS_PROJECTS_FILE;
   } else {
-    process.env.BUREAUHAUS_PROJECTS_FILE = originalProjectsEnv;
+    process.env.BUREAUHAUS_PROJECTS_FILE = originalLegacyProjectsEnv;
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -34,17 +42,17 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-projects-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-projects-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
 
-describe('@bureauhaus/core projects registry', () => {
-  it('resolves registry path from BUREAUHAUS_PROJECTS_FILE and defaults cleanly when missing', async () => {
+describe('@bates/core projects registry', () => {
+  it('resolves registry path from BATES_PROJECTS_FILE (with BUREAUHAUS_PROJECTS_FILE fallback) and defaults cleanly when missing', async () => {
     const dir = await makeTempDir();
     const registryFile = path.join(dir, 'nested', 'projects.json');
-    process.env.BUREAUHAUS_PROJECTS_FILE = registryFile;
+    process.env.BATES_PROJECTS_FILE = registryFile;
 
     expect(resolveProjectsRegistryPath()).toBe(path.resolve(registryFile));
 
@@ -56,32 +64,84 @@ describe('@bureauhaus/core projects registry', () => {
     });
   });
 
-  it('registers projects, deduplicates by resolved repo_path, and disambiguates slug collisions', async () => {
+  it('falls back to legacy ~/.bureauhaus/projects.json with a one-time guided migration warning when ~/.bates/projects.json is missing', async () => {
+    const fakeHome = await makeTempDir('bates-home-');
+    const batesDir = path.join(fakeHome, '.bates');
+    const legacyDir = path.join(fakeHome, '.bureauhaus');
+    await fs.mkdir(legacyDir, { recursive: true });
+    const legacyFile = path.join(legacyDir, 'projects.json');
+    const payload = {
+      version: 1 as const,
+      active_project_id: 'legacy-proj',
+      projects: [
+        {
+          id: 'legacy-proj',
+          name: 'Legacy Proj',
+          repo_path: '/tmp/legacy-proj',
+          db_path: '/tmp/legacy-proj/.bureauhaus/bureauhaus.db',
+          artifacts_dir: '/tmp/legacy-proj/.bureauhaus/artifacts',
+          created_at: '2026-12-14T00:00:00.000Z',
+          last_opened_at: '2026-12-14T00:00:00.000Z',
+        },
+      ],
+    };
+    await fs.writeFile(legacyFile, JSON.stringify(payload, null, 2), 'utf8');
+
+    const batesFile = path.join(batesDir, 'projects.json');
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const loaded1 = await loadProjectsRegistry(batesFile, {
+        homeDir: fakeHome,
+        legacyPath: legacyFile,
+      });
+      const loaded2 = await loadProjectsRegistry(batesFile, {
+        homeDir: fakeHome,
+        legacyPath: legacyFile,
+      });
+      expect(loaded1).toEqual(payload);
+      expect(loaded2).toEqual(payload);
+      expect(stderrSpy).toHaveBeenCalledTimes(1);
+      expect(String(stderrSpy.mock.calls[0]?.[0])).toContain(legacyFile);
+      expect(String(stderrSpy.mock.calls[0]?.[0])).toContain(batesFile);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('registers projects, deduplicates by resolved repo_path, preserves existing legacy DB paths, and disambiguates slug collisions', async () => {
     const dir = await makeTempDir();
     const registryFile = path.join(dir, 'projects.json');
-    process.env.BUREAUHAUS_PROJECTS_FILE = registryFile;
+    process.env.BATES_PROJECTS_FILE = registryFile;
 
     const repoA = path.join(dir, 'workspace-a', 'clovis');
     const repoB = path.join(dir, 'workspace-b', 'clovis');
+    const legacyRepo = path.join(dir, 'legacy-repo');
     await fs.mkdir(repoA, { recursive: true });
     await fs.mkdir(repoB, { recursive: true });
+    await fs.mkdir(path.join(legacyRepo, '.bureauhaus'), { recursive: true });
+    await fs.writeFile(path.join(legacyRepo, '.bureauhaus', 'bureauhaus.db'), '', 'utf8');
 
     const first = await registerProject({ repoPath: repoA, name: 'Clovis Main' });
     expect(first.project.id).toBe('clovis');
     expect(first.project.name).toBe('Clovis Main');
     expect(first.project.repo_path).toBe(path.resolve(repoA));
     expect(first.project.db_path).toBe(
-      path.join(path.resolve(repoA), '.bureauhaus', 'bureauhaus.db'),
+      path.join(path.resolve(repoA), '.bates', 'bates.db'),
     );
     expect(first.project.artifacts_dir).toBe(
-      path.join(path.resolve(repoA), '.bureauhaus', 'artifacts'),
+      path.join(path.resolve(repoA), '.bates', 'artifacts'),
     );
     expect(first.registry.active_project_id).toBe('clovis');
+
+    const legacyReg = await registerProject({ repoPath: legacyRepo, activate: false });
+    expect(legacyReg.project.db_path).toBe(
+      path.join(path.resolve(legacyRepo), '.bureauhaus', 'bureauhaus.db'),
+    );
 
     // Re-registering via an unnormalized relative path deduplicates and preserves id/created_at
     const unnormalizedRepoA = path.join(repoA, '.', '..', 'clovis');
     const updated = await registerProject({ repoPath: unnormalizedRepoA });
-    expect(updated.registry.projects).toHaveLength(1);
+    expect(updated.registry.projects).toHaveLength(2);
     expect(updated.project.id).toBe('clovis');
     expect(updated.project.name).toBe('Clovis Main');
     expect(updated.project.created_at).toBe(first.project.created_at);
@@ -90,7 +150,7 @@ describe('@bureauhaus/core projects registry', () => {
     const second = await registerProject({ repoPath: repoB, activate: false });
     expect(second.project.id).toMatch(/^clovis-[a-f0-9]{6}$/);
     expect(second.project.id).toBe(deriveProjectId(repoB, new Set(['clovis'])));
-    expect(second.registry.projects).toHaveLength(2);
+    expect(second.registry.projects).toHaveLength(3);
     expect(second.registry.active_project_id).toBe('clovis');
 
     const rawOnDisk = JSON.parse(await fs.readFile(registryFile, 'utf8')) as unknown;
@@ -113,7 +173,7 @@ describe('@bureauhaus/core projects registry', () => {
     expect(switched.project.id).toBe('beta');
 
     await expect(setActiveProject('missing', registryFile)).rejects.toSatisfy(
-      (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
+      (err: unknown) => isBatesError(err) && err.code === 'NOT_FOUND',
     );
 
     const afterRemoveBeta = await unregisterProject('beta', registryFile);
@@ -125,7 +185,7 @@ describe('@bureauhaus/core projects registry', () => {
     expect(afterRemoveAlpha.active_project_id).toBeNull();
 
     await expect(unregisterProject('alpha', registryFile)).rejects.toSatisfy(
-      (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
+      (err: unknown) => isBatesError(err) && err.code === 'NOT_FOUND',
     );
   });
 
@@ -146,8 +206,8 @@ describe('@bureauhaus/core projects registry', () => {
           id: 'bom-repo',
           name: 'BOM Repo',
           repo_path: path.resolve(repoDir),
-          db_path: path.join(path.resolve(repoDir), '.bureauhaus', 'bureauhaus.db'),
-          artifacts_dir: path.join(path.resolve(repoDir), '.bureauhaus', 'artifacts'),
+          db_path: path.join(path.resolve(repoDir), '.bates', 'bates.db'),
+          artifacts_dir: path.join(path.resolve(repoDir), '.bates', 'artifacts'),
           created_at: '2026-12-14T00:00:00.000Z',
           last_opened_at: '2026-12-14T00:00:00.000Z',
         },
@@ -191,23 +251,23 @@ describe('@bureauhaus/core projects registry', () => {
     );
     expect(inferProjectName(scopedPkgRepo)).toBe('clovis-app');
 
-    const spoofedBureauhausRepo = path.join(dir, 'my-other-app');
-    await fs.mkdir(spoofedBureauhausRepo, { recursive: true });
+    const spoofedBatesRepo = path.join(dir, 'my-other-app');
+    await fs.mkdir(spoofedBatesRepo, { recursive: true });
     await fs.writeFile(
-      path.join(spoofedBureauhausRepo, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus' }),
+      path.join(spoofedBatesRepo, 'package.json'),
+      JSON.stringify({ name: 'bates' }),
       'utf8',
     );
-    expect(inferProjectName(spoofedBureauhausRepo)).toBe('my-other-app');
+    expect(inferProjectName(spoofedBatesRepo)).toBe('my-other-app');
 
-    const realBureauhausRepo = path.join(dir, 'bureauhaus');
-    await fs.mkdir(realBureauhausRepo, { recursive: true });
+    const realBatesRepo = path.join(dir, 'bates');
+    await fs.mkdir(realBatesRepo, { recursive: true });
     await fs.writeFile(
-      path.join(realBureauhausRepo, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus' }),
+      path.join(realBatesRepo, 'package.json'),
+      JSON.stringify({ name: 'bates' }),
       'utf8',
     );
-    expect(inferProjectName(realBureauhausRepo)).toBe('bureauhaus');
+    expect(inferProjectName(realBatesRepo)).toBe('bates');
 
     const malformedPkgRepo = path.join(dir, 'malformed-repo');
     await fs.mkdir(malformedPkgRepo, { recursive: true });
@@ -247,13 +307,13 @@ describe('@bureauhaus/core projects registry', () => {
     expect(reloaded.projects[0]?.name).toBe('Gamma Renamed');
 
     await expect(renameProject(created.project.id, '   ', registryFile)).rejects.toSatisfy(
-      (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+      (err: unknown) => isBatesError(err) && err.code === 'VALIDATION_ERROR',
     );
     await expect(renameProject('', 'Valid Name', registryFile)).rejects.toSatisfy(
-      (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+      (err: unknown) => isBatesError(err) && err.code === 'VALIDATION_ERROR',
     );
     await expect(renameProject('non-existent', 'Valid Name', registryFile)).rejects.toSatisfy(
-      (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
+      (err: unknown) => isBatesError(err) && err.code === 'NOT_FOUND',
     );
   });
 });

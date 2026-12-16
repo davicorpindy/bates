@@ -9,7 +9,7 @@ import {
   type ModelPolicy,
   type PendingDecisionSummary,
   type PolicyEvaluator,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { normalizeRuleKey, normalizeScopeTarget } from './conflict-detector.js';
 
 export interface DefaultPolicyEvaluatorOptions {

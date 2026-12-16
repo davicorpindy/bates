@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { ProjectEntry } from '@bureauhaus/core';
+import type { ProjectEntry } from '@bates/core';
 import {
   type ProjectSseEventPayload,
   type ProjectSummary,

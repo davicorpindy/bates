@@ -14,7 +14,7 @@ import { SqliteStore } from './sqlite-store.js';
 const tempDirs: string[] = [];
 
 function createTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bureauhaus-migrations-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bates-migrations-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -28,7 +28,7 @@ afterEach(() => {
   }
 });
 
-describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
+describe('@bates/core pre-migration SQLite auto-backup', () => {
   it('returns null for :memory:, empty pendingIds, missing files, and 0-byte files', () => {
     const dir = createTempDir();
     const missingPath = path.join(dir, 'missing.db');
@@ -47,7 +47,7 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
 
   it('creates a valid readable backup before applying pending migrations on an existing DB', async () => {
     const dir = createTempDir();
-    const dbPath = path.join(dir, 'bureauhaus.db');
+    const dbPath = path.join(dir, 'bates.db');
 
     // Seed an existing 001_init DB with persisted WAL data
     const store = new SqliteStore(dbPath);
@@ -117,7 +117,7 @@ describe('@bureauhaus/core pre-migration SQLite auto-backup', () => {
     const backupFiles = fs.readdirSync(backupsDir);
     expect(backupFiles).toHaveLength(1);
     const backupFilename = backupFiles[0]!;
-    expect(backupFilename).toMatch(/^bureauhaus-pre-002_add_notes-\d{8}T\d{6}Z\.db$/);
+    expect(backupFilename).toMatch(/^bates-pre-002_add_notes-\d{8}T\d{6}Z\.db$/);
 
     const backupDb = new DatabaseSync(path.join(backupsDir, backupFilename));
     try {
