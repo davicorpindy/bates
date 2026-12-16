@@ -22,6 +22,7 @@ import {
   syncHarnessInstructionFiles,
 } from './compiler.js';
 import {
+  BOTH_RUNTIME_DIRECTIVE,
   CAVEMAN_RUNTIME_DIRECTIVE,
   PONYTAIL_RUNTIME_DIRECTIVE,
 } from './compressor.js';
@@ -316,8 +317,9 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain(
       'On `claim_task` pass short first-name `display_name` once; keep separate from `agent_model`.',
     );
-    expect(md).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(md).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(md).toContain(BOTH_RUNTIME_DIRECTIVE);
+    expect(md).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(md).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
     expect(
       Buffer.byteLength(compileHarnessContractMarkdown({ harness: 'antigravity' }), 'utf8'),
@@ -327,11 +329,23 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
       harness: 'claude',
       compressionStyle: 'off',
     });
+    expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(Buffer.byteLength(uncompressed, 'utf8'));
+    for (const style of ['caveman', 'ponytail', 'both'] as const) {
+      const styled = compileHarnessContractMarkdown({
+        harness: 'claude',
+        compressionStyle: style,
+      });
+      expect(Buffer.byteLength(styled, 'utf8')).toBeLessThan(
+        Buffer.byteLength(uncompressed, 'utf8'),
+      );
+      expect(Buffer.byteLength(styled, 'utf8')).toBeLessThan(2048);
+    }
     expect(uncompressed).toContain(
       'On `claim_task` pass a short first-name `display_name` once; keep separate from `agent_model`.',
     );
     expect(uncompressed).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
     expect(uncompressed).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(uncompressed).not.toContain(BOTH_RUNTIME_DIRECTIVE);
   });
 
   it('produces deterministic SHA-256 hashes, respects bates:instruction_style decisions, and achieves positive savings on verbose multi-decision bundles', () => {
@@ -364,13 +378,16 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(bothBundle.compression.totalSavedTokens).toBeGreaterThan(0);
     expect(bothBundle.compression.savingsPercent).toBeGreaterThan(0);
     expect(bothBundle.bytesUsed).toBeLessThan(offBundle.bytesUsed);
-    expect(bothBundle.files['AGENTS.md']).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(bothBundle.files['AGENTS.md']).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(bothBundle.files['AGENTS.md']).toContain(BOTH_RUNTIME_DIRECTIVE);
+    expect(bothBundle.files['AGENTS.md']).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(bothBundle.files['AGENTS.md']).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
     expect(bothBundle.files['AGENTS.md']).toContain('never skip');
     expect(cavemanBundle.files['AGENTS.md']).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
     expect(cavemanBundle.files['AGENTS.md']).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(cavemanBundle.files['AGENTS.md']).not.toContain(BOTH_RUNTIME_DIRECTIVE);
     expect(ponytailBundle.files['AGENTS.md']).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
     expect(ponytailBundle.files['AGENTS.md']).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(ponytailBundle.files['AGENTS.md']).not.toContain(BOTH_RUNTIME_DIRECTIVE);
 
     // Deterministic hashes under reversed decision order
     const reversedBoth = compilePolicyFiles([...verboseDecisions].reverse(), {
@@ -388,9 +405,36 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     const decisionDriven = compilePolicyFiles([...verboseDecisions, styleDecision]);
     expect(decisionDriven.compression.style).toBe('off');
     expect(decisionDriven.files['AGENTS.md']).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(decisionDriven.files['AGENTS.md']).not.toContain(BOTH_RUNTIME_DIRECTIVE);
     expect(compileHarnessContractMarkdown(decisionDriven ? [styleDecision] : [])).not.toContain(
-      CAVEMAN_RUNTIME_DIRECTIVE,
+      BOTH_RUNTIME_DIRECTIVE,
     );
+  });
+
+  it('deduplicates repetitive project_decision boilerplate and preserves details links with >10% savings across all compression styles', () => {
+    const projectDecisions: Decision[] = Array.from({ length: 6 }, (_, index) =>
+      makeDecision({
+        id: `pk_dec_00${index + 1}`,
+        title: `Track all planned, active, blocked, reviewed, and completed work in board.jso...`,
+        rule_kind: 'project_decision',
+        rule_key: `project-kanban:decision:00${index + 1}`,
+        rule_value: `Track all planned, active, blocked, reviewed, and completed work in board.json until cutover step ${index + 1} (t_012).`,
+        rationale: `Track all planned, active, blocked, reviewed, and completed work in board.json until cutover step ${index + 1} (t_012).\nExtra detail line.`,
+      }),
+    );
+
+    const offBundle = compilePolicyFiles(projectDecisions, { compressionStyle: 'off' });
+    for (const style of ['caveman', 'ponytail', 'both'] as const) {
+      const bundle = compilePolicyFiles(projectDecisions, { compressionStyle: style });
+      const agentsMetrics = bundle.compression.byFile['AGENTS.md'];
+      expect(agentsMetrics.rawBytes).toBe(offBundle.compression.byFile['AGENTS.md'].rawBytes);
+      expect(agentsMetrics.savedBytes).toBeGreaterThan(0);
+      expect(agentsMetrics.savedTokens).toBeGreaterThan(0);
+      expect(agentsMetrics.savingsPercent).toBeGreaterThan(10);
+      expect(bundle.files['AGENTS.md']).toContain('project-kanban:decision:001');
+      expect(bundle.files['AGENTS.md']).not.toContain('`project_decision`');
+      expect(bundle.files['AGENTS.md']).toContain('docs/decisions/pk_dec_001.md');
+    }
   });
 
   it('idempotently inserts/updates managed blocks while preserving custom user content in AGENTS.md, CLAUDE.md, and GEMINI.md', async () => {

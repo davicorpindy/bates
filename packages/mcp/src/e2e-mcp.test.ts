@@ -25,8 +25,7 @@ import {
 } from '@bates/core';
 import { createBatesServer, type BatesServer } from '@bates/server';
 import {
-  CAVEMAN_RUNTIME_DIRECTIVE,
-  PONYTAIL_RUNTIME_DIRECTIVE,
+  BOTH_RUNTIME_DIRECTIVE,
 } from '@bates/policy';
 import { createStatelessHttpMcpHandler } from './index.js';
 
@@ -999,8 +998,7 @@ describe('@bates/mcp E2E live client, concurrency, fencing & security oracle', (
     const client = await createHttpMcpClient(mcpUrl, server.getToken(), 'e2e-group-client');
 
     const instructions = client.getInstructions() ?? '';
-    expect(instructions).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(instructions).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(instructions).toContain(BOTH_RUNTIME_DIRECTIVE);
 
     const singleRes = parseToolTextJson(
       await client.callTool({

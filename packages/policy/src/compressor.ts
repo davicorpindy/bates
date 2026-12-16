@@ -11,10 +11,13 @@ export type InstructionCompressionStyle = (typeof INSTRUCTION_COMPRESSION_STYLES
 export const DEFAULT_INSTRUCTION_COMPRESSION_STYLE: InstructionCompressionStyle = 'both';
 
 export const CAVEMAN_RUNTIME_DIRECTIVE =
-  'Terse caveman style: answer first, drop filler/articles, keep code/paths/negations exact.';
+  'Style: caveman — terse, answer first; keep code/paths/negations exact.';
 
 export const PONYTAIL_RUNTIME_DIRECTIVE =
-  'Ponytail rule: smallest complete diff, reuse existing helpers, no speculative wrappers, end with skipped items + risks.';
+  'Style: ponytail — smallest diff, reuse helpers, no extra wrappers; note skipped/risks.';
+
+export const BOTH_RUNTIME_DIRECTIVE =
+  'Style: caveman + ponytail — terse; smallest diff, reuse helpers, note risks.';
 
 export interface InstructionCompressionResult {
   markdown: string;
@@ -146,17 +149,16 @@ export function estimateTokenCount(text: string): number {
 export function getInstructionStyleDirectives(
   style: InstructionCompressionStyle,
 ): string[] {
-  if (style === 'off') {
-    return [];
+  switch (style) {
+    case 'off':
+      return [];
+    case 'caveman':
+      return [CAVEMAN_RUNTIME_DIRECTIVE];
+    case 'ponytail':
+      return [PONYTAIL_RUNTIME_DIRECTIVE];
+    case 'both':
+      return [BOTH_RUNTIME_DIRECTIVE];
   }
-  const directives: string[] = [];
-  if (style === 'caveman' || style === 'both') {
-    directives.push(CAVEMAN_RUNTIME_DIRECTIVE);
-  }
-  if (style === 'ponytail' || style === 'both') {
-    directives.push(PONYTAIL_RUNTIME_DIRECTIVE);
-  }
-  return directives;
 }
 
 function protectPattern(segments: Segment[], pattern: RegExp): Segment[] {
@@ -208,8 +210,10 @@ const PROTECTED_PATTERNS: ReadonlyArray<RegExp> = [
   /"[^"\n]*"/g,
   // File paths, dot-folders, and policy/skill filenames
   /(?:(?:~|\.{1,2})?\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*|\b(?:packages|docs|vendor|src|dist)\/[A-Za-z0-9._/-]+|\.[a-z0-9_-]+\/[A-Za-z0-9._/-]+|\b(?:AGENTS|CLAUDE|GEMINI|CODEX|SKILL|README|NOTICE|LICENSE)\.(?:md|mdc|json|ts|js|mjs)\b)/g,
-  // Markdown heading markers (#, ##, ...)
-  /^#{1,6}[ \t]+/gm,
+  // Runtime compression directive lines (already compact; keep idempotent)
+  /^(?:- )?Style: (?:caveman|ponytail|caveman \+ ponytail) — [^\n]+/gm,
+  // Markdown heading lines (#, ##, ...)
+  /^#{1,6}[ \t]+[^\n]+/gm,
   // UPPER_SNAKE constants and env vars
   /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g,
   // snake_case, namespaced rule keys, and dotted symbols
@@ -232,7 +236,7 @@ function isSentenceStart(prefix: string): boolean {
   if (prefix.length === 0) {
     return true;
   }
-  return /(?:^|\n)(?:[ \t]*(?:[-*+]|\d+\.)[ \t]+|[ \t]*)$|[.!?][ \t]+$/.test(prefix);
+  return /(?:^|\n)(?:[ \t]*(?:[-*+]|\d+\.)[ \t]+|[ \t]*)[*_]*$|[.!?][ \t]+[*_]*$/.test(prefix);
 }
 
 function applySentenceSafeReplace(
@@ -263,7 +267,11 @@ function applySentenceSafeReplace(
   });
 }
 
-function stripWithSentenceCapitalization(text: string, pattern: RegExp): string {
+function stripWithSentenceCapitalization(
+  text: string,
+  pattern: RegExp,
+  skipAtLeadingSpace = false,
+): string {
   const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
   const re = new RegExp(pattern.source, flags);
   let result = '';
@@ -274,6 +282,9 @@ function stripWithSentenceCapitalization(text: string, pattern: RegExp): string 
   while ((match = re.exec(text)) !== null) {
     if (match[0].length === 0) {
       re.lastIndex += 1;
+      continue;
+    }
+    if (skipAtLeadingSpace && /^[ \t]+$/.test(text.slice(0, match.index))) {
       continue;
     }
     let chunk = text.slice(lastIndex, match.index);
@@ -300,6 +311,7 @@ function compressProseSegment(
   style: Exclude<InstructionCompressionStyle, 'off'>,
   hasFollowingWordToken: boolean,
   hasFollowingNegation: boolean,
+  hasPrecedingNegation: boolean,
   isAtLineStart: boolean,
   isAtLineEnd: boolean,
 ): string {
@@ -308,7 +320,7 @@ function compressProseSegment(
   if (style === 'ponytail' || style === 'both') {
     text = stripWithSentenceCapitalization(
       text,
-      /,?[ \t]*\b(?:if needed in the future|for future extensibility|for future use|for backwards compatibility later|just in case|if applicable|where applicable|when appropriate|where appropriate)\b,?/gi,
+      /,?[ \t]*\b(?:if needed in the future|for future extensibility|for future use|for backwards compatibility later|in the future|going forward|moving forward|for good measure|just to be safe|to be on the safe side|just in case|if applicable|where applicable|when appropriate|where appropriate|as appropriate|as applicable)\b,?/gi,
     );
     text = stripWithSentenceCapitalization(
       text,
@@ -316,14 +328,17 @@ function compressProseSegment(
     );
     text = stripWithSentenceCapitalization(
       text,
-      /\b(?:feel free to|it is recommended that you|it is recommended to|it is best to|you may want to|you might want to)[ \t]+/gi,
+      /\b(?:you can feel free to|feel free to|it is recommended that you|it is recommended to|it is advisable to|it is good practice to|it is best to|we recommend that you|we recommend to|you may want to|you might want to|please note that|please be aware that|keep in mind that|note that)[ \t]+/gi,
     );
   }
 
   if (style === 'caveman' || style === 'both') {
     text = applySentenceSafeReplace(text, /\bimplement a solution for\b/gi, 'fix');
     text = applySentenceSafeReplace(text, /\bin order to\b/gi, 'to');
+    text = applySentenceSafeReplace(text, /\bin order for\b/gi, 'for');
+    text = applySentenceSafeReplace(text, /\bso as to\b/gi, 'to');
     text = applySentenceSafeReplace(text, /\bprior to\b/gi, 'before');
+    text = applySentenceSafeReplace(text, /\bsubsequent to\b/gi, 'after');
     text = applySentenceSafeReplace(
       text,
       /\butiliz(e|es|ed|ing)\b/gi,
@@ -331,24 +346,48 @@ function compressProseSegment(
     );
     text = applySentenceSafeReplace(text, /\bmake sure that\b/gi, 'ensure');
     text = applySentenceSafeReplace(text, /\bmake sure to\b/gi, 'ensure');
+    text = applySentenceSafeReplace(
+      text,
+      /\b(ensure|verify|confirm|check) that\b/gi,
+      (_match, verb: string) => verb,
+      false,
+    );
     text = applySentenceSafeReplace(text, /\bwhenever you are\b/gi, 'when');
     text = applySentenceSafeReplace(text, /\bas well as\b/gi, 'and');
+    text = applySentenceSafeReplace(text, /\bin addition to\b/gi, 'plus');
     text = applySentenceSafeReplace(text, /\bin the event that\b/gi, 'if');
     text = applySentenceSafeReplace(text, /\bdue to the fact that\b/gi, 'because');
     text = applySentenceSafeReplace(text, /\bfor the purpose of\b/gi, 'for');
+    text = applySentenceSafeReplace(text, /\bwith (?:respect|regard) to\b/gi, 'for');
+    text = applySentenceSafeReplace(text, /\bwhen it comes to\b/gi, 'for');
+    text = applySentenceSafeReplace(text, /\bin terms of\b/gi, 'for');
+    text = applySentenceSafeReplace(text, /\bby means of\b/gi, 'via');
+    text = applySentenceSafeReplace(text, /\bthrough the use of\b/gi, 'via');
     text = applySentenceSafeReplace(text, /\ba large number of\b/gi, 'many');
     text = applySentenceSafeReplace(text, /\ba lot of\b/gi, 'many');
+    text = applySentenceSafeReplace(text, /\bon a regular basis\b/gi, 'regularly');
     text = applySentenceSafeReplace(text, /\bwhether or not\b/gi, 'whether');
+    text = applySentenceSafeReplace(text, /\bthat is to say\b/gi, 'i.e.');
+    text = applySentenceSafeReplace(text, /\bfor example\b/gi, 'e.g.');
     text = applySentenceSafeReplace(text, /\b(?:is|are) able to\b/gi, 'can');
     text = applySentenceSafeReplace(text, /\b(?:has|have) the ability to\b/gi, 'can');
+    text = applySentenceSafeReplace(
+      text,
+      /\b(is|are) responsible for\b/gi,
+      (_match, copula: string) => (copula.toLowerCase() === 'is' ? 'handles' : 'handle'),
+    );
+    text = applySentenceSafeReplace(text, /\brepositories\b/gi, 'repos');
+    text = applySentenceSafeReplace(text, /\brepository\b/gi, 'repo');
+    text = applySentenceSafeReplace(text, /\bdocumentation\b/gi, 'docs');
+    text = applySentenceSafeReplace(text, /\bconfiguration\b/gi, 'config');
 
     text = stripWithSentenceCapitalization(
       text,
-      /\b(?:additionally|furthermore|moreover),?[ \t]*/gi,
+      /\b(?:additionally|furthermore|moreover|effectively|essentially|specifically),?[ \t]*/gi,
     );
     text = stripWithSentenceCapitalization(
       text,
-      /\b(?:please note that|it is important to|please)[ \t]+/gi,
+      /\b(?:please note that|keep in mind that|remember that|note that|it is important to|it is essential to|it is critical to|it is mandatory to|please)[ \t]+/gi,
     );
     if (hasFollowingNegation) {
       text = applySentenceSafeReplace(text, /\byou should[ \t]+$/gi, 'do ');
@@ -357,22 +396,26 @@ function compressProseSegment(
     text = stripWithSentenceCapitalization(text, /[ \t]*\bat all times\b/gi);
     text = stripWithSentenceCapitalization(
       text,
-      /\b(?:basically|actually|simply|really)[ \t]+/gi,
+      /\b(?:basically|actually|simply|really|corresponding)[ \t]+/gi,
     );
 
-    // Strip redundant articles while keeping "a few" / "a little" intact.
+    // Strip redundant articles while keeping idioms ("a few"/"a little"/"a bit"/"a lot")
+    // and articles immediately adjacent to negations intact.
     text = stripWithSentenceCapitalization(
       text,
-      /(?:^|(?<=[\s(\[:"'—-]))(?:the|an)[ \t]+(?=[A-Za-z`"'_*])/gi,
+      /(?:^|(?<=[\s(\[:"'—*_-]))(?:the|an)[ \t]+(?=[A-Za-z0-9`"'_*])/gi,
+      hasPrecedingNegation,
     );
     text = stripWithSentenceCapitalization(
       text,
-      /(?:^|(?<=[\s(\[:"'—-]))a[ \t]+(?!(?:few|little)\b)(?=[A-Za-z`"'_*])/gi,
+      /(?:^|(?<=[\s(\[:"'—*_-]))a[ \t]+(?!(?:few|little|bit|lot)\b)(?=[A-Za-z0-9`"'_*])/gi,
+      hasPrecedingNegation,
     );
-    if (hasFollowingWordToken) {
+    if (hasFollowingWordToken && !hasFollowingNegation) {
       text = stripWithSentenceCapitalization(
         text,
-        /(?:^|(?<=[\s(\[:"'—-]))(?:the|an|a)[ \t]+$/gi,
+        /(?:^|(?<=[\s(\[:"'—*_-]))(?:the|an|a)[ \t]+$/gi,
+        hasPrecedingNegation,
       );
     }
   }
@@ -463,7 +506,11 @@ export function compressInstructionMarkdown(
     const hasFollowingNegation =
       nextSeg !== undefined &&
       nextSeg.protected &&
-      /^(?:not|never|no|none|neither|nor)\b/i.test(nextSeg.text);
+      /^(?:not|never|no|none|neither|nor|only|except|without|unless)\b/i.test(nextSeg.text);
+    const hasPrecedingNegation =
+      prevSeg !== undefined &&
+      prevSeg.protected &&
+      /^(?:not|never|no|none|neither|nor|only|except|without|unless)\b/i.test(prevSeg.text);
     const isAtLineStart = prevSeg === undefined || prevSeg.text.endsWith('\n');
     const isAtLineEnd = nextSeg === undefined || nextSeg.text.startsWith('\n');
     return compressProseSegment(
@@ -471,6 +518,7 @@ export function compressInstructionMarkdown(
       style,
       hasFollowingWordToken,
       hasFollowingNegation,
+      hasPrecedingNegation,
       isAtLineStart,
       isAtLineEnd,
     );

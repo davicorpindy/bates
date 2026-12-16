@@ -21,6 +21,7 @@ import {
   type StoreDependencies,
 } from '@bates/core';
 import {
+  BOTH_RUNTIME_DIRECTIVE,
   CAVEMAN_RUNTIME_DIRECTIVE,
   PONYTAIL_RUNTIME_DIRECTIVE,
 } from '@bates/policy';
@@ -2853,16 +2854,14 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
     const defaultHarness = await createTestHarness();
     activeHarnesses.push(defaultHarness);
     const defaultInstructions = defaultHarness.client.getInstructions() ?? '';
-    expect(defaultInstructions).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(defaultInstructions).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(defaultInstructions).toContain(BOTH_RUNTIME_DIRECTIVE);
 
     const defaultPrompt = await defaultHarness.client.getPrompt({
       name: 'poteto-agent',
       arguments: { task: 'Inspect tools' },
     });
     const defaultPromptText = JSON.stringify(defaultPrompt.messages);
-    expect(defaultPromptText).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(defaultPromptText).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(defaultPromptText).toContain(BOTH_RUNTIME_DIRECTIVE);
 
     const defaultTools = await defaultHarness.client.listTools();
     const defaultProposeDesc = defaultTools.tools.find((t) => t.name === 'propose_task')?.description ?? '';
@@ -2910,6 +2909,7 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
     const offInstructions = offClient.getInstructions() ?? '';
     expect(offInstructions).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
     expect(offInstructions).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(offInstructions).not.toContain(BOTH_RUNTIME_DIRECTIVE);
 
     const offPrompt = await offClient.getPrompt({
       name: 'poteto-agent',
@@ -2918,6 +2918,7 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
     const offPromptText = JSON.stringify(offPrompt.messages);
     expect(offPromptText).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
     expect(offPromptText).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(offPromptText).not.toContain(BOTH_RUNTIME_DIRECTIVE);
 
     const offTools = await offClient.listTools();
     const offProposeDesc = offTools.tools.find((t) => t.name === 'propose_task')?.description ?? '';

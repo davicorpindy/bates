@@ -1,6 +1,7 @@
 import type { Decision } from '@bates/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BOTH_RUNTIME_DIRECTIVE,
   CAVEMAN_RUNTIME_DIRECTIVE,
   DEFAULT_INSTRUCTION_COMPRESSION_STYLE,
   INSTRUCTION_COMPRESSION_STYLES,
@@ -160,12 +161,36 @@ describe('compressInstructionMarkdown', () => {
     expect(ponytail.markdown).toContain('the existing test runner');
 
     const both = compressInstructionMarkdown(verboseDoc, 'both');
-    expect(both.markdown).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
-    expect(both.markdown).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(both.markdown).toContain(BOTH_RUNTIME_DIRECTIVE);
+    expect(both.markdown).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(both.markdown).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
     expect(both.compressedBytes).toBeLessThan(both.rawBytes);
     expect(both.savedBytes).toBeGreaterThan(0);
     expect(both.savedTokens).toBeGreaterThan(0);
     expect(both.savingsPercent).toBeGreaterThan(0);
+
+    // Compact directive lines remain <= 95 UTF-8 bytes
+    expect(Buffer.byteLength(CAVEMAN_RUNTIME_DIRECTIVE, 'utf8')).toBeLessThanOrEqual(95);
+    expect(Buffer.byteLength(PONYTAIL_RUNTIME_DIRECTIVE, 'utf8')).toBeLessThanOrEqual(95);
+    expect(Buffer.byteLength(BOTH_RUNTIME_DIRECTIVE, 'utf8')).toBeLessThanOrEqual(95);
+  });
+
+  it('achieves positive byte and token savings on moderate markdown documents across caveman, ponytail, and both', () => {
+    const moderateDoc = [
+      '# Worker Guidelines',
+      '',
+      '- In order to complete a task, please note that you should utilize the repository helper at all times, if needed in the future.',
+      '- Whenever you are updating the configuration or documentation, it is recommended that you verify the schema just in case.',
+      '- As a best practice, feel free to reuse the shared utilities for future extensibility.',
+      '',
+    ].join('\n');
+
+    for (const style of ['caveman', 'ponytail', 'both'] as const) {
+      const res = compressInstructionMarkdown(moderateDoc, style);
+      expect(res.savedBytes).toBeGreaterThan(0);
+      expect(res.savedTokens).toBeGreaterThan(0);
+      expect(res.compressedBytes).toBeLessThan(res.rawBytes);
+    }
   });
 
   it('preserves protected spans (code blocks, inline code, HTML comments, links, URLs, paths, identifiers, headings) byte-verbatim', () => {
@@ -214,6 +239,7 @@ describe('compressInstructionMarkdown', () => {
     const input = [
       '- You must not skip tests and never suppress errors.',
       '- You should not merge without approval unless only a few lines changed.',
+      '- Not a single guard may fail; only the primary owner may approve; a bit of care avoids a lot of rework.',
       '- No silent fallbacks, none of the guards disabled, neither A nor B, except when explicitly allowed.',
     ].join('\n');
 
@@ -222,6 +248,9 @@ describe('compressInstructionMarkdown', () => {
     expect(res.markdown).toContain('never suppress errors');
     expect(res.markdown).toContain('Do not merge without approval');
     expect(res.markdown).toContain('unless only a few lines changed');
+    expect(res.markdown).toContain('Not a single guard');
+    expect(res.markdown).toContain('only the primary owner');
+    expect(res.markdown).toContain('a bit of care');
     expect(res.markdown).toContain('No silent fallbacks');
     expect(res.markdown).toContain('none');
     expect(res.markdown).toContain('neither');
