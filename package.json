@@ -1,16 +1,16 @@
 {
-  "name": "bureauhaus",
+  "name": "bates",
   "version": "0.16.0-dev",
   "private": true,
   "description": "Local-first, passive, pull-based control plane for multi-vendor coding agents.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/davicorpindy/bureauhaus.git"
+    "url": "https://github.com/davicorpindy/bates.git"
   },
-  "homepage": "https://github.com/davicorpindy/bureauhaus#readme",
+  "homepage": "https://github.com/davicorpindy/bates#readme",
   "bugs": {
-    "url": "https://github.com/davicorpindy/bureauhaus/issues"
+    "url": "https://github.com/davicorpindy/bates/issues"
   },
   "type": "module",
   "workspaces": [

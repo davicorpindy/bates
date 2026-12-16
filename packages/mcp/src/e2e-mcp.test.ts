@@ -22,8 +22,8 @@ import {
   RequestReviewOutputSchema,
   SqliteStore,
   type EventRecord,
-} from '@bureauhaus/core';
-import { createBureauhausServer, type BureauhausServer } from '@bureauhaus/server';
+} from '@bates/core';
+import { createBatesServer, type BatesServer } from '@bates/server';
 import { createStatelessHttpMcpHandler } from './index.js';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +31,7 @@ const CLI_ENTRY_PATH = path.resolve(THIS_DIR, '../../cli/dist/index.js');
 
 interface CleanupRegistry {
   clients: Client[];
-  servers: BureauhausServer[];
+  servers: BatesServer[];
   stores: SqliteStore[];
   tempDirs: string[];
 }
@@ -82,10 +82,10 @@ function runGit(cwd: string, args: ReadonlyArray<string>): string {
     encoding: 'utf8',
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: 'Bureauhaus E2E',
-      GIT_AUTHOR_EMAIL: 'e2e@bureauhaus.local',
-      GIT_COMMITTER_NAME: 'Bureauhaus E2E',
-      GIT_COMMITTER_EMAIL: 'e2e@bureauhaus.local',
+      GIT_AUTHOR_NAME: 'Bates E2E',
+      GIT_AUTHOR_EMAIL: 'e2e@bates.local',
+      GIT_COMMITTER_NAME: 'Bates E2E',
+      GIT_COMMITTER_EMAIL: 'e2e@bates.local',
     },
   }).trim();
 }
@@ -95,9 +95,9 @@ function createTempGitRepo(branchName = 'feat/e2e-work'): {
   commitSha: string;
   branch: string;
 } {
-  const repoDir = createTempDir('bureauhaus-e2e-repo-');
+  const repoDir = createTempDir('bates-e2e-repo-');
   runGit(repoDir, ['init', '-b', branchName]);
-  fs.writeFileSync(path.join(repoDir, 'README.md'), 'bureauhaus e2e\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'README.md'), 'bates e2e\n', 'utf8');
   runGit(repoDir, ['add', 'README.md']);
   runGit(repoDir, ['commit', '-m', 'initial commit']);
 
@@ -180,12 +180,12 @@ async function createHttpMcpClient(
 }
 
 function startHttpMcpServer(store: SqliteStore, bearerToken: string): {
-  server: BureauhausServer;
+  server: BatesServer;
   events: EventRecord[];
 } {
-  const artifactsDir = createTempDir('bureauhaus-e2e-artifacts-');
+  const artifactsDir = createTempDir('bates-e2e-artifacts-');
   const events: EventRecord[] = [];
-  let server: BureauhausServer | undefined;
+  let server: BatesServer | undefined;
 
   const mcpHandler = createStatelessHttpMcpHandler(store, {
     onEvent: (event) => {
@@ -194,7 +194,7 @@ function startHttpMcpServer(store: SqliteStore, bearerToken: string): {
     },
   });
 
-  server = createBureauhausServer({
+  server = createBatesServer({
     store,
     artifactsDir,
     host: '127.0.0.1',
@@ -244,10 +244,10 @@ function sendRawHttpRequest(options: {
   });
 }
 
-describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracle', () => {
+describe('@bates/mcp E2E live client, concurrency, fencing & security oracle', () => {
   it('executes full task lifecycle over real stdio CLI subprocess with git-verified receipt', async () => {
     const { repoDir, commitSha, branch } = createTempGitRepo('feat/e2e-stdio');
-    const dbDir = createTempDir('bureauhaus-e2e-stdio-db-');
+    const dbDir = createTempDir('bates-e2e-stdio-db-');
     const dbPath = path.join(dbDir, 'board.db');
 
     execFileSync(
@@ -255,7 +255,7 @@ describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracl
       [CLI_ENTRY_PATH, 'init', '--dir', dbDir, '--db', dbPath, '--name', 'E2E Stdio'],
       {
         encoding: 'utf8',
-        env: { ...process.env, BUREAUHAUS_NO_PROJECT_REGISTRY: '1' },
+        env: { ...process.env, BATES_NO_PROJECT_REGISTRY: '1' },
       },
     );
 
@@ -263,6 +263,7 @@ describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracl
       command: process.execPath,
       args: [CLI_ENTRY_PATH, 'mcp', '--db', dbPath, '--repo', repoDir],
       cwd: repoDir,
+      env: { ...process.env, BATES_NO_PROJECT_REGISTRY: '1', BATES_NO_AUTO_UI: '1' },
       stderr: 'pipe',
     });
 
@@ -708,16 +709,16 @@ describe('@bureauhaus/mcp E2E live client, concurrency, fencing & security oracl
 
   it('registers, selects, and completes a task with git-verified receipt and completion_summary via dynamic MCP project routing', async () => {
     const { repoDir, commitSha, branch } = createTempGitRepo('feat/e2e-dynamic-project');
-    const registryDir = createTempDir('bureauhaus-e2e-reg-');
+    const registryDir = createTempDir('bates-e2e-reg-');
     const registryPath = path.join(registryDir, 'projects.json');
     const fallbackStore = openTempStore(path.join(registryDir, 'fallback.db'));
-    const artifactsDir = createTempDir('bureauhaus-e2e-dyn-artifacts-');
+    const artifactsDir = createTempDir('bates-e2e-dyn-artifacts-');
 
     const mcpHandler = createStatelessHttpMcpHandler(undefined, {
       projectsRegistryPath: registryPath,
       workspaceRouting: true,
     });
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store: fallbackStore,
       artifactsDir,
       host: '127.0.0.1',

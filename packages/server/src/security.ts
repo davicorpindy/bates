@@ -3,12 +3,18 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { errors } from '@bureauhaus/core';
+import {
+  errors,
+  readBatesEnv,
+  resolveDefaultBatesStateDir,
+  resolveLegacyBureauhausStateDir,
+  warnLegacyMigrationOnce,
+} from '@bates/core';
 
 export const DEFAULT_BIND_HOST = '127.0.0.1' as const;
-export const SESSION_COOKIE_NAME = 'bureauhaus_session' as const;
+export const SESSION_COOKIE_NAME = 'bates_session' as const;
 
-const SESSION_HMAC_PURPOSE = 'bureauhaus-session-v1';
+const SESSION_HMAC_PURPOSE = 'bates-session-v1';
 
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set([
   '127.0.0.1',
@@ -482,18 +488,18 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined): bool
 
 /**
  * Resolves the global user-level auth token directory from an explicit override,
- * `BUREAUHAUS_AUTH_TOKEN_DIR`, or `~/.bureauhaus`.
+ * `BATES_AUTH_TOKEN_DIR` (with `BUREAUHAUS_AUTH_TOKEN_DIR` fallback), or `~/.bates`.
  */
 export function resolveGlobalAuthTokenDir(overrideDir?: string): string {
   const explicit = overrideDir?.trim();
   if (explicit !== undefined && explicit.length > 0) {
     return path.resolve(explicit);
   }
-  const envDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR?.trim();
+  const envDir = readBatesEnv('BATES_AUTH_TOKEN_DIR', 'BUREAUHAUS_AUTH_TOKEN_DIR')?.trim();
   if (envDir !== undefined && envDir.length > 0) {
     return path.resolve(envDir);
   }
-  return path.join(os.homedir(), '.bureauhaus');
+  return resolveDefaultBatesStateDir();
 }
 
 export interface LocalTokenRequestCheckInput {
@@ -595,11 +601,21 @@ async function writeAuthTokenAtomic(stateDir: string): Promise<string> {
   return token;
 }
 
+export interface LoadAuthTokenOptions {
+  homeDir?: string | undefined;
+  legacyFallbackDir?: string | undefined;
+}
+
 /**
  * Loads a persisted hex bearer token from `<stateDir>/auth-token` if present
- * and valid, or atomically creates one with mode `0o600`.
+ * and valid, falling back to legacy `~/.bureauhaus/auth-token` (with a one-time
+ * guided migration warning) when `<stateDir>` is the default `~/.bates` directory
+ * before atomically creating a new token with mode `0o600`.
  */
-export async function loadOrCreateAuthToken(stateDir: string): Promise<string> {
+export async function loadOrCreateAuthToken(
+  stateDir: string,
+  options?: LoadAuthTokenOptions,
+): Promise<string> {
   const tokenPath = path.join(stateDir, AUTH_TOKEN_FILENAME);
   try {
     const raw = await fs.readFile(tokenPath, 'utf8');
@@ -611,6 +627,34 @@ export async function loadOrCreateAuthToken(stateDir: string): Promise<string> {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code !== 'ENOENT') {
       throw error;
+    }
+  }
+
+  const defaultBatesDir = resolveDefaultBatesStateDir(options?.homeDir);
+  const legacyDir =
+    options?.legacyFallbackDir !== undefined
+      ? path.resolve(options.legacyFallbackDir)
+      : path.resolve(stateDir) === path.resolve(defaultBatesDir)
+        ? resolveLegacyBureauhausStateDir(options?.homeDir)
+        : undefined;
+
+  if (legacyDir !== undefined) {
+    const legacyTokenPath = path.join(legacyDir, AUTH_TOKEN_FILENAME);
+    try {
+      const legacyRaw = await fs.readFile(legacyTokenPath, 'utf8');
+      const legacyTrimmed = legacyRaw.trim();
+      if (legacyTrimmed.length > 0 && HEX_TOKEN_PATTERN.test(legacyTrimmed)) {
+        warnLegacyMigrationOnce(
+          `auth-token:${legacyTokenPath}`,
+          `[bates] Found legacy auth token at "${legacyTokenPath}" while "${tokenPath}" does not exist. Using legacy token. Migrate with: mkdir -p "${stateDir}" && cp "${legacyTokenPath}" "${tokenPath}" && chmod 600 "${tokenPath}"`,
+        );
+        return legacyTrimmed;
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        throw error;
+      }
     }
   }
 
@@ -634,14 +678,14 @@ function escapeHtmlAttribute(value: string): string {
 }
 
 /**
- * Safely escapes and injects `<meta name="bureauhaus-token" content="...">` into
+ * Safely escapes and injects `<meta name="bates-token" content="...">` into
  * local SPA HTML right before `</head>` (or at the start if no `</head>`).
  */
 export function injectLocalAuthBootstrapMeta(
   html: string,
   bearerToken: string,
 ): string {
-  const metaTag = `<meta name="bureauhaus-token" content="${escapeHtmlAttribute(bearerToken)}">`;
+  const metaTag = `<meta name="bates-token" content="${escapeHtmlAttribute(bearerToken)}">`;
   const headCloseMatch = /<\/head>/i.exec(html);
   if (headCloseMatch && headCloseMatch.index !== undefined) {
     const idx = headCloseMatch.index;
@@ -693,7 +737,7 @@ export function createSessionCookieValue(bearerToken: string): string {
 }
 
 /**
- * Parses an HTTP `Cookie` header and validates the `bureauhaus_session` cookie
+ * Parses an HTTP `Cookie` header and validates the `bates_session` cookie
  * against `expectedToken` using constant-time `crypto.timingSafeEqual`.
  */
 export function verifySessionCookieHeader(
@@ -735,7 +779,7 @@ export function verifySessionCookieHeader(
 }
 
 /**
- * Formats a `Set-Cookie` header value for the Bureauhaus read/SSE session cookie.
+ * Formats a `Set-Cookie` header value for the Bates read/SSE session cookie.
  */
 export function formatSessionCookieHeader(
   value: string,

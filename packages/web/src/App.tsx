@@ -6,7 +6,7 @@ import type {
   EventRecord,
   PendingDecisionSummary,
   Receipt,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   BookOpen,
   FolderGit2,
@@ -95,9 +95,9 @@ import {
 type ActiveView = 'board' | 'studio' | 'decisions' | 'releases';
 type ThemeMode = 'dark' | 'light';
 
-const STORAGE_THEME = 'bureauhaus.theme';
-const STORAGE_RGB_FRINGE = 'bureauhaus.rgb_fringe';
-const STORAGE_BASE_URL = 'bureauhaus.api_base_url';
+const STORAGE_THEME = 'bates.theme';
+const STORAGE_RGB_FRINGE = 'bates.rgb_fringe';
+const STORAGE_BASE_URL = 'bates.api_base_url';
 const HEALTH_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
 const HEALTH_FAST_POLL_INTERVAL_MS = 1000;
 const AUTO_RELOAD_DELAY_MS = 1200;
@@ -811,7 +811,7 @@ export function App() {
       },
       onServerRestarting: () => {
         setServerRestarting(true);
-        showToast('info', 'Bureauhaus server is restarting to apply an update…');
+        showToast('info', 'Bates server is restarting to apply an update…');
       },
       onStatusChange: (status) => {
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
@@ -1169,7 +1169,7 @@ export function App() {
             ),
           {
             authPromptNotice:
-              'Enter your Bureauhaus Bearer token to create cards.',
+              'Enter your Bates Bearer token to create cards.',
           },
         );
         setBoardState((prev) => applySseEventPreservingGovernance(prev, created.event));
@@ -1268,7 +1268,7 @@ export function App() {
             ),
           {
             authPromptNotice:
-              'Enter your Bureauhaus Bearer token to approve governance decisions.',
+              'Enter your Bates Bearer token to approve governance decisions.',
           },
         );
         await loadBoard(activeProjectId, { silent: true });
@@ -1485,7 +1485,7 @@ export function App() {
             ),
           {
             authPromptNotice:
-              'Enter your Bureauhaus Bearer token to send agents home.',
+              'Enter your Bates Bearer token to send agents home.',
           },
         );
         await loadBoard(activeProjectId, { silent: true });
@@ -1524,7 +1524,7 @@ export function App() {
           }),
         {
           authPromptNotice:
-            'Enter your Bureauhaus Bearer token to clear idle agents.',
+            'Enter your Bates Bearer token to clear idle agents.',
         },
       );
       await loadBoard(activeProjectId, { silent: true });
@@ -1633,14 +1633,14 @@ export function App() {
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-2.5">
-              <BureauhausLogo />
+              <BatesLogo />
               <div>
                 <div className="flex items-center gap-2">
                   <span
                     className="text-sm font-bold tracking-tight text-[var(--bh-text-primary)]"
                     style={{ fontFamily: 'var(--bh-font-display)' }}
                   >
-                    BUREAUHAUS
+                    BATES
                   </span>
                   <span
                     className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
@@ -2260,7 +2260,7 @@ export function App() {
   );
 }
 
-function BureauhausLogo() {
+function BatesLogo() {
   return (
     <svg
       width="24"

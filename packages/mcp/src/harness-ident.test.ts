@@ -10,15 +10,15 @@ import {
   SqliteStore,
   registerProject,
   type ActorContext,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
-  BUREAUHAUS_BLOCK_BEGIN,
-  BUREAUHAUS_BLOCK_END,
+  BATES_BLOCK_BEGIN,
+  BATES_BLOCK_END,
   DEFAULT_CODEX_BUDGET_BYTES,
   syncHarnessInstructionFiles,
-} from '@bureauhaus/policy';
+} from '@bates/policy';
 import {
-  createBureauhausMcpServer,
+  createBatesMcpServer,
   detectHarnessFromClientInfo,
 } from './server-factory.js';
 
@@ -55,7 +55,7 @@ function parseToolJson<T = Record<string, unknown>>(
   return JSON.parse(first.text) as T;
 }
 
-describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', () => {
+describe('@bates/mcp harness auto-identification & dynamic role tracking', () => {
   it('normalizes known and fallback clientInfo names via detectHarnessFromClientInfo', () => {
     expect(detectHarnessFromClientInfo({ name: 'Antigravity IDE', version: '2.0' })).toBe(
       'antigravity',
@@ -78,7 +78,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
     const store = new SqliteStore(':memory:', {
       dag_engine: new DefaultDagEngine(),
     });
-    const server = createBureauhausMcpServer(store);
+    const server = createBatesMcpServer(store);
     const client = new Client({
       name: 'claude-code',
       version: '1.2.3',
@@ -223,7 +223,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
   });
 
   it('auto-syncs managed instruction blocks on MCP initialized while preserving custom user instructions', async () => {
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mcp-sync-'));
+    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-mcp-sync-'));
     const store = new SqliteStore(':memory:', {
       dag_engine: new DefaultDagEngine(),
     });
@@ -237,7 +237,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
     const userFooter = '\n\n## Local Appendices\nPreserved footer.\n';
     await fs.writeFile(
       path.join(repoDir, 'AGENTS.md'),
-      `${userHeader}${BUREAUHAUS_BLOCK_BEGIN}\noutdated\n${BUREAUHAUS_BLOCK_END}${userFooter}`,
+      `${userHeader}${BATES_BLOCK_BEGIN}\noutdated\n${BATES_BLOCK_END}${userFooter}`,
       'utf8',
     );
     await fs.writeFile(
@@ -268,7 +268,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
       OPERATOR_ACTOR,
     );
 
-    const server = createBureauhausMcpServer(store, {
+    const server = createBatesMcpServer(store, {
       autoSyncInstructions: true,
       repoPath: repoDir,
     });
@@ -321,7 +321,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
   });
 
   it('auto-syncs instruction files for a workspace bound dynamically via roots/list', async () => {
-    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mcp-roots-sync-'));
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-mcp-roots-sync-'));
     const repoDir = path.join(rootDir, 'bound-repo');
     const registryPath = path.join(rootDir, 'projects.json');
     await fs.mkdir(repoDir, { recursive: true });
@@ -357,7 +357,7 @@ describe('@bureauhaus/mcp harness auto-identification & dynamic role tracking', 
     );
     await seedStore.close();
 
-    const server = createBureauhausMcpServer(undefined, {
+    const server = createBatesMcpServer(undefined, {
       projectsRegistryPath: registryPath,
       workspaceRouting: true,
       autoSyncInstructions: true,

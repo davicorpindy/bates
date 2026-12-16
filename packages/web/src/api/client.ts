@@ -29,7 +29,7 @@ import type {
   VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
-} from '@bureauhaus/core';
+} from '@bates/core';
 
 export const OPS_BOARD_COLUMNS = ['backlog', 'ready', 'in_progress', 'done'] as const;
 export const CARD_STATES = [...OPS_BOARD_COLUMNS, 'review', 'blocked'] as const;
@@ -248,7 +248,7 @@ export interface DiscoveredWorkspaceCandidate {
   name: string;
   already_registered: boolean;
   existing_project_id: string | null;
-  has_bureauhaus_db: boolean;
+  has_bates_db: boolean;
 }
 
 export interface WorkspaceDiscoveryResponse {
@@ -1437,7 +1437,7 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
         mime_type: 'image/png',
         sha256: '4b9c21d7e812fa9140a3d5278e83c4b11a0848a0d5c89e4b3c02b2a4d772ef91',
         byte_size: 48210,
-        storage_path: '.bureauhaus/artifacts/art_ops_preview.png',
+        storage_path: '.bates/artifacts/art_ops_preview.png',
         label: 'dark-matte-ops-board.png',
         created_at: iso(-240_000),
       },
@@ -1451,7 +1451,7 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
         mime_type: 'text/plain',
         sha256: '9f32e1b8c401763da7c9b6447c3211a8492e16c8d30f4e01b92a11c348905f20',
         byte_size: 3840,
-        storage_path: '.bureauhaus/artifacts/art_cli_transcript.log',
+        storage_path: '.bates/artifacts/art_cli_transcript.log',
         label: 'cli-smoke-trace.log',
         created_at: iso(-540_000),
       },
@@ -1565,12 +1565,12 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
         id: 't_011',
         title: 'Wire MCP HTTP transport & session scoping',
         description:
-          'Mount /mcp Streamable HTTP endpoint onto createBureauhausServer with Bearer auth, per-session actor attribution, and tool schema validation.',
+          'Mount /mcp Streamable HTTP endpoint onto createBatesServer with Bearer auth, per-session actor attribution, and tool schema validation.',
         column: 'ready',
         priority: 'P0',
         rank: '000010',
         department: 'core',
-        repo: 'bureauhaus',
+        repo: 'bates',
         branch: null,
         worktree_path: null,
         pr_url: null,
@@ -1961,14 +1961,14 @@ export interface MetaDocumentLike {
 }
 
 /**
- * Reads the local loopback server's injected `<meta name="bureauhaus-token">` content.
+ * Reads the local loopback server's injected `<meta name="bates-token">` content.
  */
 export function extractMetaBearerToken(doc?: MetaDocumentLike): string {
   const targetDoc = doc ?? (typeof document !== 'undefined' ? document : undefined);
   if (!targetDoc) {
     return '';
   }
-  const meta = targetDoc.querySelector('meta[name="bureauhaus-token"]');
+  const meta = targetDoc.querySelector('meta[name="bates-token"]');
   const content = meta?.getAttribute('content') ?? '';
   return content.trim();
 }
@@ -2039,7 +2039,7 @@ async function fetchJson<T>(
     headers.set('Authorization', `Bearer ${init.token.trim()}`);
   }
   if (init.projectId && init.projectId.trim().length > 0) {
-    headers.set('X-Bureauhaus-Project', init.projectId.trim());
+    headers.set('X-Bates-Project', init.projectId.trim());
   }
 
   const response = await fetch(url, {
@@ -2067,7 +2067,7 @@ async function fetchJson<T>(
 
   if (!contentType.includes('application/json')) {
     throw new ApiRequestError(
-      'Expected JSON response from Bureauhaus API (server may be offline)',
+      'Expected JSON response from Bates API (server may be offline)',
       503,
       'NON_JSON_RESPONSE',
     );

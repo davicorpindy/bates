@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { ActorType, EventRecord } from '@bureauhaus/core';
+import type { ActorType, EventRecord } from '@bates/core';
 import {
   Activity,
   Bot,

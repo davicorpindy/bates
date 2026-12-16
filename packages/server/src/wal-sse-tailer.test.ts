@@ -11,9 +11,9 @@ import {
   SqliteStore,
   type ActorContext,
   type EventRecord,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { ProjectStoreManager } from './project-manager.js';
-import { createBureauhausServer, type BureauhausServer } from './server.js';
+import { createBatesServer, type BatesServer } from './server.js';
 import { SseHub } from './sse.js';
 
 interface ParsedSseFrame {
@@ -131,7 +131,7 @@ function createStreamingSseMock(): {
 }
 
 function createInProcessSseRequest(
-  httpServer: BureauhausServer['server'],
+  httpServer: BatesServer['server'],
   urlPath = '/api/events',
 ): {
   req: IncomingMessage;
@@ -179,7 +179,7 @@ function createInProcessSseRequest(
 }
 
 async function dispatchInProcessHttp(
-  httpServer: BureauhausServer['server'],
+  httpServer: BatesServer['server'],
   method: string,
   urlPath: string,
   headers: Record<string, string> = {},
@@ -228,9 +228,9 @@ async function dispatchInProcessHttp(
   });
 }
 
-describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
+describe('@bates/server cross-process SQLite WAL -> SSE tailer', () => {
   const tempDirs: string[] = [];
-  const servers: BureauhausServer[] = [];
+  const servers: BatesServer[] = [];
   const stores: SqliteStore[] = [];
   const managers: ProjectStoreManager[] = [];
 
@@ -262,9 +262,9 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
   });
 
   it('streams createCard, claimCard, and commentOnCard from an independent SqliteStore process via SSE within < 1000ms without HTTP mutations', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-wal-sse-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-wal-sse-'));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, 'bureauhaus.db');
+    const dbPath = path.join(dir, 'bates.db');
     const artifactsDir = path.join(dir, 'artifacts');
 
     const store1 = new SqliteStore(dbPath, {
@@ -356,9 +356,9 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
   });
 
   it('prevents duplicate SSE broadcasts when server routes broadcast directly and WAL tailer runs', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-wal-dedupe-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-wal-dedupe-'));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, 'bureauhaus.db');
+    const dbPath = path.join(dir, 'bates.db');
     const artifactsDir = path.join(dir, 'artifacts');
 
     const store1 = new SqliteStore(dbPath, {
@@ -367,7 +367,7 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
     });
     stores.push(store1);
 
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store: store1,
       artifactsDir,
       host: '127.0.0.1',
@@ -410,9 +410,9 @@ describe('@bureauhaus/server cross-process SQLite WAL -> SSE tailer', () => {
   });
 
   it('tracks SseHub.getClientCount() and disables background polling when walPollIntervalMs is 0', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-wal-zero-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-wal-zero-'));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, 'bureauhaus.db');
+    const dbPath = path.join(dir, 'bates.db');
     const artifactsDir = path.join(dir, 'artifacts');
 
     const store1 = new SqliteStore(dbPath, {

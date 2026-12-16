@@ -20,7 +20,7 @@ jobs:
         node-version: [24, 26]
 
     env:
-      BUREAUHAUS_NO_UPDATE_CHECK: '1'
+      BATES_NO_UPDATE_CHECK: '1'
 
     steps:
       - name: Checkout repository

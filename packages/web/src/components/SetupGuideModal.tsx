@@ -97,7 +97,7 @@ export interface SetupGuideModalProps {
 
 function normalizeCliHint(hint: string | undefined): string {
   const trimmed = hint?.trim() ?? '';
-  return trimmed.length > 0 ? trimmed : 'bureauhaus';
+  return trimmed.length > 0 ? trimmed : 'bates';
 }
 
 function normalizeServerUrl(url: string | undefined): string {
@@ -316,7 +316,7 @@ export function SetupGuideModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Bureauhaus Zero-Touch Setup Guide"
+      aria-label="Bates Zero-Touch Setup Guide"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -372,11 +372,11 @@ export function SetupGuideModal({
               Primary Project Onboarding:
             </span>{' '}
             Always ask which repository is your primary project before running{' '}
-            <code className="text-[var(--bh-text-primary)]">bureauhaus init</code> or{' '}
+            <code className="text-[var(--bh-text-primary)]">bates init</code> or{' '}
             <code className="text-[var(--bh-text-primary)]">register_project</code> — never
             silently initialize the cloned{' '}
-            <code className="text-[var(--bh-text-primary)]">bureauhaus</code> tool repo unless you
-            are developing Bureauhaus itself. Keep global MCP entries workspace/registry-aware (no
+            <code className="text-[var(--bh-text-primary)]">bates</code> tool repo unless you
+            are developing Bates itself. Keep global MCP entries workspace/registry-aware (no
             hardcoded <code className="text-[var(--bh-text-primary)]">--db</code> path) and bind
             boards via <code className="text-[var(--bh-text-primary)]">list_projects</code>,{' '}
             <code className="text-[var(--bh-text-primary)]">register_project</code>, and{' '}
@@ -388,12 +388,12 @@ export function SetupGuideModal({
               Never start MCP manually:
             </span>{' '}
             agent harnesses spawn <code className="text-[var(--bh-text-primary)]">stdio</code>{' '}
-            MCP on demand (<code className="text-[var(--bh-text-primary)]">bureauhaus mcp</code>,
+            MCP on demand (<code className="text-[var(--bh-text-primary)]">bates mcp</code>,
             or <code className="text-[var(--bh-text-primary)]">node.exe &lt;abs-cli-entry&gt; mcp</code>{' '}
             on Windows) and automatically keep the detached{' '}
             <code className="text-[var(--bh-text-primary)]">{commands.serverUrl}</code> Ops
             Board alive unless <code className="text-[var(--bh-text-primary)]">--no-ui</code> or{' '}
-            <code className="text-[var(--bh-text-primary)]">BUREAUHAUS_NO_AUTO_UI=1</code> is
+            <code className="text-[var(--bh-text-primary)]">BATES_NO_AUTO_UI=1</code> is
             set.
           </div>
 
@@ -451,7 +451,7 @@ export function SetupGuideModal({
             <CommandBlock
               id="mcp-config"
               title={`1. Workspace-Aware Harness MCP (${commands.clientLabel})`}
-              subtitle={`Merges a workspace-aware stdio entry into ${commands.configPath} (bureauhaus mcp, or node.exe <abs-cli-entry> mcp on Windows) without hardcoding --db.`}
+              subtitle={`Merges a workspace-aware stdio entry into ${commands.configPath} (bates mcp, or node.exe <abs-cli-entry> mcp on Windows) without hardcoding --db.`}
               command={commands.mcpConfigCommand}
               badge={commands.configPath}
               copiedId={copiedId}
@@ -473,7 +473,7 @@ export function SetupGuideModal({
             <CommandBlock
               id="projects-add"
               title="3. Register Your Primary or Additional Project"
-              subtitle="Initialize and activate your chosen repository in ~/.bureauhaus/projects.json (or call MCP register_project / select_project)."
+              subtitle="Initialize and activate your chosen repository in ~/.bates/projects.json (or call MCP register_project / select_project)."
               command={commands.addProjectCommand}
               badge="multi-repo"
               copiedId={copiedId}
@@ -492,7 +492,7 @@ export function SetupGuideModal({
 
             <CommandBlock
               id="auth-token"
-              title="5. Local Bearer Token (~/.bureauhaus/auth-token)"
+              title="5. Local Bearer Token (~/.bates/auth-token)"
               subtitle="Single user-level token shared across restarts and project switches (localhost UI auto-resyncs on 401)."
               command={commands.tokenCommand}
               badge="0o600 token"
@@ -502,7 +502,7 @@ export function SetupGuideModal({
 
             <CommandBlock
               id="self-update"
-              title="6. Update Bureauhaus"
+              title="6. Update Bates"
               subtitle="Check and install the latest CLI and Ops Board UI release."
               command={commands.updateCommand}
               badge="CLI + UI"

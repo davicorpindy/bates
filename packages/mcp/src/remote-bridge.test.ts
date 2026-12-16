@@ -13,9 +13,9 @@ import {
   registerProject,
   type ActorContext,
   type EventRecord,
-} from '@bureauhaus/core';
-import { DefaultPolicyEvaluator } from '@bureauhaus/policy';
-import { createBureauhausServer, type BureauhausServer } from '@bureauhaus/server';
+} from '@bates/core';
+import { DefaultPolicyEvaluator } from '@bates/policy';
+import { createBatesServer, type BatesServer } from '@bates/server';
 import {
   createRemoteMcpBridge,
   createStatelessHttpMcpHandler,
@@ -30,7 +30,7 @@ const execFileAsync = promisify(execFile);
 interface CleanupBag {
   clients: Client[];
   bridges: RemoteMcpBridgeHandle[];
-  servers: BureauhausServer[];
+  servers: BatesServer[];
   stores: SqliteStore[];
   tempDirs: string[];
 }
@@ -81,7 +81,7 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-remote-bridge-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-remote-bridge-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   cleanups.tempDirs.push(dir);
   return dir;
@@ -96,7 +96,7 @@ async function initTempGitRepo(branchName = 'feat/remote-bridge-work'): Promise<
   repoDir: string;
   commitSha: string;
 }> {
-  const repoDir = await makeTempDir('bureauhaus-local-git-');
+  const repoDir = await makeTempDir('bates-local-git-');
   await git(repoDir, 'init');
   await git(repoDir, 'config', 'user.email', 'mcp-engineer@example.com');
   await git(repoDir, 'config', 'user.name', 'MCP Engineer');
@@ -113,12 +113,12 @@ async function startRemoteServer(options?: {
   bearerToken?: string;
   onRemoteToolCall?: () => void;
 }): Promise<{
-  server: BureauhausServer;
+  server: BatesServer;
   store: SqliteStore;
   url: string;
   token: string;
 }> {
-  const rootDir = await makeTempDir('bureauhaus-remote-vps-');
+  const rootDir = await makeTempDir('bates-remote-vps-');
   const artifactsDir = path.join(rootDir, 'artifacts');
   await fs.mkdir(artifactsDir, { recursive: true });
 
@@ -132,7 +132,7 @@ async function startRemoteServer(options?: {
   cleanups.stores.push(store);
 
   const events: EventRecord[] = [];
-  let httpServer: BureauhausServer | undefined;
+  let httpServer: BatesServer | undefined;
   const innerMcpHandler = createStatelessHttpMcpHandler(store, {
     onEvent: (event) => {
       events.push(event);
@@ -141,7 +141,7 @@ async function startRemoteServer(options?: {
   });
 
   const token = options?.bearerToken ?? 'vps-bearer-token-123';
-  httpServer = createBureauhausServer({
+  httpServer = createBatesServer({
     store,
     artifactsDir,
     host: '127.0.0.1',
@@ -197,7 +197,7 @@ async function connectTestClientToBridge(
   return { client, bridge };
 }
 
-describe('@bureauhaus/mcp remote stdio bridge', () => {
+describe('@bates/mcp remote stdio bridge', () => {
   it('normalizes remote MCP and decisions API URLs cleanly and rejects invalid URLs', () => {
     expect(normalizeRemoteMcpUrl('https://b8s.example.com')).toBe(
       'https://b8s.example.com/mcp',
@@ -426,8 +426,8 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
       }),
     ).rejects.toThrow(/Attestation secret is required/i);
 
-    const prevEnvSecret = process.env.BUREAUHAUS_ATTESTATION_SECRET;
-    delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+    const prevEnvSecret = process.env.BATES_ATTESTATION_SECRET;
+    delete process.env.BATES_ATTESTATION_SECRET;
     try {
       const { client: noSecretClient } = await connectTestClientToBridge({
         remoteUrl: url,
@@ -457,7 +457,7 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
       expect(mcpCallCount).toBe(callsBeforeNoSecret);
     } finally {
       if (prevEnvSecret !== undefined) {
-        process.env.BUREAUHAUS_ATTESTATION_SECRET = prevEnvSecret;
+        process.env.BATES_ATTESTATION_SECRET = prevEnvSecret;
       }
     }
 
@@ -492,7 +492,7 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
 
   it('syncs remote active policy to local AGENTS.md, CLAUDE.md, GEMINI.md, and detected dot-folders', async () => {
     const { store, url, token } = await startRemoteServer();
-    const localRepo = await makeTempDir('bureauhaus-local-policy-');
+    const localRepo = await makeTempDir('bates-local-policy-');
     await fs.mkdir(path.join(localRepo, '.claude'), { recursive: true });
     await fs.writeFile(
       path.join(localRepo, 'AGENTS.md'),
@@ -544,7 +544,7 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
     expect(agentsMd).toContain('Workstations verify git locally');
 
     // Also verify MCP get_policy fallback when /api/decisions is unavailable (404)
-    const fallbackRepo = await makeTempDir('bureauhaus-local-policy-mcp-');
+    const fallbackRepo = await makeTempDir('bates-local-policy-mcp-');
     const fallbackSync = await syncRemotePolicyToLocalRepo({
       remoteUrl: url,
       repoPath: fallbackRepo,
@@ -566,8 +566,8 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
     expect(fallbackAgentsMd).toContain('remote_client_attestation');
   });
 
-  it('routes X-Bureauhaus-Project header across multi-project remote HTTP server', async () => {
-    const rootDir = await makeTempDir('bureauhaus-multi-proj-');
+  it('routes X-Bates-Project header across multi-project remote HTTP server', async () => {
+    const rootDir = await makeTempDir('bates-multi-proj-');
     const registryPath = path.join(rootDir, 'projects.json');
     const defaultArtifacts = path.join(rootDir, 'default-artifacts');
     const alphaRepo = path.join(rootDir, 'alpha');
@@ -576,10 +576,10 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
     await fs.mkdir(alphaRepo, { recursive: true });
     await fs.mkdir(betaRepo, { recursive: true });
 
-    const alphaDb = path.join(alphaRepo, '.bureauhaus', 'bureauhaus.db');
-    const betaDb = path.join(betaRepo, '.bureauhaus', 'bureauhaus.db');
-    const alphaArtifacts = path.join(alphaRepo, '.bureauhaus', 'artifacts');
-    const betaArtifacts = path.join(betaRepo, '.bureauhaus', 'artifacts');
+    const alphaDb = path.join(alphaRepo, '.bates', 'bates.db');
+    const betaDb = path.join(betaRepo, '.bates', 'bates.db');
+    const alphaArtifacts = path.join(alphaRepo, '.bates', 'artifacts');
+    const betaArtifacts = path.join(betaRepo, '.bates', 'artifacts');
     await fs.mkdir(alphaArtifacts, { recursive: true });
     await fs.mkdir(betaArtifacts, { recursive: true });
 
@@ -611,7 +611,7 @@ describe('@bureauhaus/mcp remote stdio bridge', () => {
       registryPath,
     );
 
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store: alphaStore,
       artifactsDir: defaultArtifacts,
       host: '127.0.0.1',

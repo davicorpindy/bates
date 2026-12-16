@@ -1,4 +1,4 @@
-import type { EventRecord, Receipt, Release } from '@bureauhaus/core';
+import type { EventRecord, Receipt, Release } from '@bates/core';
 import { describe, expect, it } from 'vitest';
 import {
   LayoutEditorError,

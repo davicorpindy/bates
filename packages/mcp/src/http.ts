@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import type { Store } from '@bureauhaus/core';
+import type { Store } from '@bates/core';
 import {
-  createBureauhausMcpServer,
-  type BureauhausMcpServerOptions,
+  createBatesMcpServer,
+  type BatesMcpServerOptions,
 } from './server-factory.js';
 
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
@@ -89,18 +89,18 @@ async function readJsonRequestBody(req: IncomingMessage): Promise<unknown> {
 
 /**
  * Creates a stateless 2026-07-28 Streamable HTTP MCP handler compatible with
- * `createBureauhausServer`'s `mcpHandler` hook.
+ * `createBatesServer`'s `mcpHandler` hook.
  */
 export function createStatelessHttpMcpHandler(
   store: Store | undefined,
-  options?: BureauhausMcpServerOptions,
+  options?: BatesMcpServerOptions,
 ): StatelessHttpMcpHandler {
   return async (
     req: IncomingMessage,
     res: ServerResponse,
     parsedBody?: unknown,
   ): Promise<void> => {
-    const server = createBureauhausMcpServer(store, options);
+    const server = createBatesMcpServer(store, options);
     const transport = new StreamableHTTPServerTransport({});
 
     let cleanedUp = false;

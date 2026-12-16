@@ -4,19 +4,20 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSemver } from '@bureauhaus/release';
+import { readBatesEnv, resolveDefaultBatesStateDir } from '@bates/core';
+import { parseSemver } from '@bates/release';
 import { z } from 'zod';
 import {
-  restartBureauhausRuntime,
+  restartBatesRuntime,
   type RestartRuntimeOptions,
   type RestartRuntimeResult,
   type ServiceExecRunner,
 } from './service-cli.js';
 
-export const DEFAULT_REPO_SLUG = 'davicorpindy/bureauhaus';
+export const DEFAULT_REPO_SLUG = 'davicorpindy/bates';
 export const DEFAULT_UPDATE_TIMEOUT_MS = 3_000;
 export const UPDATE_CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
-export const NPM_PACKAGE_NAME = '@bureauhaus/cli';
+export const NPM_PACKAGE_NAME = '@bates/cli';
 const LOCKFILE_PATH = 'package-lock.json';
 const MAX_DIRTY_FILES_SHOWN = 10;
 
@@ -198,7 +199,9 @@ export function isNewerSemver(current: string, candidate: string): boolean {
 }
 
 export function isUpdateCheckDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const flag = env.BUREAUHAUS_NO_UPDATE_CHECK?.trim().toLowerCase();
+  const flag = readBatesEnv('BATES_NO_UPDATE_CHECK', 'BUREAUHAUS_NO_UPDATE_CHECK', { env })
+    ?.trim()
+    .toLowerCase();
   return flag === '1' || flag === 'true';
 }
 
@@ -220,17 +223,21 @@ export function resolveGlobalUpdateCachePath(
   if (trimmedOverride) {
     return trimmedOverride;
   }
-  const envPath = env.BUREAUHAUS_UPDATE_CACHE_FILE?.trim();
+  const envPath = readBatesEnv('BATES_UPDATE_CACHE_FILE', 'BUREAUHAUS_UPDATE_CACHE_FILE', {
+    env,
+  })?.trim();
   if (envPath) {
     return envPath;
   }
-  return path.join(os.homedir(), '.bureauhaus', 'update-check.json');
+  return path.join(resolveDefaultBatesStateDir(), 'update-check.json');
 }
 
 export function resolveUpdateCacheTtlMs(
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  const raw = env.BUREAUHAUS_UPDATE_CHECK_TTL_MS?.trim();
+  const raw = readBatesEnv('BATES_UPDATE_CHECK_TTL_MS', 'BUREAUHAUS_UPDATE_CHECK_TTL_MS', {
+    env,
+  })?.trim();
   if (!raw || !/^\d+$/.test(raw)) {
     return UPDATE_CHECK_CACHE_TTL_MS;
   }
@@ -246,7 +253,7 @@ export function formatUpdateNotice(result: UpdateCheckResult): string | null {
     return null;
   }
   const latest = normalizeVersion(result.latest_version);
-  return `Notice: Bureauhaus v${latest} is available (current: v${normalizeVersion(result.current_version)}). Run "b8s update" (or "bureauhaus update") to upgrade.`;
+  return `Notice: Bates v${latest} is available (current: v${normalizeVersion(result.current_version)}). Run "b8s update" (or "bates update") to upgrade.`;
 }
 
 async function readFreshCache(
@@ -325,7 +332,7 @@ async function writeCacheAtomically(
 }
 
 /**
- * Checks GitHub Releases for a newer Bureauhaus version with a configurable
+ * Checks GitHub Releases for a newer Bates version with a configurable
  * file cache (default 6h), prerelease fallback, strict timeout, and fail-silent handling.
  */
 export async function checkForUpdates(
@@ -359,7 +366,7 @@ export async function checkForUpdates(
   const timeoutMs = options.timeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
   const baseUrl = `https://api.github.com/repos/${repoSlug}`;
   const requestHeaders = {
-    'User-Agent': 'bureauhaus-cli',
+    'User-Agent': 'bates-cli',
     Accept: 'application/vnd.github+json',
   };
 
@@ -467,7 +474,7 @@ export async function checkForUpdates(
   }
 }
 
-export function isBureauhausGitDir(dir: string): boolean {
+export function isBatesGitDir(dir: string): boolean {
   const gitPath = path.join(dir, '.git');
   if (!fsSync.existsSync(gitPath)) {
     return false;
@@ -480,26 +487,26 @@ export function isBureauhausGitDir(dir: string): boolean {
     const pkg = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8')) as {
       name?: unknown;
     };
-    return pkg.name === 'bureauhaus' || pkg.name === NPM_PACKAGE_NAME;
+    return pkg.name === 'bates' || pkg.name === NPM_PACKAGE_NAME;
   } catch {
     return false;
   }
 }
 
 /**
- * Resolves the Bureauhaus repository root for `b8s update`: prefers `cwd` when it is
- * a Bureauhaus git checkout, otherwise falls back to the git clone containing the CLI module.
+ * Resolves the Bates repository root for `b8s update`: prefers `cwd` when it is
+ * a Bates git checkout, otherwise falls back to the git clone containing the CLI module.
  */
 export function resolveUpdateRepoCwd(cwd?: string): string | undefined {
-  if (cwd !== undefined && isBureauhausGitDir(path.resolve(cwd))) {
+  if (cwd !== undefined && isBatesGitDir(path.resolve(cwd))) {
     return path.resolve(cwd);
   }
-  return findBureauhausRepoFromModule() ?? cwd;
+  return findBatesRepoFromModule() ?? cwd;
 }
 
 type PackageNameMatch = 'any' | 'root-only' | 'root-or-cli';
 
-function readBureauhausPackageVersion(
+function readBatesPackageVersion(
   pkgPath: string,
   nameMatch: PackageNameMatch,
 ): string | null {
@@ -511,12 +518,12 @@ function readBureauhausPackageVersion(
       name?: unknown;
       version?: unknown;
     };
-    if (nameMatch === 'root-only' && pkg.name !== 'bureauhaus') {
+    if (nameMatch === 'root-only' && pkg.name !== 'bates') {
       return null;
     }
     if (
       nameMatch === 'root-or-cli' &&
-      pkg.name !== 'bureauhaus' &&
+      pkg.name !== 'bates' &&
       pkg.name !== NPM_PACKAGE_NAME
     ) {
       return null;
@@ -536,7 +543,7 @@ function findPackageVersionInParents(
 ): string | null {
   let cursor = startDir;
   for (let i = 0; i < 6; i += 1) {
-    const version = readBureauhausPackageVersion(
+    const version = readBatesPackageVersion(
       path.join(cursor, 'package.json'),
       nameMatch,
     );
@@ -552,10 +559,10 @@ function findPackageVersionInParents(
   return null;
 }
 
-function findBureauhausRepoFromModule(): string | null {
+function findBatesRepoFromModule(): string | null {
   let cursor = path.dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i += 1) {
-    if (isBureauhausGitDir(cursor)) {
+    if (isBatesGitDir(cursor)) {
       return cursor;
     }
     const parent = path.dirname(cursor);
@@ -568,7 +575,7 @@ function findBureauhausRepoFromModule(): string | null {
 }
 
 /**
- * Resolves the installed Bureauhaus version from the repository root (or packaged
+ * Resolves the installed Bates version from the repository root (or packaged
  * `package.json`), falling back to `fallback` if unavailable.
  */
 export function resolveInstalledVersion(
@@ -576,9 +583,9 @@ export function resolveInstalledVersion(
   startDir?: string,
 ): string {
   if (startDir === undefined) {
-    const repoDir = findBureauhausRepoFromModule();
+    const repoDir = findBatesRepoFromModule();
     if (repoDir !== null) {
-      const repoVersion = readBureauhausPackageVersion(
+      const repoVersion = readBatesPackageVersion(
         path.join(repoDir, 'package.json'),
         'any',
       );
@@ -598,22 +605,22 @@ export function resolveInstalledVersion(
 }
 
 /**
- * Detects whether Bureauhaus is running from a git-clone workspace or an npm install.
+ * Detects whether Bates is running from a git-clone workspace or an npm install.
  */
 export function detectInstallMode(cwd?: string): InstallMode {
   if (cwd !== undefined) {
-    return isBureauhausGitDir(path.resolve(cwd)) ? 'git-clone' : 'npm';
+    return isBatesGitDir(path.resolve(cwd)) ? 'git-clone' : 'npm';
   }
-  if (findBureauhausRepoFromModule() !== null) {
+  if (findBatesRepoFromModule() !== null) {
     return 'git-clone';
   }
-  return isBureauhausGitDir(process.cwd()) ? 'git-clone' : 'npm';
+  return isBatesGitDir(process.cwd()) ? 'git-clone' : 'npm';
 }
 
 const UNSAFE_WINDOWS_SHELL_ARG_PATTERN = /[&|<>^%!"';`\r\n]/;
 const UPDATE_STEPS_SCRIPT_RELATIVE_PATH = path.join('scripts', 'update-steps.mjs');
 const MANUAL_GIT_CLONE_UPDATE_HINT =
-  'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli`.';
+  'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bates/cli`.';
 
 /**
  * Returns true when Node requires `shell: true` to spawn a `.cmd`/`.bat` shim on Windows
@@ -811,7 +818,7 @@ export async function defaultRestartViaBuiltCli(
     }
     if (restartRes.exitCode !== 0) {
       const detail = restartRes.stderr.trim() || restartRes.stdout.trim();
-      const errMsg = `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
+      const errMsg = `failed to restart Bates server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
       emitWarning(errMsg);
       return {
         handled: true,
@@ -838,7 +845,7 @@ export async function defaultRestartViaBuiltCli(
     if (fallbackOnSpawnError && isSpawnFailureDetail(detail)) {
       return { handled: false, warnings: collectedWarnings };
     }
-    const errMsg = `failed to restart Bureauhaus server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
+    const errMsg = `failed to restart Bates server: ${detail || `exited ${String(restartRes.exitCode)}`}`;
     emitWarning(errMsg);
     return {
       handled: true,
@@ -865,7 +872,7 @@ function emitPostUpdateVersionMessages(
     const pidSuffix =
       restartInfo.pid !== undefined ? `, pid ${String(restartInfo.pid)}` : '';
     stdout(
-      `Restarted Bureauhaus server & UI (v${displayVersion}${pidSuffix}) — open browser tabs will auto-refresh.`,
+      `Restarted Bates server & UI (v${displayVersion}${pidSuffix}) — open browser tabs will auto-refresh.`,
     );
     stdout(
       `Updated to v${newVersion}. Restart any open MCP stdio sessions if needed.`,
@@ -929,7 +936,7 @@ async function runFallbackGitClonePostPullSteps(params: {
       repoCwd,
     );
     if (linkRes.exitCode !== 0) {
-      const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.`;
+      const warning = `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bates shims need refreshing.`;
       warnings.push(warning);
       stderr(warning);
       const linkDetail = linkRes.stderr.trim() || linkRes.stdout.trim();
@@ -946,7 +953,7 @@ async function runFallbackGitClonePostPullSteps(params: {
 }
 
 /**
- * Runs `bureauhaus update [--check] [--no-link] [--no-restart]` across git-clone and npm installs.
+ * Runs `bates update [--check] [--no-link] [--no-restart]` across git-clone and npm installs.
  */
 export async function runSelfUpdate(
   options: RunSelfUpdateOptions,
@@ -972,7 +979,7 @@ export async function runSelfUpdate(
   if (options.checkOnly) {
     if (check.source === 'disabled') {
       stdout(
-        `Update check disabled (BUREAUHAUS_NO_UPDATE_CHECK=1). Current version: v${check.current_version}`,
+        `Update check disabled (BATES_NO_UPDATE_CHECK=1). Current version: v${check.current_version}`,
       );
     } else if (check.source === 'error') {
       stdout(
@@ -984,7 +991,7 @@ export async function runSelfUpdate(
         `Update available: v${check.current_version} -> v${check.latest_version}${releaseSuffix}`,
       );
     } else {
-      stdout(`Bureauhaus is up to date (v${check.current_version}).`);
+      stdout(`Bates is up to date (v${check.current_version}).`);
     }
     return {
       exitCode: 0,
@@ -1034,7 +1041,7 @@ export async function runSelfUpdate(
         return { restarted: await options.restartServiceFn() };
       }
 
-      const restartRuntime = options.restartRuntimeFn ?? restartBureauhausRuntime;
+      const restartRuntime = options.restartRuntimeFn ?? restartBatesRuntime;
       const execRunner = adaptCommandRunnerToExecRunner(runCmd, serviceCwd);
       const nodeExecPath = options.nodeExecPath ?? process.execPath;
       const restartSubArgs = [
@@ -1061,7 +1068,7 @@ export async function runSelfUpdate(
           cliArgs = [builtCliEntry, ...restartSubArgs];
         }
       } else if (options.restartRuntimeFn === undefined) {
-        cliCommand = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
+        cliCommand = process.platform === 'win32' ? 'bates.cmd' : 'bates';
         cliArgs = restartSubArgs;
         fallbackOnSpawnError = true;
       }
@@ -1108,7 +1115,7 @@ export async function runSelfUpdate(
       };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      pushWarning(`failed to restart Bureauhaus OS service: ${detail}`);
+      pushWarning(`failed to restart Bates OS service: ${detail}`);
       return { restarted: false };
     }
   };
@@ -1129,7 +1136,7 @@ export async function runSelfUpdate(
 
   if (mode === 'git-clone') {
     const repoCwd =
-      options.cwd !== undefined ? cwd : (findBureauhausRepoFromModule() ?? cwd);
+      options.cwd !== undefined ? cwd : (findBatesRepoFromModule() ?? cwd);
 
     const statusRes = await runCmd('git', ['status', '--porcelain'], repoCwd);
     if (statusRes.exitCode !== 0) {
@@ -1232,7 +1239,7 @@ export async function runSelfUpdate(
       linked = fallbackRes.linked;
     }
 
-    const diskVersion = readBureauhausPackageVersion(
+    const diskVersion = readBatesPackageVersion(
       path.join(repoCwd, 'package.json'),
       'any',
     );
@@ -1244,7 +1251,7 @@ export async function runSelfUpdate(
     await refreshCacheAfterUpdate(newVersion);
     const restartInfo = await maybeRestartService(repoCwd, 'git-clone', newVersion);
 
-    stdout('Bureauhaus git-clone installation updated and rebuilt.');
+    stdout('Bates git-clone installation updated and rebuilt.');
     emitPostUpdateVersionMessages(stdout, newVersion, restartInfo);
     return {
       exitCode: 0,

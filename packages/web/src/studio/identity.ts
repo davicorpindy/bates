@@ -3,8 +3,8 @@ import {
   OUTFIT_COLORWAY_IDS, OUTFIT_IDS, SKIN_TONE_IDS, type ResolvedAvatarConfig,
 } from './avatar-composer.js';
 
-export const IDENTITY_CHANGED = 'bureauhaus:identity';
-const prefix = 'bureauhaus.crew.v1.';
+export const IDENTITY_CHANGED = 'bates:identity';
+const prefix = 'bates.crew.v1.';
 const callsigns = new Map([
   ['pm-overlord', 'Atlas'], ['core-engineer', 'Ada'], ['ui-engineer', 'Juno'],
   ['qa-verifier', 'Lin'], ['iso-artist', 'Mira'], ['release-engineer', 'Rex'],

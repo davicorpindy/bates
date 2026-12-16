@@ -1,5 +1,5 @@
 /**
- * Bureauhaus Pixel Studio simulation engine and 4-pass 2:1 isometric Painter's
+ * Bates Pixel Studio simulation engine and 4-pass 2:1 isometric Painter's
  * Sort Canvas 2D compositor.
  *
  * Syncs live from BoardSnapshotOutput, AgentIdentity[], Card[], Lease[],
@@ -20,7 +20,7 @@ import type {
   Card,
   EventRecord,
   Lease,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   type AvatarDirection,
   type AvatarState,
@@ -237,7 +237,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'core',
     seatId: 'desk-1',
     status: 'working',
-    seed: 'bureauhaus-crew-ada-core',
+    seed: 'bates-crew-ada-core',
   },
   {
     id: 'crew-qa-lin',
@@ -245,7 +245,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'qa',
     seatId: 'desk-2',
     status: 'working',
-    seed: 'bureauhaus-crew-lin-qa',
+    seed: 'bates-crew-lin-qa',
   },
   {
     id: 'crew-art-mira',
@@ -253,7 +253,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'art',
     seatId: 'desk-3',
     status: 'working',
-    seed: 'bureauhaus-crew-mira-art',
+    seed: 'bates-crew-mira-art',
   },
   {
     id: 'crew-sound-kai',
@@ -261,7 +261,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'sound',
     seatId: 'desk-4',
     status: 'idle',
-    seed: 'bureauhaus-crew-kai-sound',
+    seed: 'bates-crew-kai-sound',
   },
   {
     id: 'crew-ops-rex',
@@ -269,7 +269,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'release',
     seatId: 'desk-5',
     status: 'working',
-    seed: 'bureauhaus-crew-rex-ops',
+    seed: 'bates-crew-rex-ops',
   },
   {
     id: 'crew-noa',
@@ -277,7 +277,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'art',
     seatId: 'desk-6',
     status: 'working',
-    seed: 'bureauhaus-crew-noa',
+    seed: 'bates-crew-noa',
   },
   {
     id: 'crew-ivy',
@@ -285,7 +285,7 @@ const DEFAULT_CREW_ROSTER: readonly {
     departmentId: 'core',
     seatId: 'desk-7',
     status: 'working',
-    seed: 'bureauhaus-crew-ivy',
+    seed: 'bates-crew-ivy',
   },
 ];
 
@@ -667,7 +667,7 @@ export class StudioSimulation {
     const resolvedProps: readonly StudioPropPlacement[] =
       options.props ??
       existingProps ??
-      (baseLayout.id === 'bureauhaus-iso-studio' ? createDefaultIsoStudioProps() : []);
+      (baseLayout.id === 'bates-iso-studio' ? createDefaultIsoStudioProps() : []);
 
     this.layout = {
       ...baseLayout,

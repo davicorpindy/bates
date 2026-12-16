@@ -4,7 +4,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadProjectsRegistry } from '@bureauhaus/core';
+import {
+  loadProjectsRegistry,
+  readBatesEnv,
+  resolveDefaultBatesStateDir,
+  resolveProjectLocalPaths,
+} from '@bates/core';
 
 export const DEFAULT_UI_HOST = '127.0.0.1';
 export const DEFAULT_UI_PORT = 8767;
@@ -182,11 +187,11 @@ function resolveHomeDir(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Resolves the target Bureauhaus SQLite database path for a workspace:
+ * Resolves the target Bates SQLite database path for a workspace:
  * 1. Explicit `--db` path (resolved relative to `cwd`)
- * 2. Nearest `.bureauhaus/bureauhaus.db` walking upward from `cwd` (excluding `$HOME/.bureauhaus`)
+ * 2. Nearest `.bates/bates.db` (or legacy `.bureauhaus/bureauhaus.db`) walking upward from `cwd` (excluding `$HOME`)
  * 3. Active project's `db_path` from the global projects registry
- * 4. Default `.bureauhaus/bureauhaus.db` inside `cwd` (failing closed for `$HOME` or `/`)
+ * 4. Default `.bates/bates.db` inside `cwd` (failing closed for `$HOME` or `/`)
  */
 export async function resolveWorkspaceDbPath(
   cwd: string,
@@ -203,14 +208,18 @@ export async function resolveWorkspaceDbPath(
   let dir = resolvedCwd;
   while (true) {
     if (dir !== homeDir) {
-      const candidate = path.join(dir, '.bureauhaus', 'bureauhaus.db');
-      try {
-        const stat = await fs.stat(candidate);
-        if (stat.isFile()) {
-          return candidate;
+      for (const candidate of [
+        path.join(dir, '.bates', 'bates.db'),
+        path.join(dir, '.bureauhaus', 'bureauhaus.db'),
+      ]) {
+        try {
+          const stat = await fs.stat(candidate);
+          if (stat.isFile()) {
+            return candidate;
+          }
+        } catch {
+          // Ignore missing candidate and continue walking upward
         }
-      } catch {
-        // Ignore missing candidate and continue walking upward
       }
     }
     const parent = path.dirname(dir);
@@ -220,9 +229,11 @@ export async function resolveWorkspaceDbPath(
     dir = parent;
   }
 
-  if (env.BUREAUHAUS_NO_PROJECT_REGISTRY !== '1') {
+  if (readBatesEnv('BATES_NO_PROJECT_REGISTRY', 'BUREAUHAUS_NO_PROJECT_REGISTRY', { env }) !== '1') {
     try {
-      const registry = await loadProjectsRegistry(env.BUREAUHAUS_PROJECTS_FILE);
+      const registry = await loadProjectsRegistry(
+        readBatesEnv('BATES_PROJECTS_FILE', 'BUREAUHAUS_PROJECTS_FILE', { env }),
+      );
       if (registry.active_project_id !== null) {
         const active = registry.projects.find(
           (entry) => entry.id === registry.active_project_id,
@@ -238,15 +249,15 @@ export async function resolveWorkspaceDbPath(
 
   if (resolvedCwd === homeDir || path.dirname(resolvedCwd) === resolvedCwd) {
     throw new Error(
-      `Refusing to create orphan Bureauhaus database in "${resolvedCwd}". Pass --db, --project, or run inside an initialized project.`,
+      `Refusing to create orphan Bates database in "${resolvedCwd}". Pass --db, --project, or run inside an initialized project.`,
     );
   }
 
-  return path.resolve(resolvedCwd, '.bureauhaus', 'bureauhaus.db');
+  return resolveProjectLocalPaths(resolvedCwd).dbPath;
 }
 
 /**
- * Ensures a detached Bureauhaus UI/HTTP server is running on `127.0.0.1:<port>`,
+ * Ensures a detached Bates UI/HTTP server is running on `127.0.0.1:<port>`,
  * using an atomic lockfile to prevent duplicate spawns. Never throws and never
  * writes to stdout so stdio MCP transports stay pure JSON-RPC.
  */
@@ -260,7 +271,7 @@ export async function ensureUiServerRunning(
 
   if (
     options.disabled === true ||
-    env.BUREAUHAUS_NO_AUTO_UI === '1' ||
+    readBatesEnv('BATES_NO_AUTO_UI', 'BUREAUHAUS_NO_AUTO_UI', { env }) === '1' ||
     env.VITEST === 'true' ||
     env.NODE_ENV === 'test'
   ) {
@@ -292,7 +303,7 @@ export async function ensureUiServerRunning(
       };
     }
 
-    const stateDir = options.stateDir ?? path.join(os.homedir(), '.bureauhaus');
+    const stateDir = options.stateDir ?? resolveDefaultBatesStateDir();
     const lockPath = path.join(stateDir, 'server.lock');
     const pidPath = path.join(stateDir, 'server.pid');
     const logPath = path.join(stateDir, 'server.log');

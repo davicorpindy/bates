@@ -1,7 +1,7 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeRemoteMcpUrl } from '@bureauhaus/mcp';
+import { normalizeRemoteMcpUrl } from '@bates/mcp';
 import { stringify as stringifyToml, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
 
@@ -27,7 +27,7 @@ export interface ClientMcpConfigOptions {
   nodeExecPath?: string | undefined;
 }
 
-const DEFAULT_SERVER_NAME = 'bureauhaus';
+const DEFAULT_SERVER_NAME = 'bates';
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeOptional(value: string | undefined): string | undefined {
@@ -36,7 +36,7 @@ function normalizeOptional(value: string | undefined): string | undefined {
 }
 
 /**
- * Resolves the MCP server entry name, defaulting to `'bureauhaus'`.
+ * Resolves the MCP server entry name, defaulting to `'bates'`.
  */
 export function resolveServerName(serverName: string | undefined): string {
   const resolved = normalizeOptional(serverName) ?? DEFAULT_SERVER_NAME;
@@ -139,7 +139,7 @@ function buildStdioEntry(
   }
 
   return {
-    command: 'bureauhaus',
+    command: 'bates',
     args: buildStdioArgs({ ...stdioOptions, cliEntryPath: undefined }),
   };
 }
@@ -218,7 +218,7 @@ export function buildClientMcpServerEntry(
         url: serverUrl,
         ...(bearerToken !== undefined
           ? { http_headers: { Authorization: `Bearer ${bearerToken}` } }
-          : { bearer_token_env_var: 'BUREAUHAUS_TOKEN' }),
+          : { bearer_token_env_var: 'BATES_TOKEN' }),
       };
 
     default: {

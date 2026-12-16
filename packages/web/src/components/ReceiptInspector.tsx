@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Receipt } from '@bureauhaus/core';
+import type { Receipt } from '@bates/core';
 import {
   AlertTriangle,
   Check,

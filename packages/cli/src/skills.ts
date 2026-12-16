@@ -1,6 +1,6 @@
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { PSTACK_REVISION, PSTACK_SKILLS, skillFiles } from '@bureauhaus/mcp';
+import { PSTACK_REVISION, PSTACK_SKILLS, skillFiles } from '@bates/mcp';
 
 async function inspect(file: string) {
   try {

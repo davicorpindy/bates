@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    Bootstraps Bureauhaus on Windows (PowerShell 5.1 and PowerShell 7+).
+    Bootstraps Bates on Windows (PowerShell 5.1 and PowerShell 7+).
 
 .DESCRIPTION
-    Builds Bureauhaus (unless -SkipBuild is specified), registers a primary
+    Builds Bates (unless -SkipBuild is specified), registers a primary
     repository, writes BOM-free UTF-8 MCP client configs pointing to node.exe
     and packages\cli\dist\index.js, and optionally installs the Windows Task
     Scheduler background service.
 
 .PARAMETER RepoPath
-    Path to the primary repository to initialize/register in Bureauhaus.
+    Path to the primary repository to initialize/register in Bates.
     If omitted, the script prompts for the primary repository path.
 
 .PARAMETER Client
@@ -17,7 +17,7 @@
     Defaults to 'all'.
 
 .PARAMETER InstallService
-    Install and start the Bureauhaus background Task Scheduler service.
+    Install and start the Bates background Task Scheduler service.
 
 .PARAMETER SkipBuild
     Skip 'npm install' and 'npm run build' and reuse existing dist artifacts.
@@ -180,7 +180,7 @@ function Set-JsonMcpClientConfig {
     $entry = New-Object PSObject
     $entry | Add-Member -MemberType NoteProperty -Name 'command' -Value $NodeExe
     $entry | Add-Member -MemberType NoteProperty -Name 'args' -Value @($CliEntry, 'mcp', '--repo', $PrimaryRepo)
-    $mcpServers | Add-Member -MemberType NoteProperty -Name 'bureauhaus' -Value $entry -Force
+    $mcpServers | Add-Member -MemberType NoteProperty -Name 'bates' -Value $entry -Force
 
     $json = (ConvertTo-Json -InputObject $doc -Depth 16) + "`n"
     Write-Utf8NoBom -Path $fullTarget -Content $json
@@ -193,11 +193,11 @@ function Set-JsonMcpClientConfig {
     }
 }
 
-$bureauhausRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$cliEntryPath = Join-PathParts @($bureauhausRoot, 'packages', 'cli', 'dist', 'index.js')
+$batesRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$cliEntryPath = Join-PathParts @($batesRoot, 'packages', 'cli', 'dist', 'index.js')
 $nodeExePath = Resolve-NodeExecutable
 
-Write-Host "Bureauhaus root : $bureauhausRoot"
+Write-Host "Bates root      : $batesRoot"
 Write-Host "Node executable : $nodeExePath"
 Write-Host "PowerShell      : $($PSVersionTable.PSVersion)"
 
@@ -210,15 +210,15 @@ if (-not $SkipBuild) {
         throw 'npm was not found in PATH. Re-run with -SkipBuild if packages are already built.'
     }
 
-    Push-Location $bureauhausRoot
+    Push-Location $batesRoot
     try {
-        $nodeModulesDir = Join-Path $bureauhausRoot 'node_modules'
+        $nodeModulesDir = Join-Path $batesRoot 'node_modules'
         if (-not (Test-Path -LiteralPath $nodeModulesDir -PathType Container)) {
             Write-Host 'Installing npm dependencies...'
             Invoke-NativeChecked -Command $npmCmd.Source -Arguments @('install') -FailureContext 'npm install'
         }
 
-        Write-Host 'Building Bureauhaus workspaces...'
+        Write-Host 'Building Bates workspaces...'
         Invoke-NativeChecked -Command $npmCmd.Source -Arguments @('run', 'build') -FailureContext 'npm run build'
     }
     finally {
@@ -233,10 +233,10 @@ if (-not (Test-Path -LiteralPath $cliEntryPath -PathType Leaf)) {
 $selectedRepoInput = $RepoPath
 if ([string]::IsNullOrWhiteSpace($selectedRepoInput)) {
     Write-Host ''
-    Write-Host "Default primary repository: $bureauhausRoot"
+    Write-Host "Default primary repository: $batesRoot"
     $promptAnswer = Read-Host 'Which repository should be registered as primary? (Press Enter for default)'
     if ([string]::IsNullOrWhiteSpace($promptAnswer)) {
-        $selectedRepoInput = $bureauhausRoot
+        $selectedRepoInput = $batesRoot
     }
     else {
         $selectedRepoInput = $promptAnswer.Trim()
@@ -248,19 +248,20 @@ if (-not (Test-Path -LiteralPath $resolvedPrimaryRepo -PathType Container)) {
     throw "Primary repository directory does not exist: $resolvedPrimaryRepo"
 }
 
-$repoDbPath = Join-PathParts @($resolvedPrimaryRepo, '.bureauhaus', 'bureauhaus.db')
+$repoDbPath = Join-PathParts @($resolvedPrimaryRepo, '.bates', 'bates.db')
+$legacyRepoDbPath = Join-PathParts @($resolvedPrimaryRepo, '.bureauhaus', 'bureauhaus.db')
 $repoName = Split-Path -Leaf $resolvedPrimaryRepo
 if ([string]::IsNullOrWhiteSpace($repoName)) {
-    $repoName = 'Bureauhaus'
+    $repoName = 'Bates'
 }
 
-if (-not (Test-Path -LiteralPath $repoDbPath -PathType Leaf)) {
-    Write-Host "Initializing Bureauhaus board in $resolvedPrimaryRepo..."
-    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'init', '--dir', $resolvedPrimaryRepo, '--name', $repoName) -FailureContext 'bureauhaus init'
+if (-not (Test-Path -LiteralPath $repoDbPath -PathType Leaf) -and -not (Test-Path -LiteralPath $legacyRepoDbPath -PathType Leaf)) {
+    Write-Host "Initializing Bates board in $resolvedPrimaryRepo..."
+    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'init', '--dir', $resolvedPrimaryRepo, '--name', $repoName) -FailureContext 'bates init'
 }
 else {
-    Write-Host "Registering existing Bureauhaus board in $resolvedPrimaryRepo as active primary project..."
-    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'projects', 'add', $resolvedPrimaryRepo, '--name', $repoName, '--use') -FailureContext 'bureauhaus projects add'
+    Write-Host "Registering existing Bates board in $resolvedPrimaryRepo as active primary project..."
+    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'projects', 'add', $resolvedPrimaryRepo, '--name', $repoName, '--use') -FailureContext 'bates projects add'
 }
 
 $userHome = [Environment]::GetFolderPath('UserProfile')
@@ -291,24 +292,24 @@ foreach ($item in $targetClients) {
             Set-JsonMcpClientConfig -ClientName 'gemini' -TargetPath $cfgPath -NodeExe $nodeExePath -CliEntry $cliEntryPath -PrimaryRepo $resolvedPrimaryRepo
         }
         'codex' {
-            Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'config', 'codex', '--write', '--use-node', '--cli-entry', $cliEntryPath, '--repo', $resolvedPrimaryRepo) -FailureContext 'bureauhaus config codex --write'
+            Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'config', 'codex', '--write', '--use-node', '--cli-entry', $cliEntryPath, '--repo', $resolvedPrimaryRepo) -FailureContext 'bates config codex --write'
         }
     }
 }
 
 if ($InstallService) {
-    Write-Host 'Installing Bureauhaus Windows background service (Task Scheduler)...'
-    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'service', 'install') -FailureContext 'bureauhaus service install'
+    Write-Host 'Installing Bates Windows background service (Task Scheduler)...'
+    Invoke-NativeChecked -Command $nodeExePath -Arguments @($cliEntryPath, 'service', 'install') -FailureContext 'bates service install'
 }
 
 Write-Host ''
-Write-Host 'Bureauhaus Windows setup complete.'
+Write-Host 'Bates Windows setup complete.'
 Write-Host "  Primary repo : $resolvedPrimaryRepo"
 Write-Host "  CLI entry    : $cliEntryPath"
 if ($InstallService) {
-    Write-Host '  Service      : Installed (check with: bureauhaus service status)'
+    Write-Host '  Service      : Installed (check with: bates service status)'
 }
 else {
-    Write-Host '  Service      : Not installed (optional: pass -InstallService or run: bureauhaus service install)'
+    Write-Host '  Service      : Not installed (optional: pass -InstallService or run: bates service install)'
 }
 Write-Host '  Ops Board UI : http://127.0.0.1:8767/'

@@ -1,7 +1,7 @@
-# Bureauhaus HTTPS Reverse Proxy (Caddy)
-# Copy to docker/Caddyfile and set BUREAUHAUS_DOMAIN in .env
+# Bates HTTPS Reverse Proxy (Caddy)
+# Copy to docker/Caddyfile and set BATES_DOMAIN in .env
 
-{$BUREAUHAUS_DOMAIN:board.example.com} {
+{$BATES_DOMAIN:board.example.com} {
 	encode zstd gzip
 
 	header {
@@ -10,7 +10,7 @@
 	}
 
 	# Unbuffered reverse proxy so /api/events SSE streams flush immediately
-	reverse_proxy bureauhaus:8767 {
+	reverse_proxy bates:8767 {
 		flush_interval -1
 	}
 }

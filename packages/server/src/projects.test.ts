@@ -12,11 +12,11 @@ import {
   type Card,
   type ProjectEntry,
   type ProjectsRegistry,
-} from '@bureauhaus/core';
-import { createBureauhausServer, type BureauhausServer } from './index.js';
+} from '@bates/core';
+import { createBatesServer, type BatesServer } from './index.js';
 
 const tempDirs: string[] = [];
-const activeServers: BureauhausServer[] = [];
+const activeServers: BatesServer[] = [];
 const openStores: SqliteStore[] = [];
 
 afterEach(async () => {
@@ -40,7 +40,7 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-srv-proj-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-srv-proj-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -115,7 +115,7 @@ async function readSseFramesUntil(
   return parseSseFrames(buffer).filter((f) => f.event !== 'hello');
 }
 
-describe('@bureauhaus/server multi-project HTTP routes', () => {
+describe('@bates/server multi-project HTTP routes', () => {
   it('supports GET/POST/switch/DELETE /api/projects, Bearer 401 enforcement, and ?project= DB isolation', async () => {
     const dir = await makeTempDir();
     const registryPath = path.join(dir, 'projects.json');
@@ -124,8 +124,8 @@ describe('@bureauhaus/server multi-project HTTP routes', () => {
     await fs.mkdir(repoA, { recursive: true });
     await fs.mkdir(repoB, { recursive: true });
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
-    const artifactsA = path.join(repoA, '.bureauhaus', 'artifacts');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
+    const artifactsA = path.join(repoA, '.bates', 'artifacts');
     await fs.mkdir(artifactsA, { recursive: true });
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
@@ -134,7 +134,7 @@ describe('@bureauhaus/server multi-project HTTP routes', () => {
     openStores.push(storeA);
 
     const token = 'multi-project-test-token';
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store: storeA,
       artifactsDir: artifactsA,
       bearerToken: token,
@@ -260,7 +260,7 @@ describe('@bureauhaus/server multi-project HTTP routes', () => {
   });
 
   it('broadcasts projects.changed and project.switched over /api/events SSE on API mutations and external projects.json edits', async () => {
-    const dir = await makeTempDir('bureauhaus-srv-proj-sse-');
+    const dir = await makeTempDir('bates-srv-proj-sse-');
     const registryPath = path.join(dir, 'projects.json');
     const repoA = path.join(dir, 'project-a');
     const repoB = path.join(dir, 'project-b');
@@ -269,8 +269,8 @@ describe('@bureauhaus/server multi-project HTTP routes', () => {
     await fs.mkdir(repoB, { recursive: true });
     await fs.mkdir(repoC, { recursive: true });
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
-    const artifactsA = path.join(repoA, '.bureauhaus', 'artifacts');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
+    const artifactsA = path.join(repoA, '.bates', 'artifacts');
     await fs.mkdir(artifactsA, { recursive: true });
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
@@ -279,7 +279,7 @@ describe('@bureauhaus/server multi-project HTTP routes', () => {
     openStores.push(storeA);
 
     const token = 'proj-sse-token';
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store: storeA,
       artifactsDir: artifactsA,
       bearerToken: token,

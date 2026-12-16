@@ -3,10 +3,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const NPM_PACKAGE_NAME = '@bureauhaus/cli';
+const NPM_PACKAGE_NAME = '@bates/cli';
 const UNSAFE_WINDOWS_SHELL_ARG_PATTERN = /[&|<>^%!"';`\r\n]/;
 const MANUAL_FALLBACK_HINT =
-  'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli`.';
+  'Manual fallback: run `npm install && npm run build && npm run build:web && npm link --workspace=@bates/cli`.';
 
 function parseArgs(argv) {
   let repo = null;
@@ -129,7 +129,7 @@ function main() {
     const linkRes = runNpmStep(npmCmd, linkArgs, repoDir, dryRun);
     if (linkRes.exitCode !== 0) {
       process.stderr.write(
-        `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bureauhaus shims need refreshing.\n`,
+        `Warning: npm link --workspace=${NPM_PACKAGE_NAME} exited ${String(linkRes.exitCode)}; run it manually if b8s/bates shims need refreshing.\n`,
       );
     }
   }

@@ -7,15 +7,15 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   type ProjectsRegistry,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { runCli } from './index.js';
 
 const tempDirs: string[] = [];
-const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
-const originalNoRegistry = process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
-const originalAuthTokenDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+const originalProjectsFile = process.env.BATES_PROJECTS_FILE;
+const originalNoRegistry = process.env.BATES_NO_PROJECT_REGISTRY;
+const originalAuthTokenDir = process.env.BATES_AUTH_TOKEN_DIR;
 
-async function makeTempDir(prefix = 'bureauhaus-projects-cli-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-projects-cli-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -38,27 +38,27 @@ async function execCli(
 }
 
 beforeEach(async () => {
-  const regDir = await makeTempDir('bureauhaus-reg-');
-  process.env.BUREAUHAUS_PROJECTS_FILE = path.join(regDir, 'projects.json');
-  process.env.BUREAUHAUS_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
-  delete process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
+  const regDir = await makeTempDir('bates-reg-');
+  process.env.BATES_PROJECTS_FILE = path.join(regDir, 'projects.json');
+  process.env.BATES_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
+  delete process.env.BATES_NO_PROJECT_REGISTRY;
 });
 
 afterEach(async () => {
   if (originalProjectsFile === undefined) {
-    delete process.env.BUREAUHAUS_PROJECTS_FILE;
+    delete process.env.BATES_PROJECTS_FILE;
   } else {
-    process.env.BUREAUHAUS_PROJECTS_FILE = originalProjectsFile;
+    process.env.BATES_PROJECTS_FILE = originalProjectsFile;
   }
   if (originalNoRegistry === undefined) {
-    delete process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
+    delete process.env.BATES_NO_PROJECT_REGISTRY;
   } else {
-    process.env.BUREAUHAUS_NO_PROJECT_REGISTRY = originalNoRegistry;
+    process.env.BATES_NO_PROJECT_REGISTRY = originalNoRegistry;
   }
   if (originalAuthTokenDir === undefined) {
-    delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+    delete process.env.BATES_AUTH_TOKEN_DIR;
   } else {
-    process.env.BUREAUHAUS_AUTH_TOKEN_DIR = originalAuthTokenDir;
+    process.env.BATES_AUTH_TOKEN_DIR = originalAuthTokenDir;
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -68,7 +68,7 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/cli projects subcommands', () => {
+describe('@bates/cli projects subcommands', () => {
   it('supports projects add (with DB init), list --json, use, and remove', async () => {
     const root = await makeTempDir();
     const repoOne = path.join(root, 'repo-one');
@@ -91,7 +91,7 @@ describe('@bureauhaus/cli projects subcommands', () => {
     expect(addOne.stdout.join('\n')).toContain('Registered project "Repo One" (id: repo-one)');
 
     // Verify DB was initialized automatically
-    const dbOnePath = path.join(repoOne, '.bureauhaus', 'bureauhaus.db');
+    const dbOnePath = path.join(repoOne, '.bates', 'bates.db');
     await expect(fs.stat(dbOnePath)).resolves.toBeDefined();
     const storeOne = new SqliteStore(dbOnePath, {
       dag_engine: new DefaultDagEngine(),
@@ -138,7 +138,7 @@ describe('@bureauhaus/cli projects subcommands', () => {
     expect(afterRemove.active_project_id).toBe('repo-one');
   });
 
-  it('auto-registers on init and respects BUREAUHAUS_NO_PROJECT_REGISTRY=1', async () => {
+  it('auto-registers on init and respects BATES_NO_PROJECT_REGISTRY=1', async () => {
     const root = await makeTempDir();
     const repoInit = path.join(root, 'auto-init-repo');
     const repoDisabled = path.join(root, 'no-reg-repo');
@@ -151,13 +151,13 @@ describe('@bureauhaus/cli projects subcommands', () => {
     );
     expect(initRes.code).toBe(0);
 
-    process.env.BUREAUHAUS_NO_PROJECT_REGISTRY = '1';
+    process.env.BATES_NO_PROJECT_REGISTRY = '1';
     const noRegRes = await execCli(
       ['init', '--dir', repoDisabled, '--name', 'No Reg'],
       repoDisabled,
     );
     expect(noRegRes.code).toBe(0);
-    delete process.env.BUREAUHAUS_NO_PROJECT_REGISTRY;
+    delete process.env.BATES_NO_PROJECT_REGISTRY;
 
     const listRes = await execCli(['projects', 'list', '--json'], root);
     expect(listRes.code).toBe(0);
@@ -237,7 +237,7 @@ describe('@bureauhaus/cli projects subcommands', () => {
 
     const missingSub = await execCli(['projects'], root);
     expect(missingSub.code).toBe(1);
-    expect(missingSub.stderr.join('\n')).toContain('Usage: bureauhaus projects');
+    expect(missingSub.stderr.join('\n')).toContain('Usage: bates projects');
 
     const missingPath = await execCli(
       ['projects', 'add', path.join(root, 'does-not-exist')],

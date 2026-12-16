@@ -42,15 +42,15 @@ function git(cwd: string, args: ReadonlyArray<string>): string {
     encoding: 'utf8',
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: 'Bureauhaus Test',
-      GIT_AUTHOR_EMAIL: 'test@bureauhaus.local',
-      GIT_COMMITTER_NAME: 'Bureauhaus Test',
-      GIT_COMMITTER_EMAIL: 'test@bureauhaus.local',
+      GIT_AUTHOR_NAME: 'Bates Test',
+      GIT_AUTHOR_EMAIL: 'test@bates.local',
+      GIT_COMMITTER_NAME: 'Bates Test',
+      GIT_COMMITTER_EMAIL: 'test@bates.local',
     },
   }).trim();
 }
 
-describe('@bureauhaus/core GitReceiptVerifier', () => {
+describe('@bates/core GitReceiptVerifier', () => {
   const tempDirs: string[] = [];
 
   function createTempRepo(): {
@@ -282,9 +282,9 @@ describe('@bureauhaus/core GitReceiptVerifier', () => {
       attestation_verified_at: '2026-12-15T11:58:00.000Z',
     });
 
-    // Also verifies via BUREAUHAUS_ATTESTATION_SECRET env var when option is omitted
-    const prevEnv = process.env.BUREAUHAUS_ATTESTATION_SECRET;
-    process.env.BUREAUHAUS_ATTESTATION_SECRET = secret;
+    // Also verifies via BATES_ATTESTATION_SECRET env var when option is omitted
+    const prevEnv = process.env.BATES_ATTESTATION_SECRET;
+    process.env.BATES_ATTESTATION_SECRET = secret;
     try {
       const envVerifier = new GitReceiptVerifier({ now: () => fixedDate });
       const envAccepted = await envVerifier.verify({
@@ -302,9 +302,9 @@ describe('@bureauhaus/core GitReceiptVerifier', () => {
       expect(envAccepted.verification_mode).toBe('client_attested');
     } finally {
       if (prevEnv === undefined) {
-        delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+        delete process.env.BATES_ATTESTATION_SECRET;
       } else {
-        process.env.BUREAUHAUS_ATTESTATION_SECRET = prevEnv;
+        process.env.BATES_ATTESTATION_SECRET = prevEnv;
       }
     }
 

@@ -7,7 +7,7 @@ import type {
   Release,
   ReleaseBump,
   SemverBump,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -505,14 +505,14 @@ function inferPackageNameForCard(card: Card): string {
   switch (card.department) {
     case 'art':
     case 'sound':
-      return '@bureauhaus/web';
+      return '@bates/web';
     case 'qa':
-      return '@bureauhaus/release';
+      return '@bates/release';
     case 'release':
-      return '@bureauhaus/cli';
+      return '@bates/cli';
     case 'core':
     default:
-      return '@bureauhaus/core';
+      return '@bates/core';
   }
 }
 
@@ -523,7 +523,7 @@ export function buildReleasePleaseConfigPreview(
   release: Release,
   cards: ReadonlyArray<Card>,
 ): string {
-  const packageNames = new Set<string>(['@bureauhaus/core', '@bureauhaus/web']);
+  const packageNames = new Set<string>(['@bates/core', '@bates/web']);
   for (const card of cards) {
     packageNames.add(inferPackageNameForCard(card));
   }
@@ -539,7 +539,7 @@ export function buildReleasePleaseConfigPreview(
   > = {};
 
   for (const pkgName of [...packageNames].sort(compareAscii)) {
-    const shortName = pkgName.replace(/^@bureauhaus\//, '');
+    const shortName = pkgName.replace(/^@bates\//, '');
     packages[`packages/${shortName}`] = {
       'release-type': 'node',
       'package-name': pkgName,
@@ -685,7 +685,7 @@ function applyProjectHeader(
 ): void {
   const trimmed = projectId?.trim();
   if (trimmed && trimmed.length > 0) {
-    headers.set('X-Bureauhaus-Project', trimmed);
+    headers.set('X-Bates-Project', trimmed);
   }
 }
 
@@ -869,7 +869,7 @@ function makeDemoCard(
     priority: 'P1',
     rank: id,
     department,
-    repo: `@bureauhaus/${department === 'art' || department === 'sound' ? 'web' : 'core'}`,
+    repo: `@bates/${department === 'art' || department === 'sound' ? 'web' : 'core'}`,
     branch: `feat/${id}`,
     worktree_path: `.worktrees/${id}`,
     pr_url: null,
@@ -937,7 +937,7 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
     ),
     makeDemoCard(
       't_002',
-      'Frozen @bureauhaus/core contracts & error taxonomy',
+      'Frozen @bates/core contracts & error taxonomy',
       'done',
       'core',
       '0.1.0-dev',
@@ -1078,7 +1078,7 @@ export function createDemoReleaseCards(nowMs: number = Date.now()): Card[] {
     ),
     makeDemoCard(
       't_021',
-      'Wave 2b live Bureauhaus dogfooding cutover',
+      'Wave 2b live Bates dogfooding cutover',
       'ready',
       'core',
       '0.5.0-dev',
@@ -2893,12 +2893,12 @@ export function ReleaseTrain({
                                 type="checkbox"
                                 checked
                                 disabled
-                                aria-label="Lock milestone in Bureauhaus ledger"
+                                aria-label="Lock milestone in Bates ledger"
                                 className="accent-[#2bb3a3]"
                               />
                               <Lock className="h-3 w-3 shrink-0" />
                               <span>
-                                Lock milestone in Bureauhaus ledger (SQLite + SSE
+                                Lock milestone in Bates ledger (SQLite + SSE
                                 + Bayer dither)
                               </span>
                             </label>

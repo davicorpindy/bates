@@ -76,11 +76,11 @@ import {
   type UpsertAgentInput,
   type UpsertBoardMetaInput,
   type UpsertDepartmentInput,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   ArtifactStorage,
   SESSION_COOKIE_NAME,
-  createBureauhausServer,
+  createBatesServer,
   createSessionCookieValue,
   formatSessionCookieHeader,
   isLanOrPrivateHostname,
@@ -91,12 +91,12 @@ import {
   validateHostHeader,
   validateOriginHeader,
   verifySessionCookieHeader,
-  type BureauhausServer,
+  type BatesServer,
 } from './index.js';
 
 /**
- * Clean local in-memory Store implementation for testing @bureauhaus/server
- * without coupling to @bureauhaus/core's SqliteStore implementation.
+ * Clean local in-memory Store implementation for testing @bates/server
+ * without coupling to @bates/core's SqliteStore implementation.
  */
 class MemoryServerStore implements Store {
   private boardMeta: BoardMeta | null = null;
@@ -1073,8 +1073,8 @@ function parseSseFrames(chunkText: string): SseFrame[] {
   return frames;
 }
 
-describe('@bureauhaus/server', () => {
-  const servers: BureauhausServer[] = [];
+describe('@bates/server', () => {
+  const servers: BatesServer[] = [];
   const tempDirs: string[] = [];
 
   async function createTestServer(overrides?: {
@@ -1088,16 +1088,16 @@ describe('@bureauhaus/server', () => {
       res: http.ServerResponse,
     ) => Promise<void>;
   }): Promise<{
-    srv: BureauhausServer;
+    srv: BatesServer;
     store: MemoryServerStore;
     port: number;
     token: string;
     artifactsDir: string;
   }> {
-    const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-srv-'));
+    const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-srv-'));
     tempDirs.push(artifactsDir);
     const store = new MemoryServerStore();
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store,
       artifactsDir,
       host: '127.0.0.1',
@@ -1137,12 +1137,12 @@ describe('@bureauhaus/server', () => {
 
   describe('security guards (DNS-rebinding, CSRF, Bearer auth)', () => {
     it('rejects non-loopback bind host unless explicitly allowed', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-bind-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-bind-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
 
       expect(() =>
-        createBureauhausServer({
+        createBatesServer({
           store,
           artifactsDir,
           host: '0.0.0.0',
@@ -1452,10 +1452,10 @@ describe('@bureauhaus/server', () => {
     });
 
     it('supports POST /api/cards/:id/review with bearer auth guard, 200 approve/deny, 403/412 conflicts, and SSE broadcast', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-review-http-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-review-http-'));
       tempDirs.push(artifactsDir);
       const sqliteStore = new SqliteStore(':memory:');
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store: sqliteStore,
         artifactsDir,
         host: '127.0.0.1',
@@ -1608,10 +1608,10 @@ describe('@bureauhaus/server', () => {
     });
 
     it('supports POST /api/cards/:id/release with bearer auth guard, 200 force-release of active/expired leases, 412 OCC, and SSE broadcast', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-release-http-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-release-http-'));
       tempDirs.push(artifactsDir);
       const sqliteStore = new SqliteStore(':memory:');
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store: sqliteStore,
         artifactsDir,
         host: '127.0.0.1',
@@ -1763,14 +1763,14 @@ describe('@bureauhaus/server', () => {
     });
 
     it('supports GET /api/agents?include_offline, POST /api/agents/:id/offline, POST /api/agents/retire-idle, and background idle sweeps', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-agents-http-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-agents-http-'));
       tempDirs.push(artifactsDir);
       let currentTime = new Date('2026-12-16T14:00:00.000Z');
       const sqliteStore = new SqliteStore(':memory:', {
         now: () => currentTime,
         subagentIdleTtlSeconds: 600,
       });
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store: sqliteStore,
         artifactsDir,
         host: '127.0.0.1',
@@ -1922,7 +1922,7 @@ describe('@bureauhaus/server', () => {
 
       // Background sweeper automatically calls sweepIdleAgents and broadcasts agent.offline
       const sweepArtifactsDir = await fs.mkdtemp(
-        path.join(os.tmpdir(), 'bureauhaus-agents-sweep-'),
+        path.join(os.tmpdir(), 'bates-agents-sweep-'),
       );
       tempDirs.push(sweepArtifactsDir);
       const sweepStore = new SqliteStore(':memory:', {
@@ -1940,7 +1940,7 @@ describe('@bureauhaus/server', () => {
         },
         userActor,
       );
-      const sweepSrv = createBureauhausServer({
+      const sweepSrv = createBatesServer({
         store: sweepStore,
         artifactsDir: sweepArtifactsDir,
         host: '127.0.0.1',
@@ -2183,7 +2183,7 @@ describe('@bureauhaus/server', () => {
     });
 
     it('serves index.html, assets/*, SPA route fallback, and rejects ../ & symlink traversal', async () => {
-      const parentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-spa-'));
+      const parentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-spa-'));
       tempDirs.push(parentDir);
 
       const secretFile = path.join(parentDir, 'secret.txt');
@@ -2194,12 +2194,12 @@ describe('@bureauhaus/server', () => {
       await fs.mkdir(assetsDir, { recursive: true });
       await fs.writeFile(
         path.join(staticDir, 'index.html'),
-        '<!doctype html><html><body>Bureauhaus UI</body></html>',
+        '<!doctype html><html><body>Bates UI</body></html>',
         'utf8',
       );
       await fs.writeFile(
         path.join(assetsDir, 'app.js'),
-        'console.log("bureauhaus");',
+        'console.log("bates");',
         'utf8',
       );
       await fs.writeFile(
@@ -2217,14 +2217,14 @@ describe('@bureauhaus/server', () => {
       expect(rootRes.status).toBe(200);
       expect(rootRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
       expect(rootRes.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(await rootRes.text()).toContain('Bureauhaus UI');
+      expect(await rootRes.text()).toContain('Bates UI');
 
       // GET /assets/app.js & /assets/style.css
       const jsRes = await fetch(`${baseUrl}/assets/app.js`);
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
       expect(jsRes.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(await jsRes.text()).toBe('console.log("bureauhaus");');
+      expect(await jsRes.text()).toBe('console.log("bates");');
 
       const cssRes = await fetch(`${baseUrl}/assets/style.css`);
       expect(cssRes.status).toBe(200);
@@ -2236,7 +2236,7 @@ describe('@bureauhaus/server', () => {
       expect(headRes.status).toBe(200);
       expect(headRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
       expect(headRes.headers.get('content-length')).toBe(
-        String(Buffer.byteLength('console.log("bureauhaus");', 'utf8')),
+        String(Buffer.byteLength('console.log("bates");', 'utf8')),
       );
       expect(await headRes.text()).toBe('');
 
@@ -2244,7 +2244,7 @@ describe('@bureauhaus/server', () => {
       const spaRes = await fetch(`${baseUrl}/cards/t_007`);
       expect(spaRes.status).toBe(200);
       expect(spaRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
-      expect(await spaRes.text()).toContain('Bureauhaus UI');
+      expect(await spaRes.text()).toContain('Bates UI');
 
       // Missing asset with extension -> 404 NOT_FOUND JSON (not index.html)
       const missingAssetRes = await fetch(`${baseUrl}/assets/missing.js`);
@@ -2694,7 +2694,7 @@ describe('@bureauhaus/server', () => {
     it('supports POST /api/releases/:id/dry-run (Bearer + 404 + plan) and executes opt-in actions on POST /api/releases/:id/ship', async () => {
       const execFileAsync = promisify(execFile);
       const repoDir = await fs.mkdtemp(
-        path.join(os.tmpdir(), 'bureauhaus-srv-rel-'),
+        path.join(os.tmpdir(), 'bates-srv-rel-'),
       );
       tempDirs.push(repoDir);
 
@@ -2852,10 +2852,10 @@ describe('@bureauhaus/server', () => {
 
   describe('Health update hook & SSE hello server_version', () => {
     it('includes update status on GET /api/health and emits SSE hello when version is set', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-srv-ver-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-srv-ver-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store,
         artifactsDir,
         host: '127.0.0.1',
@@ -2865,7 +2865,7 @@ describe('@bureauhaus/server', () => {
           current_version: '0.6.0',
           latest_version: '0.7.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.7.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.7.0',
           checked_at: '2026-12-14T00:00:00.000Z',
           source: 'cache',
         }),
@@ -2884,7 +2884,7 @@ describe('@bureauhaus/server', () => {
           current_version: '0.6.0',
           latest_version: '0.7.0',
           update_available: true,
-          release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.7.0',
+          release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.7.0',
           checked_at: '2026-12-14T00:00:00.000Z',
           source: 'cache',
         },
@@ -2918,16 +2918,16 @@ describe('@bureauhaus/server', () => {
 
   describe('Work-hours metrics (GET /api/metrics/work-hours) & recent events backfill', () => {
     it('returns filtered work-hours metrics with summary totals from SqliteStore', async () => {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-metrics-'));
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-metrics-'));
       tempDirs.push(dir);
-      const dbPath = path.join(dir, 'bureauhaus.db');
+      const dbPath = path.join(dir, 'bates.db');
       const artifactsDir = path.join(dir, 'artifacts');
 
       const sqliteStore = new SqliteStore(dbPath, {
         dag_engine: new DefaultDagEngine(),
         receipt_verifier: new GitReceiptVerifier(),
       });
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store: sqliteStore,
         artifactsDir,
         host: '127.0.0.1',
@@ -3138,11 +3138,11 @@ describe('@bureauhaus/server', () => {
       expect(resolveStaticUiBuildId(undefined)).toBeUndefined();
       expect(resolveStaticUiBuildId('')).toBeUndefined();
 
-      const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-empty-ui-'));
+      const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-empty-ui-'));
       tempDirs.push(emptyDir);
       expect(resolveStaticUiBuildId(emptyDir)).toBeUndefined();
 
-      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-ui-id-'));
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-ui-id-'));
       tempDirs.push(staticDir);
       const html = '<!doctype html><html><body>UI build v1</body></html>';
       await fs.writeFile(path.join(staticDir, 'index.html'), html, 'utf8');
@@ -3154,10 +3154,10 @@ describe('@bureauhaus/server', () => {
         .slice(0, 16);
       expect(resolveStaticUiBuildId(staticDir)).toBe(expectedBuildId);
 
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-ui-art-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-ui-art-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store,
         artifactsDir,
         host: '127.0.0.1',
@@ -3204,7 +3204,7 @@ describe('@bureauhaus/server', () => {
     it('requires bearer auth on POST /api/system/shutdown, broadcasts server.restarting, and invokes onShutdown once', async () => {
       expect(requiresBearerAuth('POST', '/api/system/shutdown')).toBe(true);
 
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-shutdown-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-shutdown-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
 
@@ -3214,7 +3214,7 @@ describe('@bureauhaus/server', () => {
         resolveShutdown = resolve;
       });
 
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store,
         artifactsDir,
         host: '127.0.0.1',
@@ -3396,7 +3396,7 @@ describe('@bureauhaus/server', () => {
     });
 
     it('supports 0.0.0.0 binding with allowedHosts, suppresses token bootstrap for remote/proxied HTML and local-token, and reports hosted health', async () => {
-      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-hosted-spa-'));
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-hosted-spa-'));
       tempDirs.push(staticDir);
       await fs.writeFile(
         path.join(staticDir, 'index.html'),
@@ -3404,10 +3404,10 @@ describe('@bureauhaus/server', () => {
         'utf8',
       );
 
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-hosted-art-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-hosted-art-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store,
         artifactsDir,
         host: '0.0.0.0',
@@ -3494,7 +3494,7 @@ describe('@bureauhaus/server', () => {
       });
       expect(localHtmlRes.statusCode).toBe(200);
       expect(localHtmlRes.body.toString('utf8')).toContain(
-        '<meta name="bureauhaus-token" content="hosted-secret-token">',
+        '<meta name="bates-token" content="hosted-secret-token">',
       );
 
       // Proxied GET / (even via 127.0.0.1 with Host: 127.0.0.1) MUST NOT inject token meta
@@ -3509,7 +3509,7 @@ describe('@bureauhaus/server', () => {
         },
       });
       expect(proxiedLoopbackHtmlRes.statusCode).toBe(200);
-      expect(proxiedLoopbackHtmlRes.body.toString('utf8')).not.toContain('bureauhaus-token');
+      expect(proxiedLoopbackHtmlRes.body.toString('utf8')).not.toContain('bates-token');
       expect(proxiedLoopbackHtmlRes.body.toString('utf8')).not.toContain('hosted-secret-token');
 
       // Remote Host GET / MUST NOT inject token meta
@@ -3520,7 +3520,7 @@ describe('@bureauhaus/server', () => {
         headers: { Host: 'board.example.com' },
       });
       expect(remoteHostHtmlRes.statusCode).toBe(200);
-      expect(remoteHostHtmlRes.body.toString('utf8')).not.toContain('bureauhaus-token');
+      expect(remoteHostHtmlRes.body.toString('utf8')).not.toContain('bates-token');
       expect(remoteHostHtmlRes.body.toString('utf8')).not.toContain('hosted-secret-token');
 
       // Proxied GET /api/auth/local-token returns 403 and never leaks token
@@ -3538,10 +3538,10 @@ describe('@bureauhaus/server', () => {
     });
 
     it('enforces requireAuthRead with HttpOnly session cookies for reads/SSE while keeping mutations and /mcp strictly Bearer-only', async () => {
-      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-authread-art-'));
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-authread-art-'));
       tempDirs.push(artifactsDir);
       const store = new MemoryServerStore();
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store,
         artifactsDir,
         host: '127.0.0.1',
@@ -3670,7 +3670,7 @@ describe('@bureauhaus/server', () => {
     });
 
     it('allows mapped external Host ports in hosted Docker/proxy mode without injecting bootstrap tokens, while default loopback rejects mismatched ports', async () => {
-      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-mapped-port-spa-'));
+      const staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-mapped-port-spa-'));
       tempDirs.push(staticDir);
       await fs.writeFile(
         path.join(staticDir, 'index.html'),
@@ -3679,10 +3679,10 @@ describe('@bureauhaus/server', () => {
       );
 
       const hostedArtifactsDir = await fs.mkdtemp(
-        path.join(os.tmpdir(), 'bureauhaus-mapped-port-hosted-'),
+        path.join(os.tmpdir(), 'bates-mapped-port-hosted-'),
       );
       tempDirs.push(hostedArtifactsDir);
-      const hostedSrv = createBureauhausServer({
+      const hostedSrv = createBatesServer({
         store: new MemoryServerStore(),
         artifactsDir: hostedArtifactsDir,
         host: '0.0.0.0',
@@ -3712,7 +3712,7 @@ describe('@bureauhaus/server', () => {
         });
         expect(htmlRes.statusCode).toBe(200);
         const html = htmlRes.body.toString('utf8');
-        expect(html).not.toContain('<meta name="bureauhaus-token"');
+        expect(html).not.toContain('<meta name="bates-token"');
         expect(html).not.toContain('mapped-port-secret');
       }
 
@@ -3734,10 +3734,10 @@ describe('@bureauhaus/server', () => {
       expect(evilMappedRes.statusCode).toBe(403);
 
       const localArtifactsDir = await fs.mkdtemp(
-        path.join(os.tmpdir(), 'bureauhaus-mapped-port-local-'),
+        path.join(os.tmpdir(), 'bates-mapped-port-local-'),
       );
       tempDirs.push(localArtifactsDir);
-      const localSrv = createBureauhausServer({
+      const localSrv = createBatesServer({
         store: new MemoryServerStore(),
         artifactsDir: localArtifactsDir,
         host: '127.0.0.1',
@@ -3757,14 +3757,14 @@ describe('@bureauhaus/server', () => {
     });
 
     it('serves GET /api/projects/discover and protects it with requireAuthRead alongside /api/projects', async () => {
-      const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-discover-http-'));
+      const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-discover-http-'));
       tempDirs.push(baseDir);
       const wsRoot = path.join(baseDir, 'workspaces');
       const repoOne = path.join(wsRoot, 'repo-one');
       await fs.mkdir(path.join(repoOne, '.git'), { recursive: true });
       const artifactsDir = path.join(baseDir, 'artifacts');
 
-      const srv = createBureauhausServer({
+      const srv = createBatesServer({
         store: new MemoryServerStore(),
         artifactsDir,
         host: '127.0.0.1',
@@ -3794,7 +3794,7 @@ describe('@bureauhaus/server', () => {
             name: 'repo-one',
             already_registered: false,
             existing_project_id: null,
-            has_bureauhaus_db: false,
+            has_bates_db: false,
           },
         ],
       });

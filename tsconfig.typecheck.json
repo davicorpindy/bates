@@ -3,7 +3,7 @@
   "compilerOptions": {
     "composite": false,
     "incremental": true,
-    "tsBuildInfoFile": "./node_modules/.cache/bureauhaus/tsconfig.typecheck.tsbuildinfo",
+    "tsBuildInfoFile": "./node_modules/.cache/bates/tsconfig.typecheck.tsbuildinfo",
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,
@@ -12,14 +12,14 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "baseUrl": ".",
     "paths": {
-      "@bureauhaus/core": ["./packages/core/src/index.ts"],
-      "@bureauhaus/export": ["./packages/export/src/index.ts"],
-      "@bureauhaus/policy": ["./packages/policy/src/index.ts"],
-      "@bureauhaus/release": ["./packages/release/src/index.ts"],
-      "@bureauhaus/mcp": ["./packages/mcp/src/index.ts"],
-      "@bureauhaus/server": ["./packages/server/src/index.ts"],
-      "@bureauhaus/web": ["./packages/web/src/index.ts"],
-      "@bureauhaus/cli": ["./packages/cli/src/index.ts"]
+      "@bates/core": ["./packages/core/src/index.ts"],
+      "@bates/export": ["./packages/export/src/index.ts"],
+      "@bates/policy": ["./packages/policy/src/index.ts"],
+      "@bates/release": ["./packages/release/src/index.ts"],
+      "@bates/mcp": ["./packages/mcp/src/index.ts"],
+      "@bates/server": ["./packages/server/src/index.ts"],
+      "@bates/web": ["./packages/web/src/index.ts"],
+      "@bates/cli": ["./packages/cli/src/index.ts"]
     }
   },
   "include": [

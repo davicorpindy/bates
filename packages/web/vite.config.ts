@@ -13,7 +13,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@bureauhaus/core': path.resolve(packageDir, '../core/src/index.ts'),
+      '@bates/core': path.resolve(packageDir, '../core/src/index.ts'),
     },
   },
   build: {

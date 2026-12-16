@@ -1,15 +1,15 @@
 import {
   DefaultDagEngine,
   SqliteStore,
-  isBureauhausError,
+  isBatesError,
   type ActorContext,
   type ErrorCode,
   type ReceiptVerifier,
   type SemverBump,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  BUREAUHAUS_RELEASE_VERSION,
+  BATES_RELEASE_VERSION,
   bumpSemver,
   confirmAndShipRelease,
   emitChangesetMarkdown,
@@ -62,8 +62,8 @@ async function expectErrorCode(
   } catch (error) {
     caught = error;
   }
-  expect(isBureauhausError(caught)).toBe(true);
-  if (isBureauhausError(caught)) {
+  expect(isBatesError(caught)).toBe(true);
+  if (isBatesError(caught)) {
     expect(caught.code).toBe(expectedCode);
   }
 }
@@ -146,9 +146,9 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/release', () => {
+describe('@bates/release', () => {
   it('exports package version aligned with core', () => {
-    expect(BUREAUHAUS_RELEASE_VERSION).toBe('0.1.0-dev');
+    expect(BATES_RELEASE_VERSION).toBe('0.1.0-dev');
   });
 
   describe('parseSemver & bumpSemver (Smart SemVer 2.0.0)', () => {
@@ -496,8 +496,8 @@ describe('@bureauhaus/release', () => {
       );
 
       const pkgListA = [
-        { path: 'packages/release', packageName: '@bureauhaus/release' },
-        { path: 'packages/core', packageName: '@bureauhaus/core' },
+        { path: 'packages/release', packageName: '@bates/release' },
+        { path: 'packages/core', packageName: '@bates/core' },
       ];
       const pkgListB = [...pkgListA].reverse();
 
@@ -524,7 +524,7 @@ describe('@bureauhaus/release', () => {
         'packages/release',
       ]);
       expect(parsedConfig.packages['packages/release']?.['package-name']).toBe(
-        '@bureauhaus/release',
+        '@bates/release',
       );
       // Uses highest shipped release version (0.2.0) rather than proposed (0.3.0)
       expect(parsedManifest).toEqual({
@@ -554,10 +554,10 @@ describe('@bureauhaus/release', () => {
 
       expect(getChangesetFilename(card.id)).toBe('.changeset/t_019.md');
 
-      const md1 = emitChangesetMarkdown(card, receipt, '@bureauhaus/release');
-      const md2 = emitChangesetMarkdown(card, receipt, '@bureauhaus/release');
+      const md1 = emitChangesetMarkdown(card, receipt, '@bates/release');
+      const md2 = emitChangesetMarkdown(card, receipt, '@bates/release');
       expect(md1).toBe(md2);
-      expect(md1).toContain('---\n"@bureauhaus/release": minor\n---');
+      expect(md1).toContain('---\n"@bates/release": minor\n---');
       expect(md1).toContain('t_019: Implement Release Train engine');
       expect(md1).toContain('[VERIFIED]');
       expect(md1).toContain('deadbee');
@@ -568,7 +568,7 @@ describe('@bureauhaus/release', () => {
 
       // Handles none bump and missing receipt cleanly
       const noneCard = { ...card, semver_bump: 'none' as const };
-      const noneMd = emitChangesetMarkdown(noneCard, null, '@bureauhaus/release');
+      const noneMd = emitChangesetMarkdown(noneCard, null, '@bates/release');
       expect(noneMd).toContain('---\n---');
       expect(noneMd).toContain('[UNVERIFIED — no receipt recorded]');
     });

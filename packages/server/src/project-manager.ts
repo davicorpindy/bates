@@ -10,8 +10,10 @@ import {
   inferProjectName,
   loadPathMappingsFromEnv,
   loadProjectsRegistry,
+  readBatesEnv,
   registerProject,
   renameProject as renameProjectInRegistry,
+  resolveProjectLocalPaths,
   setActiveProject,
   translateHostToContainerPath,
   unregisterProject,
@@ -23,14 +25,14 @@ import {
   type ProjectsRegistry,
   type RemoteGitConfig,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   DefaultPolicyEvaluator,
   DecisionLifecycleService,
   detectAgentInstructionTargets,
   resolveProjectRootFromInput,
   syncHarnessInstructionFiles,
-} from '@bureauhaus/policy';
+} from '@bates/policy';
 import { ArtifactStorage } from './artifacts.js';
 import { SseHub } from './sse.js';
 
@@ -122,7 +124,7 @@ export interface DiscoveredWorkspaceCandidate {
   name: string;
   already_registered: boolean;
   existing_project_id: string | null;
-  has_bureauhaus_db: boolean;
+  has_bates_db: boolean;
 }
 
 export interface WorkspaceDiscoveryResult {
@@ -189,8 +191,8 @@ function parseWorkspaceRootsEnv(raw: string | undefined): string[] | undefined {
 }
 
 /**
- * Discovers Git repositories under configured workspace roots (`BUREAUHAUS_WORKSPACES_ROOTS`
- * or `/workspaces` when present) at shallow depth `<= 2`, matching them against `registry`.
+ * Discovers Git repositories under configured workspace roots (`BATES_WORKSPACES_ROOTS`
+ * with `BUREAUHAUS_WORKSPACES_ROOTS` fallback, or `/workspaces` when present) at shallow depth `<= 2`, matching them against `registry`.
  */
 export async function discoverWorkspaceProjects(
   roots?: string[],
@@ -206,7 +208,9 @@ export async function discoverWorkspaceProjects(
               .map((root) => path.resolve(root)),
           ),
         )
-      : (parseWorkspaceRootsEnv(process.env.BUREAUHAUS_WORKSPACES_ROOTS) ?? [
+      : (parseWorkspaceRootsEnv(
+          readBatesEnv('BATES_WORKSPACES_ROOTS', 'BUREAUHAUS_WORKSPACES_ROOTS'),
+        ) ?? [
           DEFAULT_WORKSPACES_ROOT,
         ]);
 
@@ -285,15 +289,15 @@ export async function discoverWorkspaceProjects(
   const candidates: DiscoveredWorkspaceCandidate[] = [];
   for (const repoPath of discoveredPaths) {
     const existing = registeredByPath.get(repoPath);
-    const hasBureauhausDb = await isFileSafe(
-      path.join(repoPath, '.bureauhaus', 'bureauhaus.db'),
-    );
+    const hasBatesDb =
+      (await isFileSafe(path.join(repoPath, '.bates', 'bates.db'))) ||
+      (await isFileSafe(path.join(repoPath, '.bureauhaus', 'bureauhaus.db')));
     candidates.push({
       repo_path: repoPath,
       name: existing?.name ?? inferProjectName(repoPath),
       already_registered: existing !== undefined,
       existing_project_id: existing?.id ?? null,
-      has_bureauhaus_db: hasBureauhausDb,
+      has_bates_db: hasBatesDb,
     });
   }
 
@@ -346,13 +350,15 @@ function resolveProjectVerifierOptions(options: {
   const attestationSecret =
     options.attestationSecret !== undefined
       ? normalizeOptional(options.attestationSecret)
-      : normalizeOptional(process.env.BUREAUHAUS_ATTESTATION_SECRET);
+      : normalizeOptional(
+          readBatesEnv('BATES_ATTESTATION_SECRET', 'BUREAUHAUS_ATTESTATION_SECRET'),
+        );
   const mirrorsDir =
     normalizeOptional(options.remoteGit?.mirrorsDir) ??
-    normalizeOptional(process.env.BUREAUHAUS_MIRRORS_DIR);
+    normalizeOptional(readBatesEnv('BATES_MIRRORS_DIR', 'BUREAUHAUS_MIRRORS_DIR'));
   const githubToken =
     normalizeOptional(options.remoteGit?.githubToken) ??
-    normalizeOptional(process.env.BUREAUHAUS_GITHUB_TOKEN) ??
+    normalizeOptional(readBatesEnv('BATES_GITHUB_TOKEN', 'BUREAUHAUS_GITHUB_TOKEN')) ??
     normalizeOptional(process.env.GITHUB_TOKEN);
 
   const remoteGit: RemoteGitConfig | undefined =
@@ -391,7 +397,7 @@ function openSqliteProjectStore(
 }
 
 function extractHeaderProjectId(req: IncomingMessage): string | undefined {
-  const raw = req.headers['x-bureauhaus-project'];
+  const raw = req.headers['x-bates-project'] ?? req.headers['x-bureauhaus-project'];
   const first = Array.isArray(raw) ? raw[0] : raw;
   return normalizeOptional(first);
 }
@@ -509,7 +515,7 @@ export class ProjectStoreManager {
       explicitDbPath !== undefined
         ? path.resolve(explicitDbPath)
         : defaultRepoPath.length > 0
-          ? path.join(defaultRepoPath, '.bureauhaus', 'bureauhaus.db')
+          ? resolveProjectLocalPaths(defaultRepoPath).dbPath
           : '';
     const defaultArtifactsDir = path.resolve(options.artifactsDir);
 
@@ -1066,19 +1072,20 @@ export class ProjectStoreManager {
       );
     }
 
+    const defaultLocal = resolveProjectLocalPaths(resolvedRepoPath);
     const dbPath =
       normalizeOptional(input.db_path) !== undefined
         ? path.resolve(input.db_path!.trim())
-        : path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
+        : defaultLocal.dbPath;
     const artifactsDir =
       normalizeOptional(input.artifacts_dir) !== undefined
         ? path.resolve(input.artifacts_dir!.trim())
-        : path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
+        : defaultLocal.artifactsDir;
 
     const dbExists = fsSync.existsSync(dbPath);
     if (!dbExists && input.auto_init === false) {
       throw errors.validation(
-        `Bureauhaus database does not exist at "${dbPath}" and auto_init is false`,
+        `Bates database does not exist at "${dbPath}" and auto_init is false`,
         { db_path: dbPath },
       );
     }

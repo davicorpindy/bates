@@ -6,7 +6,7 @@
  * Original Apache-2.0 procedural art system for Bureauhaus Studio.
  */
 
-import type { AgentIdentity, AvatarConfig } from '@bureauhaus/core';
+import type { AgentIdentity, AvatarConfig } from '@bates/core';
 import {
   STUDIO_PALETTE,
   type StudioDepartmentId,
@@ -284,7 +284,7 @@ export function composeAvatarConfig(
   agentId: string,
   overrides: ComposeAvatarOverrides = {},
 ): ResolvedAvatarConfig {
-  const seed = agentId.trim().length > 0 ? agentId.trim() : 'bureauhaus-agent';
+  const seed = agentId.trim().length > 0 ? agentId.trim() : 'bates-agent';
   const rng = createMulberry32(fnv1a32(seed));
 
   const rolledSkin = pickFromTuple(SKIN_TONE_IDS, rng);

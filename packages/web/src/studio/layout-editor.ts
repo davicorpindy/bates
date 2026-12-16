@@ -3,7 +3,7 @@
  * validation, canonical key-sorted JSON export, and fail-closed import.
  */
 
-import type { RoomZone } from '@bureauhaus/core';
+import type { RoomZone } from '@bates/core';
 import { isStudioDepartmentId } from './palette.js';
 import {
   PROP_CATALOG,

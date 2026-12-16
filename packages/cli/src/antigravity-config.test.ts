@@ -16,7 +16,7 @@ import {
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-cfg-test-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-cfg-test-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -27,7 +27,7 @@ afterEach(async () => {
   );
 });
 
-describe('@bureauhaus/cli antigravity-config generator', () => {
+describe('@bates/cli antigravity-config generator', () => {
   it('generates Antigravity mcp_config.json using serverUrl and Bearer header when serverUrl is provided', () => {
     const raw = generateClientMcpConfig('antigravity', {
       serverUrl: 'http://127.0.0.1:8767/mcp',
@@ -36,7 +36,7 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
 
     const parsed = JSON.parse(raw) as {
       mcpServers: {
-        bureauhaus: {
+        bates: {
           serverUrl?: string;
           url?: string;
           httpUrl?: string;
@@ -45,100 +45,100 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
       };
     };
 
-    expect(parsed.mcpServers.bureauhaus).toEqual({
+    expect(parsed.mcpServers.bates).toEqual({
       serverUrl: 'http://127.0.0.1:8767/mcp',
       headers: {
         Authorization: 'Bearer secret-token-abc',
       },
     });
-    expect(parsed.mcpServers.bureauhaus.url).toBeUndefined();
-    expect(parsed.mcpServers.bureauhaus.httpUrl).toBeUndefined();
+    expect(parsed.mcpServers.bates.url).toBeUndefined();
+    expect(parsed.mcpServers.bates.httpUrl).toBeUndefined();
   });
 
   it('defaults Antigravity to stdio mcp when serverUrl is omitted', () => {
     const defaultRaw = generateClientMcpConfig('antigravity', {});
     const defaultParsed = JSON.parse(defaultRaw) as {
-      mcpServers: { bureauhaus: { command?: string; args?: string[]; serverUrl?: string } };
+      mcpServers: { bates: { command?: string; args?: string[]; serverUrl?: string } };
     };
-    expect(defaultParsed.mcpServers.bureauhaus).toEqual({
-      command: 'bureauhaus',
+    expect(defaultParsed.mcpServers.bates).toEqual({
+      command: 'bates',
       args: ['mcp'],
     });
-    expect(defaultParsed.mcpServers.bureauhaus.serverUrl).toBeUndefined();
+    expect(defaultParsed.mcpServers.bates.serverUrl).toBeUndefined();
 
     const stdioRaw = generateClientMcpConfig('antigravity', {
-      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+      dbPath: '/repo/.bates/bates.db',
       repoPath: '/repo',
     });
     const stdioParsed = JSON.parse(stdioRaw) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(stdioParsed.mcpServers.bureauhaus).toEqual({
-      command: 'bureauhaus',
-      args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db', '--repo', '/repo'],
+    expect(stdioParsed.mcpServers.bates).toEqual({
+      command: 'bates',
+      args: ['mcp', '--db', '/repo/.bates/bates.db', '--repo', '/repo'],
     });
   });
 
   it('supports cliEntryPath, command override, omitted dbPath, and custom serverName', () => {
     const cliEntryRaw = generateClientMcpConfig('antigravity', {
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       repoPath: '/repo',
-      serverName: 'bureauhaus-clovis',
+      serverName: 'bates-clovis',
     });
     const cliEntryParsed = JSON.parse(cliEntryRaw) as {
       mcpServers: Record<string, { command: string; args: string[] }>;
     };
-    expect(cliEntryParsed.mcpServers['bureauhaus-clovis']).toEqual({
+    expect(cliEntryParsed.mcpServers['bates-clovis']).toEqual({
       command: 'node',
-      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--repo', '/repo'],
+      args: ['/opt/bates/dist/index.js', 'mcp', '--repo', '/repo'],
     });
 
     const overrideCommandRaw = generateClientMcpConfig('claude', {
-      command: '/usr/local/bin/bureauhaus',
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
-      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+      command: '/usr/local/bin/bates',
+      cliEntryPath: '/opt/bates/dist/index.js',
+      dbPath: '/repo/.bates/bates.db',
     });
     const overrideParsed = JSON.parse(overrideCommandRaw) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(overrideParsed.mcpServers.bureauhaus).toEqual({
-      command: '/usr/local/bin/bureauhaus',
-      args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db'],
+    expect(overrideParsed.mcpServers.bates).toEqual({
+      command: '/usr/local/bin/bates',
+      args: ['mcp', '--db', '/repo/.bates/bates.db'],
     });
 
     const codexCliEntryToml = generateClientMcpConfig('codex', {
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
     });
     const codexCliEntryParsed = parseToml(codexCliEntryToml) as {
-      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+      mcp_servers: { bates: { command: string; args: string[] } };
     };
-    expect(codexCliEntryParsed.mcp_servers.bureauhaus).toEqual({
+    expect(codexCliEntryParsed.mcp_servers.bates).toEqual({
       command: 'node',
-      args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+      args: ['/opt/bates/dist/index.js', 'mcp'],
     });
 
     expect(
       buildClientMcpServerEntry('gemini', {
-        cliEntryPath: '/opt/bureauhaus/dist/index.js',
+        cliEntryPath: '/opt/bates/dist/index.js',
         dbPath: '/tmp/bh.db',
       }),
     ).toEqual({
       command: 'node',
-      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--db', '/tmp/bh.db'],
+      args: ['/opt/bates/dist/index.js', 'mcp', '--db', '/tmp/bh.db'],
     });
   });
 
   it('generates Claude JSON for both stdio and remote HTTP variants', () => {
     const stdioRaw = generateClientMcpConfig('claude', {
-      dbPath: '/work/.bureauhaus/bureauhaus.db',
+      dbPath: '/work/.bates/bates.db',
       repoPath: '/work',
     });
     const stdioParsed = JSON.parse(stdioRaw) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(stdioParsed.mcpServers.bureauhaus).toEqual({
-      command: 'bureauhaus',
-      args: ['mcp', '--db', '/work/.bureauhaus/bureauhaus.db', '--repo', '/work'],
+    expect(stdioParsed.mcpServers.bates).toEqual({
+      command: 'bates',
+      args: ['mcp', '--db', '/work/.bates/bates.db', '--repo', '/work'],
     });
 
     const httpRaw = generateClientMcpConfig('claude', {
@@ -147,14 +147,14 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
     const httpParsed = JSON.parse(httpRaw) as {
       mcpServers: {
-        bureauhaus: {
+        bates: {
           type: string;
           url: string;
           headers: Record<string, string>;
         };
       };
     };
-    expect(httpParsed.mcpServers.bureauhaus).toEqual({
+    expect(httpParsed.mcpServers.bates).toEqual({
       type: 'http',
       url: 'http://127.0.0.1:8767/mcp',
       headers: {
@@ -168,10 +168,10 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
       dbPath: '/tmp/bh.db',
     });
     const stdioParsed = JSON.parse(stdioRaw) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(stdioParsed.mcpServers.bureauhaus).toEqual({
-      command: 'bureauhaus',
+    expect(stdioParsed.mcpServers.bates).toEqual({
+      command: 'bates',
       args: ['mcp', '--db', '/tmp/bh.db'],
     });
 
@@ -181,13 +181,13 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
     const httpParsed = JSON.parse(httpRaw) as {
       mcpServers: {
-        bureauhaus: {
+        bates: {
           httpUrl: string;
           headers: Record<string, string>;
         };
       };
     };
-    expect(httpParsed.mcpServers.bureauhaus).toEqual({
+    expect(httpParsed.mcpServers.bates).toEqual({
       httpUrl: 'http://127.0.0.1:8767/mcp',
       headers: {
         Authorization: 'Bearer gem-tok',
@@ -197,19 +197,19 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
 
   it('generates Codex TOML parseable by smol-toml for stdio and remote HTTP variants', () => {
     const stdioToml = generateClientMcpConfig('codex', {
-      dbPath: '/workspace/.bureauhaus/bureauhaus.db',
+      dbPath: '/workspace/.bates/bates.db',
       repoPath: '/workspace',
     });
-    expect(stdioToml).toContain('[mcp_servers.bureauhaus]');
+    expect(stdioToml).toContain('[mcp_servers.bates]');
     const stdioParsed = parseToml(stdioToml) as {
-      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+      mcp_servers: { bates: { command: string; args: string[] } };
     };
-    expect(stdioParsed.mcp_servers.bureauhaus).toEqual({
-      command: 'bureauhaus',
+    expect(stdioParsed.mcp_servers.bates).toEqual({
+      command: 'bates',
       args: [
         'mcp',
         '--db',
-        '/workspace/.bureauhaus/bureauhaus.db',
+        '/workspace/.bates/bates.db',
         '--repo',
         '/workspace',
       ],
@@ -221,13 +221,13 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
     const httpWithTokenParsed = parseToml(httpWithTokenToml) as {
       mcp_servers: {
-        bureauhaus: {
+        bates: {
           url: string;
           http_headers: Record<string, string>;
         };
       };
     };
-    expect(httpWithTokenParsed.mcp_servers.bureauhaus).toEqual({
+    expect(httpWithTokenParsed.mcp_servers.bates).toEqual({
       url: 'http://127.0.0.1:8767/mcp',
       http_headers: {
         Authorization: 'Bearer codex-tok',
@@ -239,15 +239,15 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
     const httpEnvParsed = parseToml(httpEnvToml) as {
       mcp_servers: {
-        bureauhaus: {
+        bates: {
           url: string;
           bearer_token_env_var: string;
         };
       };
     };
-    expect(httpEnvParsed.mcp_servers.bureauhaus).toEqual({
+    expect(httpEnvParsed.mcp_servers.bates).toEqual({
       url: 'http://127.0.0.1:8767/mcp',
-      bearer_token_env_var: 'BUREAUHAUS_TOKEN',
+      bearer_token_env_var: 'BATES_TOKEN',
     });
   });
 
@@ -332,14 +332,14 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
       });
       if (testCase.client === 'codex') {
         const parsed = parseToml(raw) as {
-          mcp_servers: { bureauhaus: Record<string, unknown> };
+          mcp_servers: { bates: Record<string, unknown> };
         };
-        expect(parsed.mcp_servers.bureauhaus).toEqual(testCase.expected);
+        expect(parsed.mcp_servers.bates).toEqual(testCase.expected);
       } else {
         const parsed = JSON.parse(raw) as {
-          mcpServers: { bureauhaus: Record<string, unknown> };
+          mcpServers: { bates: Record<string, unknown> };
         };
-        expect(parsed.mcpServers.bureauhaus).toEqual(testCase.expected);
+        expect(parsed.mcpServers.bates).toEqual(testCase.expected);
       }
     }
 
@@ -351,8 +351,8 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
         serverUrl: 'http://192.168.1.50:8767',
         bearerToken: lanToken,
       }),
-    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
-    expect(lanAntigravity.mcpServers.bureauhaus).toEqual({
+    ) as { mcpServers: { bates: Record<string, unknown> } };
+    expect(lanAntigravity.mcpServers.bates).toEqual({
       serverUrl: lanUrl,
       headers: { Authorization: `Bearer ${lanToken}` },
     });
@@ -362,8 +362,8 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
         serverUrl: lanUrl,
         bearerToken: lanToken,
       }),
-    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
-    expect(lanClaude.mcpServers.bureauhaus).toEqual({
+    ) as { mcpServers: { bates: Record<string, unknown> } };
+    expect(lanClaude.mcpServers.bates).toEqual({
       type: 'http',
       url: lanUrl,
       headers: { Authorization: `Bearer ${lanToken}` },
@@ -374,8 +374,8 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
         serverUrl: `${lanUrl}/`,
         bearerToken: lanToken,
       }),
-    ) as { mcpServers: { bureauhaus: Record<string, unknown> } };
-    expect(lanGemini.mcpServers.bureauhaus).toEqual({
+    ) as { mcpServers: { bates: Record<string, unknown> } };
+    expect(lanGemini.mcpServers.bates).toEqual({
       httpUrl: lanUrl,
       headers: { Authorization: `Bearer ${lanToken}` },
     });
@@ -385,8 +385,8 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
         serverUrl: 'http://192.168.1.50:8767/',
         bearerToken: lanToken,
       }),
-    ) as { mcp_servers: { bureauhaus: Record<string, unknown> } };
-    expect(lanCodex.mcp_servers.bureauhaus).toEqual({
+    ) as { mcp_servers: { bates: Record<string, unknown> } };
+    expect(lanCodex.mcp_servers.bates).toEqual({
       url: lanUrl,
       http_headers: { Authorization: `Bearer ${lanToken}` },
     });
@@ -402,27 +402,27 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
     });
   });
 
-  it('uses nodeExecPath/process.execPath and resolved cliEntryPath on win32 instead of bare bureauhaus', () => {
+  it('uses nodeExecPath/process.execPath and resolved cliEntryPath on win32 instead of bare bates', () => {
     const winNodePath = 'C:\\Program Files\\nodejs\\node.exe';
-    const winCliEntry = 'C:\\Users\\walter\\AppData\\Roaming\\npm\\node_modules\\bureauhaus\\dist\\index.js';
+    const winCliEntry = 'C:\\Users\\walter\\AppData\\Roaming\\npm\\node_modules\\bates\\dist\\index.js';
 
     for (const client of ['antigravity', 'claude', 'gemini'] as const) {
       const raw = generateClientMcpConfig(client, {
         platform: 'win32',
         nodeExecPath: winNodePath,
         cliEntryPath: winCliEntry,
-        dbPath: 'C:\\repo\\.bureauhaus\\bureauhaus.db',
+        dbPath: 'C:\\repo\\.bates\\bates.db',
       });
       const parsed = JSON.parse(raw) as {
-        mcpServers: { bureauhaus: { command: string; args: string[] } };
+        mcpServers: { bates: { command: string; args: string[] } };
       };
-      expect(parsed.mcpServers.bureauhaus).toEqual({
+      expect(parsed.mcpServers.bates).toEqual({
         command: winNodePath,
         args: [
           winCliEntry,
           'mcp',
           '--db',
-          'C:\\repo\\.bureauhaus\\bureauhaus.db',
+          'C:\\repo\\.bates\\bates.db',
         ],
       });
     }
@@ -434,56 +434,56 @@ describe('@bureauhaus/cli antigravity-config generator', () => {
       repoPath: 'C:\\repo',
     });
     const codexWinParsed = parseToml(codexWinToml) as {
-      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+      mcp_servers: { bates: { command: string; args: string[] } };
     };
-    expect(codexWinParsed.mcp_servers.bureauhaus).toEqual({
+    expect(codexWinParsed.mcp_servers.bates).toEqual({
       command: winNodePath,
       args: [winCliEntry, 'mcp', '--repo', 'C:\\repo'],
     });
 
     const defaultWinEntry = buildClientMcpServerEntry('antigravity', {
       platform: 'win32',
-      dbPath: 'C:\\repo\\.bureauhaus\\bureauhaus.db',
+      dbPath: 'C:\\repo\\.bates\\bates.db',
     }) as { command: string; args: string[] };
     expect(defaultWinEntry.command).toBe(process.execPath);
-    expect(defaultWinEntry.command).not.toBe('bureauhaus');
+    expect(defaultWinEntry.command).not.toBe('bates');
     expect(defaultWinEntry.args[0]).toMatch(/index\.js$/);
     expect(defaultWinEntry.args.slice(1)).toEqual([
       'mcp',
       '--db',
-      'C:\\repo\\.bureauhaus\\bureauhaus.db',
+      'C:\\repo\\.bates\\bates.db',
     ]);
 
     const explicitWinCmd = buildClientMcpServerEntry('claude', {
       platform: 'win32',
-      command: 'C:\\tools\\bureauhaus.exe',
+      command: 'C:\\tools\\bates.exe',
       cliEntryPath: winCliEntry,
     }) as { command: string; args: string[] };
     expect(explicitWinCmd).toEqual({
-      command: 'C:\\tools\\bureauhaus.exe',
+      command: 'C:\\tools\\bates.exe',
       args: ['mcp'],
     });
 
     const posixWithEntry = buildClientMcpServerEntry('antigravity', {
       platform: 'linux',
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
     });
     expect(posixWithEntry).toEqual({
       command: 'node',
-      args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+      args: ['/opt/bates/dist/index.js', 'mcp'],
     });
 
     const posixDefault = buildClientMcpServerEntry('antigravity', {
       platform: 'darwin',
     });
     expect(posixDefault).toEqual({
-      command: 'bureauhaus',
+      command: 'bates',
       args: ['mcp'],
     });
   });
 });
 
-describe('@bureauhaus/cli config-writer', () => {
+describe('@bates/cli config-writer', () => {
   it('resolves client config paths under the provided homeDir', () => {
     const homeDir = path.join('/tmp', 'bh-home');
     expect(resolveClientConfigPath('antigravity', homeDir)).toBe(
@@ -505,10 +505,10 @@ describe('@bureauhaus/cli config-writer', () => {
 
     const created = await writeClientMcpConfig('antigravity', {
       homeDir,
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
     });
     expect(created.merged).toBe(false);
-    expect(created.serverName).toBe('bureauhaus');
+    expect(created.serverName).toBe('bates');
     expect(created.path).toBe(
       path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
     );
@@ -518,9 +518,9 @@ describe('@bureauhaus/cli config-writer', () => {
     expect(diskCreated).toBe(created.content);
     expect(JSON.parse(diskCreated)).toEqual({
       mcpServers: {
-        bureauhaus: {
+        bates: {
           command: 'node',
-          args: ['/opt/bureauhaus/dist/index.js', 'mcp'],
+          args: ['/opt/bates/dist/index.js', 'mcp'],
         },
       },
     });
@@ -529,14 +529,14 @@ describe('@bureauhaus/cli config-writer', () => {
     await fs.writeFile(emptyTarget, '', 'utf8');
     const fromEmpty = await writeClientMcpConfig('claude', {
       homeDir,
-      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+      dbPath: '/repo/.bates/bates.db',
     });
     expect(fromEmpty.merged).toBe(false);
     expect(JSON.parse(await fs.readFile(emptyTarget, 'utf8'))).toEqual({
       mcpServers: {
-        bureauhaus: {
-          command: 'bureauhaus',
-          args: ['mcp', '--db', '/repo/.bureauhaus/bureauhaus.db'],
+        bates: {
+          command: 'bates',
+          args: ['mcp', '--db', '/repo/.bates/bates.db'],
         },
       },
     });
@@ -553,11 +553,11 @@ describe('@bureauhaus/cli config-writer', () => {
           theme: 'dark',
           telemetry: { enabled: false },
           mcpServers: {
-            'bureauhaus-clovis': {
+            'bates-clovis': {
               command: 'node',
               args: ['/clovis/index.js', 'mcp'],
             },
-            bureauhaus: {
+            bates: {
               serverUrl: 'http://127.0.0.1:9999/old',
             },
           },
@@ -584,11 +584,11 @@ describe('@bureauhaus/cli config-writer', () => {
       theme: 'dark',
       telemetry: { enabled: false },
       mcpServers: {
-        'bureauhaus-clovis': {
+        'bates-clovis': {
           command: 'node',
           args: ['/clovis/index.js', 'mcp'],
         },
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: ['/app/dist/index.js', 'mcp', '--repo', '/repo'],
         },
@@ -609,8 +609,8 @@ describe('@bureauhaus/cli config-writer', () => {
         'model = "gpt-5"',
         'approval_policy = "on-request"',
         '',
-        '[mcp_servers.bureauhaus-clovis]',
-        'command = "bureauhaus"',
+        '[mcp_servers.bates-clovis]',
+        'command = "bates"',
         'args = ["mcp", "--repo", "/Users/walter/Projects/clovis"]',
         '',
       ].join('\n'),
@@ -620,7 +620,7 @@ describe('@bureauhaus/cli config-writer', () => {
     const result = await writeClientMcpConfig('codex', {
       homeDir,
       cliEntryPath: '/app/dist/index.js',
-      dbPath: '/repo/.bureauhaus/bureauhaus.db',
+      dbPath: '/repo/.bates/bates.db',
     });
 
     expect(result.merged).toBe(true);
@@ -633,17 +633,17 @@ describe('@bureauhaus/cli config-writer', () => {
       model: 'gpt-5',
       approval_policy: 'on-request',
       mcp_servers: {
-        'bureauhaus-clovis': {
-          command: 'bureauhaus',
+        'bates-clovis': {
+          command: 'bates',
           args: ['mcp', '--repo', '/Users/walter/Projects/clovis'],
         },
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: [
             '/app/dist/index.js',
             'mcp',
             '--db',
-            '/repo/.bureauhaus/bureauhaus.db',
+            '/repo/.bates/bates.db',
           ],
         },
       },
@@ -722,7 +722,7 @@ describe('@bureauhaus/cli config-writer', () => {
       existingFlag: true,
       mcpServers: {
         other: { command: 'echo' },
-        bureauhaus: {
+        bates: {
           command: 'C:\\Program Files\\nodejs\\node.exe',
           args: ['C:\\app\\dist\\index.js', 'mcp'],
         },
@@ -747,7 +747,7 @@ describe('@bureauhaus/cli config-writer', () => {
       theme: 'dark',
       mcpServers: {
         alpha: { url: 'http://127.0.0.1:1111' },
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: ['/app/dist/index.js', 'mcp'],
         },
@@ -770,7 +770,7 @@ describe('@bureauhaus/cli config-writer', () => {
     expect(JSON.parse(claudeDisk)).toEqual({
       numStartups: 3,
       mcpServers: {
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: ['/app/dist/index.js', 'mcp'],
         },
@@ -799,7 +799,7 @@ describe('@bureauhaus/cli config-writer', () => {
       model: 'gpt-5',
       mcp_servers: {
         other: { command: 'echo' },
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: ['/app/dist/index.js', 'mcp'],
         },
@@ -817,7 +817,7 @@ describe('@bureauhaus/cli config-writer', () => {
     expect(bomOnlyDisk.startsWith('\uFEFF')).toBe(false);
     expect(JSON.parse(bomOnlyDisk)).toEqual({
       mcpServers: {
-        bureauhaus: {
+        bates: {
           command: 'node',
           args: ['/app/dist/index.js', 'mcp'],
         },
@@ -836,10 +836,10 @@ describe('@bureauhaus/cli config-writer', () => {
         syncPolicy: true,
         attestationSecret: 'sec-123',
       }),
-    ) as { mcpServers: { bureauhaus: { command: string; args: string[] } } };
+    ) as { mcpServers: { bates: { command: string; args: string[] } } };
 
-    expect(antigravityBridge.mcpServers.bureauhaus).toEqual({
-      command: 'bureauhaus',
+    expect(antigravityBridge.mcpServers.bates).toEqual({
+      command: 'bates',
       args: [
         'mcp',
         '--remote',
@@ -863,9 +863,9 @@ describe('@bureauhaus/cli config-writer', () => {
       repoPath: '/work/repo',
     });
     const codexBridge = parseToml(codexBridgeToml) as {
-      mcp_servers: { bureauhaus: { command: string; args: string[] } };
+      mcp_servers: { bates: { command: string; args: string[] } };
     };
-    expect(codexBridge.mcp_servers.bureauhaus).toEqual({
+    expect(codexBridge.mcp_servers.bates).toEqual({
       command: 'node',
       args: [
         '/opt/b8s/dist/index.js',

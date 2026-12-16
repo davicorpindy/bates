@@ -7,6 +7,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isProcessAlive, readServerRuntime } from './server-runtime.js';
 import {
+  LEGACY_LINUX_SERVICE_UNIT,
+  LEGACY_MACOS_SERVICE_LABEL,
+  LEGACY_WINDOWS_TASK_NAME,
   LINUX_SERVICE_UNIT,
   MACOS_SERVICE_LABEL,
   WINDOWS_LAUNCHER_NAME,
@@ -22,7 +25,7 @@ import {
   renderWindowsTaskXml,
   resolveServicePaths,
   resolveWindowsTaskUserId,
-  restartBureauhausRuntime,
+  restartBatesRuntime,
   runServiceCommand,
   type RestartRuntimeResult,
   type ServerRuntimeRecord,
@@ -33,7 +36,7 @@ import {
 
 const tempDirs: string[] = [];
 
-async function makeTempHome(prefix = 'bureauhaus-service-cli-'): Promise<string> {
+async function makeTempHome(prefix = 'bates-service-cli-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -48,30 +51,30 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/cli service-cli templates & paths', () => {
+describe('@bates/cli service-cli templates & paths', () => {
   it('resolves macOS, Linux, and Windows paths and rejects unsupported platforms', () => {
     const darwin = resolveServicePaths({ platform: 'darwin', homeDir: '/Users/alice' });
     expect(darwin.unitPath).toBe(
       `/Users/alice/Library/LaunchAgents/${MACOS_SERVICE_LABEL}.plist`,
     );
-    expect(darwin.stateDir).toBe('/Users/alice/.bureauhaus');
-    expect(darwin.logPath).toBe('/Users/alice/.bureauhaus/logs/bureauhaus.log');
-    expect(darwin.errLogPath).toBe('/Users/alice/.bureauhaus/logs/bureauhaus.err.log');
+    expect(darwin.stateDir).toBe('/Users/alice/.bates');
+    expect(darwin.logPath).toBe('/Users/alice/.bates/logs/bates.log');
+    expect(darwin.errLogPath).toBe('/Users/alice/.bates/logs/bates.err.log');
 
     const linux = resolveServicePaths({ platform: 'linux', homeDir: '/home/alice' });
     expect(linux.unitPath).toBe(`/home/alice/.config/systemd/user/${LINUX_SERVICE_UNIT}`);
-    expect(linux.stateDir).toBe('/home/alice/.bureauhaus');
-    expect(linux.logPath).toBe('/home/alice/.bureauhaus/logs/bureauhaus.log');
-    expect(linux.errLogPath).toBe('/home/alice/.bureauhaus/logs/bureauhaus.err.log');
+    expect(linux.stateDir).toBe('/home/alice/.bates');
+    expect(linux.logPath).toBe('/home/alice/.bates/logs/bates.log');
+    expect(linux.errLogPath).toBe('/home/alice/.bates/logs/bates.err.log');
 
     const win = resolveServicePaths({ platform: 'win32', homeDir: 'C:\\Users\\alice' });
-    expect(win.unitPath).toBe(`C:\\Users\\alice\\.bureauhaus\\service\\${WINDOWS_TASK_XML}`);
+    expect(win.unitPath).toBe(`C:\\Users\\alice\\.bates\\service\\${WINDOWS_TASK_XML}`);
     expect(win.launcherPath).toBe(
-      `C:\\Users\\alice\\.bureauhaus\\service\\${WINDOWS_LAUNCHER_NAME}`,
+      `C:\\Users\\alice\\.bates\\service\\${WINDOWS_LAUNCHER_NAME}`,
     );
-    expect(win.stateDir).toBe('C:\\Users\\alice\\.bureauhaus');
-    expect(win.logPath).toBe('C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log');
-    expect(win.errLogPath).toBe('C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log');
+    expect(win.stateDir).toBe('C:\\Users\\alice\\.bates');
+    expect(win.logPath).toBe('C:\\Users\\alice\\.bates\\logs\\bates.log');
+    expect(win.errLogPath).toBe('C:\\Users\\alice\\.bates\\logs\\bates.err.log');
 
     expect(() =>
       resolveServicePaths({ platform: 'freebsd', homeDir: '/home/alice' }),
@@ -80,13 +83,13 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
 
   it('renders launchd plist with XML escaping, RunAtLoad, KeepAlive, and exact ProgramArguments', () => {
     const plistWithStatic = renderLaunchdPlist({
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       nodeExecPath: '/usr/local/bin/node',
       port: 8767,
       host: '127.0.0.1',
-      dbPath: '/Users/a&b/<db>/"one"/\'two\'/bureauhaus.db',
+      dbPath: '/Users/a&b/<db>/"one"/\'two\'/bates.db',
       artifactsDir: '/Users/a&b/artifacts',
-      staticDir: '/opt/bureauhaus/web/dist-web',
+      staticDir: '/opt/bates/web/dist-web',
       logPath: '/Users/a&b/logs/out.log',
       errLogPath: '/Users/a&b/logs/err.log',
       pathEnv: '/usr/local/bin:/opt/bin&tools',
@@ -97,7 +100,7 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(plistWithStatic).toContain('<key>RunAtLoad</key>\n  <true/>');
     expect(plistWithStatic).toContain('<key>KeepAlive</key>\n  <true/>');
     expect(plistWithStatic).toContain(
-      '<string>/Users/a&amp;b/&lt;db&gt;/&quot;one&quot;/&apos;two&apos;/bureauhaus.db</string>',
+      '<string>/Users/a&amp;b/&lt;db&gt;/&quot;one&quot;/&apos;two&apos;/bates.db</string>',
     );
     expect(plistWithStatic).toContain('<string>/usr/local/bin:/opt/bin&amp;tools</string>');
     expect(plistWithStatic).toContain('<key>WorkingDirectory</key>');
@@ -114,29 +117,29 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     ).map((m) => m[1]);
     expect(extractedArgs).toEqual([
       '/usr/local/bin/node',
-      '/opt/bureauhaus/dist/index.js',
+      '/opt/bates/dist/index.js',
       'serve',
       '--port',
       '8767',
       '--host',
       '127.0.0.1',
       '--db',
-      '/Users/a&amp;b/&lt;db&gt;/&quot;one&quot;/&apos;two&apos;/bureauhaus.db',
+      '/Users/a&amp;b/&lt;db&gt;/&quot;one&quot;/&apos;two&apos;/bates.db',
       '--artifacts',
       '/Users/a&amp;b/artifacts',
       '--static-dir',
-      '/opt/bureauhaus/web/dist-web',
+      '/opt/bates/web/dist-web',
     ]);
 
     const plistWithoutStatic = renderLaunchdPlist({
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       nodeExecPath: '/usr/local/bin/node',
       port: 9001,
       host: '127.0.0.1',
-      dbPath: '/Users/alice/.bureauhaus/bureauhaus.db',
-      artifactsDir: '/Users/alice/.bureauhaus/artifacts',
-      logPath: '/Users/alice/.bureauhaus/logs/bureauhaus.log',
-      errLogPath: '/Users/alice/.bureauhaus/logs/bureauhaus.err.log',
+      dbPath: '/Users/alice/.bates/bates.db',
+      artifactsDir: '/Users/alice/.bates/artifacts',
+      logPath: '/Users/alice/.bates/logs/bates.log',
+      errLogPath: '/Users/alice/.bates/logs/bates.err.log',
       pathEnv: '/usr/bin:/bin',
     });
     expect(plistWithoutStatic).not.toContain('--static-dir');
@@ -144,21 +147,21 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
 
   it('renders systemd unit with [Unit], [Service], [Install], ExecStart, Restart=always, and WantedBy=default.target', () => {
     const unit = renderSystemdUnit({
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       nodeExecPath: '/usr/bin/node',
       port: 8767,
       host: '127.0.0.1',
-      dbPath: '/home/alice/my board/bureauhaus.db',
-      artifactsDir: '/home/alice/.bureauhaus/artifacts',
-      staticDir: '/opt/bureauhaus/packages/web/dist-web',
-      logPath: '/home/alice/.bureauhaus/logs/bureauhaus.log',
+      dbPath: '/home/alice/my board/bates.db',
+      artifactsDir: '/home/alice/.bates/artifacts',
+      staticDir: '/opt/bates/packages/web/dist-web',
+      logPath: '/home/alice/.bates/logs/bates.log',
       pathEnv: '/usr/local/bin:/usr/bin',
     });
 
     expect(unit).toContain('[Unit]');
     expect(unit).toContain('[Service]');
     expect(unit).toContain(
-      'ExecStart=/usr/bin/node /opt/bureauhaus/dist/index.js serve --port 8767 --host 127.0.0.1 --db "/home/alice/my board/bureauhaus.db" --artifacts /home/alice/.bureauhaus/artifacts --static-dir /opt/bureauhaus/packages/web/dist-web',
+      'ExecStart=/usr/bin/node /opt/bates/dist/index.js serve --port 8767 --host 127.0.0.1 --db "/home/alice/my board/bates.db" --artifacts /home/alice/.bates/artifacts --static-dir /opt/bates/packages/web/dist-web',
     );
     expect(unit).toContain('Restart=always');
     expect(unit).toContain('RestartSec=2');
@@ -166,13 +169,13 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(unit).toContain('WantedBy=default.target');
 
     const unitNoStatic = renderSystemdUnit({
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       nodeExecPath: '/usr/bin/node',
       port: 8767,
       host: '127.0.0.1',
-      dbPath: '/home/alice/.bureauhaus/bureauhaus.db',
-      artifactsDir: '/home/alice/.bureauhaus/artifacts',
-      logPath: '/home/alice/.bureauhaus/logs/bureauhaus.log',
+      dbPath: '/home/alice/.bates/bates.db',
+      artifactsDir: '/home/alice/.bates/artifacts',
+      logPath: '/home/alice/.bates/logs/bates.log',
       pathEnv: '/usr/bin',
     });
     expect(unitNoStatic).not.toContain('--static-dir');
@@ -228,15 +231,15 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
 
   it('renders Windows Task Scheduler XML with XML escaping, LogonTrigger, PT0S limit, and wscript.exe hidden invocation', () => {
     const xml = renderWindowsTaskXml({
-      launcherPath: 'C:\\Users\\a&b\\<svc>\'s\\bureauhaus-launch.vbs',
+      launcherPath: 'C:\\Users\\a&b\\<svc>\'s\\bates-launch.vbs',
       workingDirectory: 'C:\\Users\\a&b\\<db>',
-      description: 'Bureauhaus <Dev> & "Test"',
+      description: 'Bates <Dev> & "Test"',
       userId: 'R&D\\alice&bob',
     });
 
     expect(xml).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(xml).toContain('<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">');
-    expect(xml).toContain('<Description>Bureauhaus &lt;Dev&gt; &amp; &quot;Test&quot;</Description>');
+    expect(xml).toContain('<Description>Bates &lt;Dev&gt; &amp; &quot;Test&quot;</Description>');
     expect(xml).toContain(
       '    <LogonTrigger>\r\n      <Enabled>true</Enabled>\r\n      <UserId>R&amp;D\\alice&amp;bob</UserId>\r\n    </LogonTrigger>',
     );
@@ -248,7 +251,7 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
     expect(xml).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>');
     expect(xml).toContain('<Command>wscript.exe</Command>');
     expect(xml).toContain(
-      '<Arguments>//B //Nologo &quot;C:\\Users\\a&amp;b\\&lt;svc&gt;&apos;s\\bureauhaus-launch.vbs&quot;</Arguments>',
+      '<Arguments>//B //Nologo &quot;C:\\Users\\a&amp;b\\&lt;svc&gt;&apos;s\\bates-launch.vbs&quot;</Arguments>',
     );
     expect(xml).toContain('<WorkingDirectory>C:\\Users\\a&amp;b\\&lt;db&gt;</WorkingDirectory>');
 
@@ -281,42 +284,42 @@ describe('@bureauhaus/cli service-cli templates & paths', () => {
 
   it('renders Windows hidden VBScript launcher with window style 0, quoted paths, and log redirection', () => {
     const vbs = renderWindowsHiddenLauncher({
-      cliEntryPath: 'C:\\Program Files\\Bureauhaus\\packages\\cli\\dist\\index.js',
+      cliEntryPath: 'C:\\Program Files\\Bates\\packages\\cli\\dist\\index.js',
       nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
       port: 8767,
       host: '127.0.0.1',
-      dbPath: 'C:\\Users\\alice\\.bureauhaus\\bureauhaus.db',
-      artifactsDir: 'C:\\Users\\alice\\.bureauhaus\\artifacts',
-      staticDir: 'C:\\Program Files\\Bureauhaus\\web\\dist-web',
-      logPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log',
-      errLogPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log',
+      dbPath: 'C:\\Users\\alice\\.bates\\bates.db',
+      artifactsDir: 'C:\\Users\\alice\\.bates\\artifacts',
+      staticDir: 'C:\\Program Files\\Bates\\web\\dist-web',
+      logPath: 'C:\\Users\\alice\\.bates\\logs\\bates.log',
+      errLogPath: 'C:\\Users\\alice\\.bates\\logs\\bates.err.log',
     });
 
     expect(vbs).toContain('Option Explicit');
     expect(vbs).toContain('CreateObject("WScript.Shell")');
-    expect(vbs).toContain('shell.CurrentDirectory = "C:\\Users\\alice\\.bureauhaus"');
+    expect(vbs).toContain('shell.CurrentDirectory = "C:\\Users\\alice\\.bates"');
     expect(vbs).toContain(', 0, True');
     expect(vbs).toContain('""C:\\Program Files\\nodejs\\node.exe""');
-    expect(vbs).toContain('""C:\\Program Files\\Bureauhaus\\packages\\cli\\dist\\index.js""');
-    expect(vbs).toContain('--static-dir ""C:\\Program Files\\Bureauhaus\\web\\dist-web""');
-    expect(vbs).toContain('>> ""C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log""');
-    expect(vbs).toContain('2>> ""C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log""');
+    expect(vbs).toContain('""C:\\Program Files\\Bates\\packages\\cli\\dist\\index.js""');
+    expect(vbs).toContain('--static-dir ""C:\\Program Files\\Bates\\web\\dist-web""');
+    expect(vbs).toContain('>> ""C:\\Users\\alice\\.bates\\logs\\bates.log""');
+    expect(vbs).toContain('2>> ""C:\\Users\\alice\\.bates\\logs\\bates.err.log""');
 
     const vbsNoStatic = renderWindowsHiddenLauncher({
       cliEntryPath: 'C:\\repo\\index.js',
       nodeExecPath: 'C:\\nodejs\\node.exe',
       port: 8767,
       host: '127.0.0.1',
-      dbPath: 'C:\\Users\\alice\\.bureauhaus\\bureauhaus.db',
-      artifactsDir: 'C:\\Users\\alice\\.bureauhaus\\artifacts',
-      logPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.log',
-      errLogPath: 'C:\\Users\\alice\\.bureauhaus\\logs\\bureauhaus.err.log',
+      dbPath: 'C:\\Users\\alice\\.bates\\bates.db',
+      artifactsDir: 'C:\\Users\\alice\\.bates\\artifacts',
+      logPath: 'C:\\Users\\alice\\.bates\\logs\\bates.log',
+      errLogPath: 'C:\\Users\\alice\\.bates\\logs\\bates.err.log',
     });
     expect(vbsNoStatic).not.toContain('--static-dir');
   });
 });
 
-describe('@bureauhaus/cli runServiceCommand', () => {
+describe('@bates/cli runServiceCommand', () => {
   it('installs, reports status --json, and uninstalls on darwin with mocked execRunner and fetchFn', async () => {
     const homeDir = await makeTempHome();
     const calls: Array<{ command: string; args: string[] }> = [];
@@ -324,6 +327,9 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       calls.push({ command, args });
       if (command === 'launchctl' && args[0] === 'bootout') {
         return { exitCode: 3, stdout: '', stderr: 'No such process' };
+      }
+      if (command === 'launchctl' && args[0] === 'print' && args[1]?.includes(LEGACY_MACOS_SERVICE_LABEL)) {
+        return { exitCode: 113, stdout: '', stderr: 'Could not find service' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     };
@@ -353,7 +359,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         homeDir,
         cwd: homeDir,
         uid: 501,
-        cliEntryPath: '/opt/bureauhaus/dist/index.js',
+        cliEntryPath: '/opt/bates/dist/index.js',
         nodeExecPath: '/usr/local/bin/node',
         pathEnv: '/usr/local/bin:/usr/bin',
         execRunner,
@@ -369,6 +375,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(plistContent).toContain(`<string>${path.join(homeDir, 'dist-web')}</string>`);
 
     expect(calls).toEqual([
+      { command: 'launchctl', args: ['print', `gui/501/${LEGACY_MACOS_SERVICE_LABEL}`] },
       { command: 'launchctl', args: ['bootout', `gui/501/${MACOS_SERVICE_LABEL}`] },
       { command: 'launchctl', args: ['bootstrap', 'gui/501', expectedPaths.unitPath] },
     ]);
@@ -390,6 +397,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(statusCode).toBe(0);
     expect(calls).toEqual([
       { command: 'launchctl', args: ['print', `gui/501/${MACOS_SERVICE_LABEL}`] },
+      { command: 'launchctl', args: ['print', `gui/501/${LEGACY_MACOS_SERVICE_LABEL}`] },
     ]);
     expect(probedUrls).toEqual(['http://127.0.0.1:8899/api/health']);
 
@@ -420,7 +428,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       { command: 'launchctl', args: ['bootout', `gui/501/${MACOS_SERVICE_LABEL}`] },
     ]);
     await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
-    expect(uninstallOut.join('\n')).toContain('Uninstalled Bureauhaus service (darwin)');
+    expect(uninstallOut.join('\n')).toContain('Uninstalled Bates service (darwin)');
   });
 
   it('installs, reports status --json, and uninstalls on linux with mocked execRunner and fetchFn', async () => {
@@ -429,6 +437,9 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const execRunner: ServiceExecRunner = async (command, args): Promise<ServiceExecResult> => {
       calls.push({ command, args });
       if (command === 'systemctl' && args[1] === 'is-active') {
+        if (args[2] === LEGACY_LINUX_SERVICE_UNIT) {
+          return { exitCode: 3, stdout: 'inactive\n', stderr: '' };
+        }
         return { exitCode: 0, stdout: 'active\n', stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
@@ -445,7 +456,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         platform: 'linux',
         homeDir,
         cwd: homeDir,
-        cliEntryPath: '/opt/bureauhaus/dist/index.js',
+        cliEntryPath: '/opt/bates/dist/index.js',
         nodeExecPath: '/usr/bin/node',
         pathEnv: '/usr/bin:/bin',
         execRunner,
@@ -462,6 +473,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(unitContent).toContain('WantedBy=default.target');
 
     expect(calls).toEqual([
+      { command: 'systemctl', args: ['--user', 'is-active', LEGACY_LINUX_SERVICE_UNIT] },
       { command: 'systemctl', args: ['--user', 'daemon-reload'] },
       { command: 'systemctl', args: ['--user', 'enable', '--now', LINUX_SERVICE_UNIT] },
     ]);
@@ -479,6 +491,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(statusCode).toBe(0);
     expect(calls).toEqual([
       { command: 'systemctl', args: ['--user', 'is-active', LINUX_SERVICE_UNIT] },
+      { command: 'systemctl', args: ['--user', 'is-active', LEGACY_LINUX_SERVICE_UNIT] },
     ]);
 
     const report = JSON.parse(statusOut.join('\n')) as ServiceStatusReport;
@@ -514,6 +527,9 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const execRunner: ServiceExecRunner = async (command, args): Promise<ServiceExecResult> => {
       calls.push({ command, args });
       if (command === 'schtasks.exe' && args[0] === '/Query') {
+        if (args[2] === LEGACY_WINDOWS_TASK_NAME) {
+          return { exitCode: 1, stdout: '', stderr: 'ERROR: The system cannot find the file specified.' };
+        }
         return {
           exitCode: 0,
           stdout: `TaskName: \\${WINDOWS_TASK_NAME}\r\nStatus: ${taskStatus}\r\n`,
@@ -541,7 +557,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         cwd: homeDir,
         env: { USERDOMAIN: 'CORP&WORK', USERNAME: 'alice' },
         userInfoFn: () => ({ username: 'alice' }),
-        cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
+        cliEntryPath: 'C:\\Bates\\packages\\cli\\dist\\index.js',
         nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
         execRunner,
         stdout: (line) => installOut.push(line),
@@ -572,6 +588,10 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     expect(calls).toEqual([
       {
         command: 'schtasks.exe',
+        args: ['/Query', '/TN', LEGACY_WINDOWS_TASK_NAME, '/FO', 'LIST'],
+      },
+      {
+        command: 'schtasks.exe',
         args: ['/Create', '/TN', WINDOWS_TASK_NAME, '/XML', expectedPaths.unitPath, '/F'],
       },
       {
@@ -595,6 +615,10 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       {
         command: 'schtasks.exe',
         args: ['/Query', '/TN', WINDOWS_TASK_NAME, '/FO', 'LIST'],
+      },
+      {
+        command: 'schtasks.exe',
+        args: ['/Query', '/TN', LEGACY_WINDOWS_TASK_NAME, '/FO', 'LIST'],
       },
     ]);
     expect(probedUrls).toEqual(['http://127.0.0.1:8877/api/health']);
@@ -638,7 +662,107 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     ]);
     await expect(fs.stat(expectedPaths.unitPath)).rejects.toThrow();
     await expect(fs.stat(expectedPaths.launcherPath!)).rejects.toThrow();
-    expect(uninstallOut.join('\n')).toContain('Uninstalled Bureauhaus service (win32)');
+    expect(uninstallOut.join('\n')).toContain('Uninstalled Bates service (win32)');
+  });
+
+  it('warns and surfaces legacy_service on service install & status when legacy Bureauhaus service exists', async () => {
+    // 1. darwin legacy plist + launchctl detection
+    const darwinHome = await makeTempHome();
+    const legacyPlist = path.join(
+      darwinHome,
+      'Library',
+      'LaunchAgents',
+      `${LEGACY_MACOS_SERVICE_LABEL}.plist`,
+    );
+    await fs.mkdir(path.dirname(legacyPlist), { recursive: true });
+    await fs.writeFile(legacyPlist, '<plist/>', 'utf8');
+
+    const darwinInstallErr: string[] = [];
+    const darwinInstallCode = await runServiceCommand(['install'], {
+      platform: 'darwin',
+      homeDir: darwinHome,
+      cwd: darwinHome,
+      uid: 501,
+      cliEntryPath: '/opt/bates/dist/index.js',
+      nodeExecPath: '/usr/local/bin/node',
+      execRunner: async (_cmd, args) => {
+        if (args[0] === 'bootout') return { exitCode: 3, stdout: '', stderr: '' };
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      stdout: () => undefined,
+      stderr: (line) => darwinInstallErr.push(line),
+    });
+    expect(darwinInstallCode).toBe(0);
+    expect(darwinInstallErr.join('\n')).toContain(LEGACY_MACOS_SERVICE_LABEL);
+    expect(darwinInstallErr.join('\n')).toContain('launchctl bootout gui/501/com.bureauhaus.server');
+
+    const darwinStatusJsonOut: string[] = [];
+    await runServiceCommand(['status', '--json'], {
+      platform: 'darwin',
+      homeDir: darwinHome,
+      cwd: darwinHome,
+      uid: 501,
+      execRunner: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      stdout: (line) => darwinStatusJsonOut.push(line),
+    });
+    const darwinReport = JSON.parse(darwinStatusJsonOut.join('\n')) as ServiceStatusReport;
+    expect(darwinReport.legacy_service).toMatchObject({
+      detected: true,
+      label: LEGACY_MACOS_SERVICE_LABEL,
+    });
+
+    // 2. linux legacy systemd unit detection on status text
+    const linuxHome = await makeTempHome();
+    const legacyUnit = path.join(
+      linuxHome,
+      '.config',
+      'systemd',
+      'user',
+      LEGACY_LINUX_SERVICE_UNIT,
+    );
+    await fs.mkdir(path.dirname(legacyUnit), { recursive: true });
+    await fs.writeFile(legacyUnit, '[Service]\n', 'utf8');
+    const linuxStatusErr: string[] = [];
+    await runServiceCommand(['status'], {
+      platform: 'linux',
+      homeDir: linuxHome,
+      cwd: linuxHome,
+      execRunner: async () => ({ exitCode: 3, stdout: 'inactive\n', stderr: '' }),
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      stdout: () => undefined,
+      stderr: (line) => linuxStatusErr.push(line),
+    });
+    expect(linuxStatusErr.join('\n')).toContain(LEGACY_LINUX_SERVICE_UNIT);
+    expect(linuxStatusErr.join('\n')).toContain(`systemctl --user disable --now ${LEGACY_LINUX_SERVICE_UNIT}`);
+
+    // 3. win32 legacy BureauhausServer detection
+    const winHome = await makeTempHome();
+    const winStatusJson: string[] = [];
+    await runServiceCommand(['status', '--json'], {
+      platform: 'win32',
+      homeDir: winHome,
+      cwd: winHome,
+      execRunner: async (_cmd, args) => {
+        if (args[2] === LEGACY_WINDOWS_TASK_NAME) {
+          return { exitCode: 0, stdout: `TaskName: \\${LEGACY_WINDOWS_TASK_NAME}\r\n`, stderr: '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'not found' };
+      },
+      fetchFn: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      stdout: (line) => winStatusJson.push(line),
+    });
+    const winReport = JSON.parse(winStatusJson.join('\n')) as ServiceStatusReport;
+    expect(winReport.legacy_service).toMatchObject({
+      detected: true,
+      label: LEGACY_WINDOWS_TASK_NAME,
+    });
   });
 
   it('supports --dry-run on win32 install and uninstall without writing XML/VBS or running schtasks.exe', async () => {
@@ -652,7 +776,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       cwd: homeDir,
       env: { COMPUTERNAME: 'WORKSTATION' },
       userInfoFn: () => ({ username: 'bob' }),
-      cliEntryPath: 'C:\\Bureauhaus\\packages\\cli\\dist\\index.js',
+      cliEntryPath: 'C:\\Bates\\packages\\cli\\dist\\index.js',
       nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
       execRunner,
       stdout: (line) => installDryOut.push(line),
@@ -698,7 +822,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
       platform: 'darwin',
       homeDir,
       cwd: homeDir,
-      cliEntryPath: '/opt/bureauhaus/dist/index.js',
+      cliEntryPath: '/opt/bates/dist/index.js',
       nodeExecPath: '/usr/local/bin/node',
       pathEnv: '/usr/bin',
       execRunner,
@@ -760,7 +884,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     });
     expect(code).toBe(0);
     const text = out.join('\n');
-    expect(text).toContain('Bureauhaus service (linux)');
+    expect(text).toContain('Bates service (linux)');
     expect(text).toContain('installed: no');
     expect(text).toContain('loaded: no');
     expect(text).toContain('healthy: no');
@@ -775,7 +899,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
 
     await expect(
       runServiceCommand([], { platform: 'darwin', homeDir }),
-    ).rejects.toThrow(/Usage: bureauhaus service/);
+    ).rejects.toThrow(/Usage: bates service/);
 
     await expect(
       runServiceCommand(['status'], { platform: 'freebsd', homeDir }),
@@ -794,7 +918,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         cwd: homeDir,
         env: { USERDOMAIN: 'WORKGROUP' },
         userInfoFn: () => ({ username: 'alice' }),
-        cliEntryPath: 'C:\\Bureauhaus\\index.js',
+        cliEntryPath: 'C:\\Bates\\index.js',
         nodeExecPath: 'C:\\nodejs\\node.exe',
         execRunner: failingWinExec,
         stderr: (line) => winErrLines.push(line),
@@ -809,7 +933,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
         cwd: homeDir,
         env: {},
         userInfoFn: () => ({ username: 'alice' }),
-        cliEntryPath: 'C:\\Bureauhaus\\index.js',
+        cliEntryPath: 'C:\\Bates\\index.js',
         nodeExecPath: 'C:\\nodejs\\node.exe',
         execRunner: failingWinExec,
       }),
@@ -822,6 +946,9 @@ describe('@bureauhaus/cli runServiceCommand', () => {
     const failingExec: ServiceExecRunner = async (command, args) => {
       if (command === 'launchctl' && args[0] === 'bootstrap') {
         return { exitCode: 5, stdout: '', stderr: 'Input/output error' };
+      }
+      if (command === 'launchctl' && args[0] === 'print' && args[1]?.includes(LEGACY_MACOS_SERVICE_LABEL)) {
+        return { exitCode: 113, stdout: '', stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     };
@@ -838,7 +965,7 @@ describe('@bureauhaus/cli runServiceCommand', () => {
   });
 });
 
-describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
+describe('@bates/cli restartBatesRuntime & service restart', () => {
   it('restarts loaded and unloaded darwin OS services and honors --if-running', async () => {
     const homeDir = await makeTempHome();
     const paths = resolveServicePaths({ platform: 'darwin', homeDir });
@@ -871,7 +998,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     };
 
     // 1. Loaded darwin service -> launchctl kickstart -k
-    const kickstartRes = await restartBureauhausRuntime({
+    const kickstartRes = await restartBatesRuntime({
       platform: 'darwin',
       homeDir,
       cwd: homeDir,
@@ -906,7 +1033,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     // 2. Unloaded darwin service + ifRunning + down health -> no-op
     calls.length = 0;
     printExitCode = 1;
-    const noopRes = await restartBureauhausRuntime({
+    const noopRes = await restartBatesRuntime({
       platform: 'darwin',
       homeDir,
       cwd: homeDir,
@@ -930,7 +1057,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     // 3. Unloaded darwin service + !ifRunning -> launchctl bootstrap
     calls.length = 0;
     let postBoot = false;
-    const bootRes = await restartBureauhausRuntime({
+    const bootRes = await restartBatesRuntime({
       platform: 'darwin',
       homeDir,
       cwd: homeDir,
@@ -991,7 +1118,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       return { exitCode: 0, stdout: '', stderr: '' };
     };
 
-    const activeRes = await restartBureauhausRuntime({
+    const activeRes = await restartBatesRuntime({
       platform: 'linux',
       homeDir,
       cwd: homeDir,
@@ -1013,7 +1140,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
 
     calls.length = 0;
     isActiveExit = 3;
-    const inactiveNoop = await restartBureauhausRuntime({
+    const inactiveNoop = await restartBatesRuntime({
       platform: 'linux',
       homeDir,
       cwd: homeDir,
@@ -1083,7 +1210,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       );
     };
 
-    const res = await restartBureauhausRuntime({
+    const res = await restartBatesRuntime({
       platform: 'win32',
       homeDir,
       cwd: homeDir,
@@ -1117,21 +1244,21 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
 
   it('restarts standalone server: reads runtime JSON, sends graceful shutdown or SIGTERM->SIGKILL, and spawns with new staticDir', async () => {
     const homeDir = await makeTempHome();
-    const repoDir = await makeTempHome('bureauhaus-repo-');
+    const repoDir = await makeTempHome('bates-repo-');
     const freshCliEntry = path.join(repoDir, 'packages', 'cli', 'dist', 'index.js');
     const freshStaticDir = path.join(repoDir, 'packages', 'web', 'dist-web');
     await fs.mkdir(path.dirname(freshCliEntry), { recursive: true });
     await fs.mkdir(freshStaticDir, { recursive: true });
     await fs.writeFile(freshCliEntry, '// cli entry', 'utf8');
 
-    const runtimePath = path.join(homeDir, '.bureauhaus', 'server-runtime.json');
+    const runtimePath = path.join(homeDir, '.bates', 'server-runtime.json');
     await fs.mkdir(path.dirname(runtimePath), { recursive: true });
     const runtimeRecord: ServerRuntimeRecord = {
       pid: 7777,
       host: '127.0.0.1',
       port: 8890,
-      db_path: path.join(repoDir, '.bureauhaus', 'bureauhaus.db'),
-      artifacts_dir: path.join(repoDir, '.bureauhaus', 'artifacts'),
+      db_path: path.join(repoDir, '.bates', 'bates.db'),
+      artifacts_dir: path.join(repoDir, '.bates', 'artifacts'),
       static_dir: '/old/stale/dist-web',
       cli_entry_path: freshCliEntry,
       version: '0.9.0',
@@ -1140,7 +1267,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     };
     await fs.writeFile(runtimePath, JSON.stringify(runtimeRecord), 'utf8');
 
-    const tokenPath = path.join(homeDir, '.bureauhaus', 'auth-token');
+    const tokenPath = path.join(homeDir, '.bates', 'auth-token');
     await fs.writeFile(tokenPath, 'abc123token\n', 'utf8');
 
     let serverPhase: 'old' | 'down' | 'new' = 'old';
@@ -1209,7 +1336,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       };
     };
 
-    const res = await restartBureauhausRuntime({
+    const res = await restartBatesRuntime({
       platform: 'linux',
       homeDir,
       cwd: repoDir,
@@ -1323,10 +1450,10 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       stdout: (line) => textNoopOut.push(line),
     });
     expect(textNoopCode).toBe(0);
-    expect(textNoopOut.join('\n')).toContain('Bureauhaus server is not running (darwin); no restart needed.');
+    expect(textNoopOut.join('\n')).toContain('Bates server is not running (darwin); no restart needed.');
   });
 
-  it('reads BUREAUHAUS_RUNTIME_FILE, uses BUREAUHAUS_TOKEN for shutdown, falls back to runtime.static_dir, and prints text mode summary', async () => {
+  it('reads BATES_RUNTIME_FILE, uses BATES_TOKEN for shutdown, falls back to runtime.static_dir, and prints text mode summary', async () => {
     const homeDir = await makeTempHome();
     const customRuntimeFile = path.join(homeDir, 'custom-runtime.json');
     await fs.writeFile(
@@ -1356,8 +1483,8 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       homeDir,
       cwd: homeDir,
       env: {
-        BUREAUHAUS_RUNTIME_FILE: customRuntimeFile,
-        BUREAUHAUS_TOKEN: 'env-bearer-token',
+        BATES_RUNTIME_FILE: customRuntimeFile,
+        BATES_TOKEN: 'env-bearer-token',
       },
       cliEntryPath: path.join(homeDir, 'nonexistent-dir', 'index.js'),
       nodeExecPath: '/usr/bin/node',
@@ -1398,7 +1525,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     expect(authHeaders).toEqual(['Bearer env-bearer-token']);
     expect(spawnArgsSeen[0]).toContain(path.join(homeDir, 'fallback-dist-web'));
     const text = out.join('\n');
-    expect(text).toContain('Restarted Bureauhaus standalone server (linux)');
+    expect(text).toContain('Restarted Bates standalone server (linux)');
     expect(text).toContain('url: http://127.0.0.1:8911');
     expect(text).toContain('healthy: yes');
     expect(text).toContain('pid: 6262');
@@ -1427,18 +1554,18 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
         });
       });
 
-    const tmpHome = await makeTempHome('bureauhaus-live-restart-');
+    const tmpHome = await makeTempHome('bates-live-restart-');
     const workDir = path.join(tmpHome, 'repo');
-    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
-    const artifactsDir = path.join(workDir, '.bureauhaus', 'artifacts');
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
+    const artifactsDir = path.join(workDir, '.bates', 'artifacts');
     const staticDir = path.join(workDir, 'dist-web');
     const runtimeFile = path.join(tmpHome, 'server-runtime.json');
     const projectsFile = path.join(tmpHome, 'projects.json');
-    const authTokenDir = path.join(tmpHome, '.bureauhaus');
+    const authTokenDir = path.join(tmpHome, '.bates');
     await fs.mkdir(staticDir, { recursive: true });
     await fs.writeFile(
       path.join(staticDir, 'index.html'),
-      '<!doctype html><html><body>Bureauhaus Live Restart v1</body></html>',
+      '<!doctype html><html><body>Bates Live Restart v1</body></html>',
       'utf8',
     );
 
@@ -1448,12 +1575,12 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       ...process.env,
       HOME: tmpHome,
       USERPROFILE: tmpHome,
-      BUREAUHAUS_RUNTIME_FILE: runtimeFile,
-      BUREAUHAUS_PROJECTS_FILE: projectsFile,
-      BUREAUHAUS_AUTH_TOKEN_DIR: authTokenDir,
-      BUREAUHAUS_NO_UPDATE_CHECK: '1',
-      BUREAUHAUS_NO_AUTO_UI: '1',
-      BUREAUHAUS_TOKEN: 'test-restart-token',
+      BATES_RUNTIME_FILE: runtimeFile,
+      BATES_PROJECTS_FILE: projectsFile,
+      BATES_AUTH_TOKEN_DIR: authTokenDir,
+      BATES_NO_UPDATE_CHECK: '1',
+      BATES_NO_AUTO_UI: '1',
+      BATES_TOKEN: 'test-restart-token',
     };
 
     const child = spawn(
@@ -1534,11 +1661,11 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       // Mutate static bundle to force a new ui_build_id on restart
       await fs.writeFile(
         path.join(staticDir, 'index.html'),
-        '<!doctype html><html><body>Bureauhaus Live Restart v2</body></html>',
+        '<!doctype html><html><body>Bates Live Restart v2</body></html>',
         'utf8',
       );
 
-      const restartRes = await restartBureauhausRuntime({
+      const restartRes = await restartBatesRuntime({
         ifRunning: true,
         host: '127.0.0.1',
         port,
@@ -1576,7 +1703,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
 
       const indexRes = await fetch(`http://127.0.0.1:${String(port)}/`);
       expect(indexRes.status).toBe(200);
-      expect(await indexRes.text()).toContain('Bureauhaus Live Restart v2');
+      expect(await indexRes.text()).toContain('Bates Live Restart v2');
     } finally {
       if (replacementPid !== undefined) {
         try {
@@ -1727,7 +1854,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
       });
     };
 
-    const res = await restartBureauhausRuntime({
+    const res = await restartBatesRuntime({
       platform: 'win32',
       homeDir,
       cwd: homeDir,
@@ -1800,7 +1927,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     // 2. Standalone fails closed before spawning when old server refuses to stop
     const standaloneHome = await makeTempHome();
     const spawnFn = vi.fn();
-    const standaloneStuck = await restartBureauhausRuntime({
+    const standaloneStuck = await restartBatesRuntime({
       platform: 'linux',
       homeDir: standaloneHome,
       cwd: standaloneHome,
@@ -1859,7 +1986,7 @@ describe('@bureauhaus/cli restartBureauhausRuntime & service restart', () => {
     expect(mismatchParsed.error).toContain('b8s service install');
 
     // 4. Same PID after restart fails closed
-    const samePidRes = await restartBureauhausRuntime({
+    const samePidRes = await restartBatesRuntime({
       platform: 'darwin',
       homeDir: mismatchHome,
       cwd: mismatchHome,

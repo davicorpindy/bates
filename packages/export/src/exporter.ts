@@ -14,7 +14,7 @@ import {
   type ImportResult,
   type Release,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { stringify as stringifyToml, type TomlTable } from 'smol-toml';
 import { stringify as stringifyYaml } from 'yaml';
 import { importBoard } from './importer.js';
@@ -315,12 +315,12 @@ async function removeStaleMarkdownFiles(
 }
 
 /**
- * Deterministically export the entire Bureauhaus board to disk:
+ * Deterministically export the entire Bates board to disk:
  * - `board.json`
  * - `board.toml`
  * - `cards/<id>.md`
  * - `decisions/<id>.md`
- * - `.bureauhaus-hashes.json`
+ * - `.bates-hashes.json`
  */
 export async function exportBoard(
   store: Store,
@@ -461,7 +461,7 @@ export async function exportBoard(
     filesWritten.push(entry.relPath);
   }
 
-  const hashesRelPath = '.bureauhaus-hashes.json';
+  const hashesRelPath = '.bates-hashes.json';
   const hashesContent = stringifyCanonicalJson(hashManifest);
   await fs.writeFile(path.join(outputDir, hashesRelPath), Buffer.from(hashesContent, 'utf8'));
   filesWritten.push(hashesRelPath);

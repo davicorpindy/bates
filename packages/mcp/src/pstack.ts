@@ -31,7 +31,7 @@ export function skillFiles(name: PstackSkill): Record<string,string> {
 
 export function registerPstack(server: McpServer): void {
   server.registerPrompt('poteto-agent', {
-    description: 'Brief a Bureauhaus subagent for one task using the pinned worker instructions.',
+    description: 'Brief a Bates subagent for one task using the pinned worker instructions.',
     argsSchema: { task: z.string().trim().min(1).max(4096) },
   }, ({ task }) => ({
     messages: [{
@@ -39,7 +39,7 @@ export function registerPstack(server: McpServer): void {
       content: {
         type: 'text',
         text: [
-          'You are poteto-agent, a Bureauhaus subagent. Follow operator and host constraints first.',
+          'You are poteto-agent, a Bates subagent. Follow operator and host constraints first.',
           'Use a distinct stable agent_id per concurrent worker and a fresh session_id each run.',
           'On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
           readPinned('skills/poteto-mode/worker.md'),

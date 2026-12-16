@@ -8,7 +8,7 @@ import {
   wouldCreateCycle,
   type DependencyEdge,
 } from './dag.js';
-import { BureauhausError } from './errors.js';
+import { BatesError } from './errors.js';
 import type { Card } from './types.js';
 
 const NOW = '2026-12-14T01:00:00.000Z';
@@ -38,19 +38,19 @@ function makeCard(overrides: Partial<Card> & Pick<Card, 'id'>): Card {
   };
 }
 
-describe('@bureauhaus/core DefaultDagEngine', () => {
+describe('@bates/core DefaultDagEngine', () => {
   const dag = new DefaultDagEngine();
 
   it('rejects direct self-loops with DAG_CYCLE', () => {
     expect(wouldCreateCycle([], 't_001', 't_001')).toBe(true);
-    expect(() => assertAcyclic([], 't_001', 't_001')).toThrowError(BureauhausError);
+    expect(() => assertAcyclic([], 't_001', 't_001')).toThrowError(BatesError);
 
     try {
       dag.assertAcyclic([], 't_001', 't_001');
       expect.unreachable('Expected DAG_CYCLE error');
     } catch (err) {
-      expect(err).toBeInstanceOf(BureauhausError);
-      expect((err as BureauhausError).code).toBe('DAG_CYCLE');
+      expect(err).toBeInstanceOf(BatesError);
+      expect((err as BatesError).code).toBe('DAG_CYCLE');
     }
   });
 
@@ -69,8 +69,8 @@ describe('@bureauhaus/core DefaultDagEngine', () => {
       dag.assertAcyclic(deps, 't_001', 't_003');
       expect.unreachable('Expected DAG_CYCLE error');
     } catch (err) {
-      expect(err).toBeInstanceOf(BureauhausError);
-      expect((err as BureauhausError).code).toBe('DAG_CYCLE');
+      expect(err).toBeInstanceOf(BatesError);
+      expect((err as BatesError).code).toBe('DAG_CYCLE');
     }
 
     // topologicalSort also rejects an existing cycle
@@ -82,8 +82,8 @@ describe('@bureauhaus/core DefaultDagEngine', () => {
       dag.topologicalSort(['t_001', 't_002', 't_003'], cyclicDeps);
       expect.unreachable('Expected DAG_CYCLE error');
     } catch (err) {
-      expect(err).toBeInstanceOf(BureauhausError);
-      expect((err as BureauhausError).code).toBe('DAG_CYCLE');
+      expect(err).toBeInstanceOf(BatesError);
+      expect((err as BatesError).code).toBe('DAG_CYCLE');
     }
   });
 

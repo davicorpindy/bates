@@ -10,7 +10,7 @@ import {
   type ReleaseBump,
   type SemverBump,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   compareAscii,
   generateReceiptChangelog,

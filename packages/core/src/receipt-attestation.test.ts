@@ -19,11 +19,11 @@ function makePayload() {
     nonce: 'nonce-abc-123',
     signer_id: 'laptop-agent-1',
     repo_fingerprint: 'sha256:repo123',
-    worktree_hint: '/Users/dev/bureauhaus/.worktrees/t_087',
+    worktree_hint: '/Users/dev/bates/.worktrees/t_087',
   };
 }
 
-describe('@bureauhaus/core receipt-attestation', () => {
+describe('@bates/core receipt-attestation', () => {
   it('canonicalJsonStringify orders nested object keys deterministically while preserving array order', () => {
     const a = canonicalJsonStringify({
       z: 1,

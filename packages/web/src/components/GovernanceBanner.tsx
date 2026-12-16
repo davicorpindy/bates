@@ -1,4 +1,4 @@
-import type { DecisionStatus, PendingDecisionSummary } from '@bureauhaus/core';
+import type { DecisionStatus, PendingDecisionSummary } from '@bates/core';
 import { AlertTriangle, Check, Lock, ShieldAlert } from 'lucide-react';
 
 export type GovernanceDecisionItem = Pick<

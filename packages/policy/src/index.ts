@@ -1,6 +1,6 @@
-import { BUREAUHAUS_CORE_VERSION } from '@bureauhaus/core';
+import { BATES_CORE_VERSION } from '@bates/core';
 
-export const BUREAUHAUS_POLICY_VERSION = BUREAUHAUS_CORE_VERSION;
+export const BATES_POLICY_VERSION = BATES_CORE_VERSION;
 
 export * from './conflict-detector.js';
 export * from './decisions.js';

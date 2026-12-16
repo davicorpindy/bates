@@ -1,5 +1,5 @@
 {
-  "name": "@bureauhaus/cli",
+  "name": "@bates/cli",
   "version": "0.1.0-dev",
   "license": "Apache-2.0",
   "type": "module",
@@ -12,15 +12,15 @@
     }
   },
   "bin": {
-    "bureauhaus": "./dist/index.js",
+    "bates": "./dist/index.js",
     "b8s": "./dist/index.js"
   },
   "dependencies": {
-    "@bureauhaus/core": "*",
-    "@bureauhaus/export": "*",
-    "@bureauhaus/policy": "*",
-    "@bureauhaus/release": "*",
-    "@bureauhaus/mcp": "*",
-    "@bureauhaus/server": "*"
+    "@bates/core": "*",
+    "@bates/export": "*",
+    "@bates/policy": "*",
+    "@bates/release": "*",
+    "@bates/mcp": "*",
+    "@bates/server": "*"
   }
 }

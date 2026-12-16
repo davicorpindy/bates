@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import type { Store } from '@bureauhaus/core';
+import type { Store } from '@bates/core';
 import { SseHub, formatSseHelloEvent } from './sse.js';
 
 function createMockReqRes(): {
@@ -40,7 +40,7 @@ function createMockReqRes(): {
   return { req, res, chunks, headers };
 }
 
-describe('@bureauhaus/server SseHub hello & server_version', () => {
+describe('@bates/server SseHub hello & server_version', () => {
   const dummyStore = {
     listEventsSince: async () => [],
   } as unknown as Store;

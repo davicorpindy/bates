@@ -49,6 +49,7 @@ describe('Docker BuildKit & Compose configuration', () => {
     const requiredEntries = [
       '.git',
       '.worktrees',
+      '.bates',
       '.bureauhaus',
       'node_modules',
       '**/node_modules',
@@ -133,13 +134,13 @@ describe('Docker BuildKit & Compose configuration', () => {
     expect(runtime).toContain('git tini ca-certificates');
     expect(runtime).not.toContain('curl');
     expect(runtime).toContain('NODE_ENV=production');
-    expect(runtime).toContain('BUREAUHAUS_HOST=0.0.0.0');
-    expect(runtime).toContain('BUREAUHAUS_ALLOW_NON_LOOPBACK=1');
-    expect(runtime).toContain('BUREAUHAUS_ALLOWED_HOSTS=lan');
-    expect(runtime).toContain('BUREAUHAUS_ALLOWED_ORIGINS=same-host');
-    expect(runtime).toContain('BUREAUHAUS_AUTH_TOKEN_DIR=/data/.bureauhaus');
-    expect(runtime).toContain('BUREAUHAUS_PROJECTS_FILE=/data/.bureauhaus/projects.json');
-    expect(runtime).toContain('BUREAUHAUS_NO_AUTO_UI=1');
+    expect(runtime).toContain('BATES_HOST=0.0.0.0');
+    expect(runtime).toContain('BATES_ALLOW_NON_LOOPBACK=1');
+    expect(runtime).toContain('BATES_ALLOWED_HOSTS=lan');
+    expect(runtime).toContain('BATES_ALLOWED_ORIGINS=same-host');
+    expect(runtime).toContain('BATES_AUTH_TOKEN_DIR=/data/.bates');
+    expect(runtime).toContain('BATES_PROJECTS_FILE=/data/.bates/projects.json');
+    expect(runtime).toContain('BATES_NO_AUTO_UI=1');
 
     const expectedCopyOrder = [
       'COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules',
@@ -172,7 +173,7 @@ describe('Docker BuildKit & Compose configuration', () => {
     expect(runtime).toContain("fetch('http://127.0.0.1:8767/api/health')");
     expect(runtime).toContain('ENTRYPOINT ["/usr/bin/tini", "--"]');
     expect(runtime).toContain(
-      'CMD ["node", "/app/packages/cli/dist/index.js", "serve", "--host", "0.0.0.0", "--port", "8767", "--db", "/data/.bureauhaus/bureauhaus.db", "--artifacts", "/data/.bureauhaus/artifacts", "--static-dir", "/app/packages/web/dist-web"]',
+      'CMD ["node", "/app/packages/cli/dist/index.js", "serve", "--host", "0.0.0.0", "--port", "8767", "--db", "/data/.bates/bates.db", "--artifacts", "/data/.bates/artifacts", "--static-dir", "/app/packages/web/dist-web"]',
     );
   });
 
@@ -209,7 +210,7 @@ describe('Docker BuildKit & Compose configuration', () => {
 
     const lan = parseYaml(lanRaw) as {
       services: {
-        bureauhaus: {
+        bates: {
           ports: string[];
           volumes: string[];
           environment: Record<string, string>;
@@ -217,16 +218,16 @@ describe('Docker BuildKit & Compose configuration', () => {
       };
       volumes: Record<string, unknown>;
     };
-    expect(lan.services.bureauhaus.ports).toEqual(['${BUREAUHAUS_PORT:-8767}:8767']);
-    expect(lan.services.bureauhaus.volumes).toContain('bureauhaus_data:/data');
-    expect(lan.services.bureauhaus.environment.BUREAUHAUS_ALLOW_NON_LOOPBACK).toBe('1');
-    expect(lan.volumes).toHaveProperty('bureauhaus_data');
+    expect(lan.services.bates.ports).toEqual(['${BATES_PORT:-8767}:8767']);
+    expect(lan.services.bates.volumes).toContain('bates_data:/data');
+    expect(lan.services.bates.environment.BATES_ALLOW_NON_LOOPBACK).toBe('1');
+    expect(lan.volumes).toHaveProperty('bates_data');
 
     // Strip Compose `!reset` YAML tag for standard YAML parsing while asserting it is present
     expect(vpsRaw).toContain('ports: !reset []');
     const vps = parseYaml(vpsRaw.replace('!reset ', '')) as {
       services: {
-        bureauhaus: {
+        bates: {
           ports: unknown[];
           expose: string[];
           environment: Record<string, string>;
@@ -238,22 +239,22 @@ describe('Docker BuildKit & Compose configuration', () => {
         };
       };
     };
-    expect(vps.services.bureauhaus.ports).toEqual([]);
-    expect(vps.services.bureauhaus.expose).toContain('8767');
-    expect(vps.services.bureauhaus.environment.BUREAUHAUS_TRUST_PROXY).toContain('1');
-    expect(vps.services.bureauhaus.environment.BUREAUHAUS_REQUIRE_AUTH_READ).toContain('1');
+    expect(vps.services.bates.ports).toEqual([]);
+    expect(vps.services.bates.expose).toContain('8767');
+    expect(vps.services.bates.environment.BATES_TRUST_PROXY).toContain('1');
+    expect(vps.services.bates.environment.BATES_REQUIRE_AUTH_READ).toContain('1');
     expect(vps.services.caddy.image).toBe('caddy:2-alpine');
     expect(vps.services.caddy.ports).toEqual(['80:80', '443:443']);
     expect(vps.services.caddy.volumes).toContain('./docker/Caddyfile:/etc/caddy/Caddyfile:ro');
 
-    expect(caddyRaw).toContain('reverse_proxy bureauhaus:8767');
+    expect(caddyRaw).toContain('reverse_proxy bates:8767');
     expect(caddyRaw).toContain('flush_interval -1');
 
     // Ensure no hardcoded tokens or 32+ char hex secrets exist in any Docker/env config
-    const secretHexPattern = /BUREAUHAUS_TOKEN\s*[:=]\s*["']?[0-9a-f]{16,}/i;
+    const secretHexPattern = /BATES_TOKEN\s*[:=]\s*["']?[0-9a-f]{16,}/i;
     for (const content of [lanRaw, vpsRaw, caddyRaw, envRaw]) {
       expect(content).not.toMatch(secretHexPattern);
     }
-    expect(envRaw).toContain('BUREAUHAUS_TOKEN=\n');
+    expect(envRaw).toContain('BATES_TOKEN=\n');
   });
 });

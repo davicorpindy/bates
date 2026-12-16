@@ -4,22 +4,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SqliteStore } from '@bureauhaus/core';
+import { SqliteStore } from '@bates/core';
 import {
-  createBureauhausServer,
+  createBatesServer,
   injectLocalAuthBootstrapMeta,
   isLoopbackRemoteAddress,
   loadOrCreateAuthToken,
   resolveGlobalAuthTokenDir,
   rotateAuthToken,
-  type BureauhausServer,
+  type BatesServer,
 } from './index.js';
 
 const tempDirs: string[] = [];
-const servers: BureauhausServer[] = [];
+const servers: BatesServer[] = [];
 const stores: SqliteStore[] = [];
 
-async function makeTempDir(prefix = 'bureauhaus-auth-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-auth-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -109,7 +109,7 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/server auth-token bootstrap', () => {
+describe('@bates/server auth-token bootstrap', () => {
   it('loadOrCreateAuthToken creates mode 0o600 auth-token and reuses it across calls', async () => {
     const stateDir = await makeTempDir();
     const tokenPath = path.join(stateDir, 'auth-token');
@@ -143,7 +143,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
   it('injectLocalAuthBootstrapMeta escapes attribute characters and inserts before </head> or at start', () => {
     const token = 'abc&def"ghi<jkl>mno$&$$';
     const expectedEscaped = 'abc&amp;def&quot;ghi&lt;jkl&gt;mno$&amp;$$';
-    const expectedMeta = `<meta name="bureauhaus-token" content="${expectedEscaped}">`;
+    const expectedMeta = `<meta name="bates-token" content="${expectedEscaped}">`;
 
     const htmlWithHead = '<!doctype html><html><head><title>App</title></head><body>Hi</body></html>';
     expect(injectLocalAuthBootstrapMeta(htmlWithHead, token)).toBe(
@@ -162,15 +162,15 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
   });
 
   it('injects token meta and Cache-Control: no-store into index.html via request handler while leaving assets untouched', async () => {
-    const rootDir = await makeTempDir('bureauhaus-spa-inproc-');
-    const stateDir = path.join(rootDir, '.bureauhaus');
+    const rootDir = await makeTempDir('bates-spa-inproc-');
+    const stateDir = path.join(rootDir, '.bates');
     const artifactsDir = path.join(stateDir, 'artifacts');
     const staticDir = path.join(rootDir, 'dist-web');
     const assetsDir = path.join(staticDir, 'assets');
     await fs.mkdir(assetsDir, { recursive: true });
 
     const originalHtml =
-      '<!doctype html><html><head><meta charset="utf-8"><title>Bureauhaus</title></head><body><div id="root"></div></body></html>';
+      '<!doctype html><html><head><meta charset="utf-8"><title>Bates</title></head><body><div id="root"></div></body></html>';
     const jsBody = 'export const msg = "no-token-here";';
     const cssBody = 'body { color: #eee; }';
 
@@ -182,7 +182,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     const store = new SqliteStore(':memory:');
     stores.push(store);
 
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store,
       artifactsDir,
       bearerToken: persistedToken,
@@ -196,7 +196,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     expect(rootRes.headers['cache-control']).toBe('no-store');
     expect(rootRes.headers['content-type']).toBe('text/html; charset=utf-8');
     expect(rootRes.body).toContain(
-      `<meta name="bureauhaus-token" content="${persistedToken}"></head>`,
+      `<meta name="bates-token" content="${persistedToken}"></head>`,
     );
     expect(rootRes.headers['content-length']).toBe(
       String(Buffer.byteLength(rootRes.body, 'utf8')),
@@ -220,7 +220,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     expect(spaRes.statusCode).toBe(200);
     expect(spaRes.headers['cache-control']).toBe('no-store');
     expect(spaRes.body).toContain(
-      `<meta name="bureauhaus-token" content="${persistedToken}"></head>`,
+      `<meta name="bates-token" content="${persistedToken}"></head>`,
     );
 
     // Static assets -> untouched, no token leaked, no no-store forced
@@ -248,7 +248,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
         remoteAddress,
       });
       expect(remoteHtmlRes.statusCode).toBe(200);
-      expect(remoteHtmlRes.body).not.toContain('bureauhaus-token');
+      expect(remoteHtmlRes.body).not.toContain('bates-token');
       expect(remoteHtmlRes.body).not.toContain(persistedToken);
     }
 
@@ -282,15 +282,15 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
   });
 
   it('serves injected index.html and enforces auth over HTTP loopback', async () => {
-    const rootDir = await makeTempDir('bureauhaus-spa-auth-');
-    const stateDir = path.join(rootDir, '.bureauhaus');
+    const rootDir = await makeTempDir('bates-spa-auth-');
+    const stateDir = path.join(rootDir, '.bates');
     const artifactsDir = path.join(stateDir, 'artifacts');
     const staticDir = path.join(rootDir, 'dist-web');
     const assetsDir = path.join(staticDir, 'assets');
     await fs.mkdir(assetsDir, { recursive: true });
 
     const originalHtml =
-      '<!doctype html><html><head><meta charset="utf-8"><title>Bureauhaus</title></head><body><div id="root"></div></body></html>';
+      '<!doctype html><html><head><meta charset="utf-8"><title>Bates</title></head><body><div id="root"></div></body></html>';
     const jsBody = 'export const msg = "no-token-here";';
 
     await fs.writeFile(path.join(staticDir, 'index.html'), originalHtml, 'utf8');
@@ -300,7 +300,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     const store = new SqliteStore(':memory:');
     stores.push(store);
 
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store,
       artifactsDir,
       bearerToken: persistedToken,
@@ -313,7 +313,7 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get('cache-control')).toBe('no-store');
     expect(await rootRes.text()).toContain(
-      `<meta name="bureauhaus-token" content="${persistedToken}"></head>`,
+      `<meta name="bates-token" content="${persistedToken}"></head>`,
     );
 
     const jsRes = await fetch(`${addr.url}/assets/app.js`);
@@ -321,25 +321,68 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
     expect(await jsRes.text()).toBe(jsBody);
   });
 
-  it('resolveGlobalAuthTokenDir honors override, BUREAUHAUS_AUTH_TOKEN_DIR, and ~/.bureauhaus fallback', () => {
-    const prevEnv = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+  it('resolveGlobalAuthTokenDir honors override, BATES_AUTH_TOKEN_DIR, BUREAUHAUS_AUTH_TOKEN_DIR fallback, and ~/.bates default', () => {
+    const prevBatesEnv = process.env.BATES_AUTH_TOKEN_DIR;
+    const prevLegacyEnv = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
     try {
+      delete process.env.BATES_AUTH_TOKEN_DIR;
       delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
-      expect(resolveGlobalAuthTokenDir()).toBe(path.join(os.homedir(), '.bureauhaus'));
+      expect(resolveGlobalAuthTokenDir()).toBe(path.join(os.homedir(), '.bates'));
 
-      process.env.BUREAUHAUS_AUTH_TOKEN_DIR = '/tmp/bh-env-auth-dir';
-      expect(resolveGlobalAuthTokenDir()).toBe(path.resolve('/tmp/bh-env-auth-dir'));
+      process.env.BUREAUHAUS_AUTH_TOKEN_DIR = '/tmp/bh-legacy-auth-dir';
+      expect(resolveGlobalAuthTokenDir()).toBe(path.resolve('/tmp/bh-legacy-auth-dir'));
 
-      expect(resolveGlobalAuthTokenDir('/tmp/bh-override-auth-dir')).toBe(
-        path.resolve('/tmp/bh-override-auth-dir'),
+      process.env.BATES_AUTH_TOKEN_DIR = '/tmp/bates-env-auth-dir';
+      expect(resolveGlobalAuthTokenDir()).toBe(path.resolve('/tmp/bates-env-auth-dir'));
+
+      expect(resolveGlobalAuthTokenDir('/tmp/bates-override-auth-dir')).toBe(
+        path.resolve('/tmp/bates-override-auth-dir'),
       );
     } finally {
-      if (prevEnv === undefined) {
+      if (prevBatesEnv === undefined) {
+        delete process.env.BATES_AUTH_TOKEN_DIR;
+      } else {
+        process.env.BATES_AUTH_TOKEN_DIR = prevBatesEnv;
+      }
+      if (prevLegacyEnv === undefined) {
         delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
       } else {
-        process.env.BUREAUHAUS_AUTH_TOKEN_DIR = prevEnv;
+        process.env.BUREAUHAUS_AUTH_TOKEN_DIR = prevLegacyEnv;
       }
     }
+  });
+
+  it('loadOrCreateAuthToken falls back to legacy ~/.bureauhaus/auth-token with a one-time guided migration warning when ~/.bates/auth-token is missing', async () => {
+    const fakeHome = await makeTempDir('bates-home-fallback-');
+    const batesDir = path.join(fakeHome, '.bates');
+    const legacyDir = path.join(fakeHome, '.bureauhaus');
+    await fs.mkdir(legacyDir, { recursive: true });
+    const legacyToken = 'cafebabe0123456789abcdef0123456789abcdef0123456789abcdef01234567';
+    await fs.writeFile(path.join(legacyDir, 'auth-token'), `${legacyToken}\n`, {
+      mode: 0o600,
+    });
+
+    const stderrChunks: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const first = await loadOrCreateAuthToken(batesDir, { homeDir: fakeHome });
+      const second = await loadOrCreateAuthToken(batesDir, { homeDir: fakeHome });
+      expect(first).toBe(legacyToken);
+      expect(second).toBe(legacyToken);
+    } finally {
+      process.stderr.write = origWrite;
+    }
+
+    const migrationWarnings = stderrChunks.filter((line) =>
+      line.includes('Found legacy auth token'),
+    );
+    expect(migrationWarnings).toHaveLength(1);
+    expect(migrationWarnings[0]).toContain(path.join(legacyDir, 'auth-token'));
+    expect(migrationWarnings[0]).toContain(path.join(batesDir, 'auth-token'));
   });
 
   it('rotateAuthToken atomically replaces persisted token with mode 0o600', async () => {
@@ -366,13 +409,13 @@ describe('@bureauhaus/server auth-token bootstrap', () => {
   });
 
   it('GET /api/auth/local-token succeeds from loopback same-origin and fails closed on cross-origin/cross-site/non-loopback', async () => {
-    const stateDir = await makeTempDir('bureauhaus-local-token-');
+    const stateDir = await makeTempDir('bates-local-token-');
     const artifactsDir = path.join(stateDir, 'artifacts');
     const persistedToken = await loadOrCreateAuthToken(stateDir);
     const store = new SqliteStore(':memory:');
     stores.push(store);
 
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store,
       artifactsDir,
       bearerToken: persistedToken,

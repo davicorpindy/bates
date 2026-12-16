@@ -1,6 +1,6 @@
-import { BUREAUHAUS_CORE_VERSION } from '@bureauhaus/core';
+import { BATES_CORE_VERSION } from '@bates/core';
 
-export const BUREAUHAUS_RELEASE_VERSION = BUREAUHAUS_CORE_VERSION;
+export const BATES_RELEASE_VERSION = BATES_CORE_VERSION;
 
 export * from './release-engine.js';
 export * from './changelog.js';

@@ -8,11 +8,11 @@ import {
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
-  isBureauhausError,
+  isBatesError,
   registerProject,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { ProjectStoreManager, discoverWorkspaceProjects } from './project-manager.js';
-import { createBureauhausServer } from './server.js';
+import { createBatesServer } from './server.js';
 
 const tempDirs: string[] = [];
 
@@ -25,7 +25,7 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-pm-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-pm-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -36,7 +36,7 @@ function fakeRequest(headers: Record<string, string> = {}): IncomingMessage {
 }
 
 async function dispatchInProcessHttp(
-  httpServer: ReturnType<typeof createBureauhausServer>['server'],
+  httpServer: ReturnType<typeof createBatesServer>['server'],
   method: string,
   urlPath: string,
   headers: Record<string, string> = {},
@@ -85,8 +85,8 @@ async function dispatchInProcessHttp(
   });
 }
 
-describe('@bureauhaus/server ProjectStoreManager', () => {
-  it('isolates single-store servers from ~/.bureauhaus/projects.json when registry is not enabled', async () => {
+describe('@bates/server ProjectStoreManager', () => {
+  it('isolates single-store servers from ~/.bates/projects.json when registry is not enabled', async () => {
     const dir = await makeTempDir();
     const dbA = path.join(dir, 'a.db');
     const artifactsA = path.join(dir, 'artifacts-a');
@@ -120,7 +120,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
           new URL('http://127.0.0.1/api/board?project=missing'),
         ),
       ).rejects.toSatisfy(
-        (err: unknown) => isBureauhausError(err) && err.code === 'NOT_FOUND',
+        (err: unknown) => isBatesError(err) && err.code === 'NOT_FOUND',
       );
     } finally {
       await manager.close();
@@ -138,8 +138,8 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(repoA, { recursive: true });
     await fs.mkdir(repoB, { recursive: true });
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
-    const artifactsA = path.join(repoA, '.bureauhaus', 'artifacts');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
+    const artifactsA = path.join(repoA, '.bates', 'artifacts');
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -168,7 +168,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
 
       // Removing the only project fails with VALIDATION_ERROR
       await expect(manager.removeProject('repo-alpha')).rejects.toSatisfy(
-        (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+        (err: unknown) => isBatesError(err) && err.code === 'VALIDATION_ERROR',
       );
 
       // Register second repo with auto-init
@@ -184,13 +184,13 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect((await ctxB.store.getBoardMeta())?.name).toBe('Beta');
       await ctxB.store.createCard({ id: 'card_b', title: 'Beta Task' }, actor);
 
-      // Verify store isolation via query param and X-Bureauhaus-Project header
+      // Verify store isolation via query param and X-Bates-Project header
       const ctxAByQuery = await manager.resolveProjectContext(
         fakeRequest(),
         new URL('http://127.0.0.1/api/cards?project=repo-alpha'),
       );
       const ctxBByHeader = await manager.resolveProjectContext(
-        fakeRequest({ 'x-bureauhaus-project': 'repo-beta' }),
+        fakeRequest({ 'x-bates-project': 'repo-beta' }),
         new URL('http://127.0.0.1/api/cards'),
       );
       expect((await ctxAByQuery.store.listCards()).map((c) => c.id)).toEqual(['card_a']);
@@ -217,7 +217,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       await expect(
         manager.addProject({ repo_path: repoC, auto_init: false }),
       ).rejects.toSatisfy(
-        (err: unknown) => isBureauhausError(err) && err.code === 'VALIDATION_ERROR',
+        (err: unknown) => isBatesError(err) && err.code === 'VALIDATION_ERROR',
       );
     } finally {
       await manager.close();
@@ -233,7 +233,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(repoA, { recursive: true });
     await fs.mkdir(repoB, { recursive: true });
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -242,7 +242,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
 
     const manager = new ProjectStoreManager({
       store: storeA,
-      artifactsDir: path.join(repoA, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(repoA, '.bates', 'artifacts'),
       maxArtifactBytes: 1024 * 1024,
       defaultActor: { actor_type: 'user', actor_id: 'operator' },
       enableProjectRegistry: true,
@@ -276,7 +276,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     }
   });
 
-  it('dispatches /api/projects routes, Bearer auth, and ?project= isolation through createBureauhausServer', async () => {
+  it('dispatches /api/projects routes, Bearer auth, and ?project= isolation through createBatesServer', async () => {
     const dir = await makeTempDir();
     const registryPath = path.join(dir, 'projects.json');
     const repoA = path.join(dir, 'srv-a');
@@ -284,15 +284,15 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(repoA, { recursive: true });
     await fs.mkdir(repoB, { recursive: true });
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
     });
     const token = 'in-process-token';
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store: storeA,
-      artifactsDir: path.join(repoA, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(repoA, '.bates', 'artifacts'),
       bearerToken: token,
       enableProjectRegistry: true,
       projectsRegistryPath: registryPath,
@@ -461,7 +461,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
   });
 
   it('does not hijack an already-set active_project_id on startup and infers project name from package.json in addProject', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-no-hijack-');
+    const dir = await makeTempDir('bates-pm-no-hijack-');
     const registryPath = path.join(dir, 'projects.json');
     const repoA = path.join(dir, 'repo-alpha');
     const repoB = path.join(dir, 'repo-beta');
@@ -475,7 +475,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       'utf8',
     );
 
-    const dbB = path.join(repoB, '.bureauhaus', 'bureauhaus.db');
+    const dbB = path.join(repoB, '.bates', 'bates.db');
     const storeB = new SqliteStore(dbB, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -495,7 +495,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       registryPath,
     );
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -504,7 +504,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
 
     const manager = new ProjectStoreManager({
       store: storeA,
-      artifactsDir: path.join(repoA, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(repoA, '.bates', 'artifacts'),
       maxArtifactBytes: 1024 * 1024,
       defaultActor: actor,
       enableProjectRegistry: true,
@@ -543,7 +543,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
   });
 
   it('resolves file repo_path upward to repo root and supports rename, details, and instruction sync via manager and HTTP', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-details-');
+    const dir = await makeTempDir('bates-pm-details-');
     const registryPath = path.join(dir, 'projects.json');
     const repoA = path.join(dir, 'repo-main');
     const repoB = path.join(dir, 'repo-file-target');
@@ -579,7 +579,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(path.dirname(deepFile), { recursive: true });
     await fs.writeFile(deepFile, 'plain file\n', 'utf8');
 
-    const dbA = path.join(repoA, '.bureauhaus', 'bureauhaus.db');
+    const dbA = path.join(repoA, '.bates', 'bates.db');
     const storeA = new SqliteStore(dbA, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -632,9 +632,9 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     );
 
     const token = 'details-route-token';
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store: storeA,
-      artifactsDir: path.join(repoA, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(repoA, '.bates', 'artifacts'),
       bearerToken: token,
       enableProjectRegistry: true,
       projectsRegistryPath: registryPath,
@@ -842,7 +842,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
   });
 
   it('auto-syncs detected dot-folders on addProject and syncs repo instruction files on POST /api/decisions/:id/(approve|retire)', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-autosync-');
+    const dir = await makeTempDir('bates-pm-autosync-');
     const registryPath = path.join(dir, 'projects.json');
     const repoMain = path.join(dir, 'repo-main');
     const repoWithClaude = path.join(dir, 'repo-with-claude');
@@ -857,7 +857,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     );
     await fs.mkdir(repoClean, { recursive: true });
 
-    const dbMain = path.join(repoMain, '.bureauhaus', 'bureauhaus.db');
+    const dbMain = path.join(repoMain, '.bates', 'bates.db');
     const storeMain = new SqliteStore(dbMain, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -879,9 +879,9 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     );
 
     const token = 'autosync-token';
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store: storeMain,
-      artifactsDir: path.join(repoMain, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(repoMain, '.bates', 'artifacts'),
       bearerToken: token,
       enableProjectRegistry: true,
       projectsRegistryPath: registryPath,
@@ -919,7 +919,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
         'utf8',
       );
       expect(claudeShim).toContain('Keep existing section.');
-      expect(claudeShim).toContain('<!-- bureauhaus:begin -->');
+      expect(claudeShim).toContain('<!-- bates:begin -->');
 
       // 2. Registering a repo with no dot-folders or root instruction files skips auto-sync
       const addCleanRes = await dispatchInProcessHttp(
@@ -1003,22 +1003,22 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     }
   });
 
-  it('discovers workspace repos at shallow depth <= 2, skipping node_modules and hidden dirs, and reads BUREAUHAUS_WORKSPACES_ROOTS', async () => {
-    const baseDir = await makeTempDir('bureauhaus-discover-');
+  it('discovers workspace repos at shallow depth <= 2, skipping node_modules and hidden dirs, and reads BATES_WORKSPACES_ROOTS', async () => {
+    const baseDir = await makeTempDir('bates-discover-');
     const wsRoot1 = path.join(baseDir, 'ws1');
     const wsRoot2 = path.join(baseDir, 'ws2');
     const registryPath = path.join(baseDir, 'projects.json');
 
-    // Depth 1 git dir with package.json and existing .bureauhaus/bureauhaus.db
+    // Depth 1 git dir with package.json and existing .bates/bates.db
     const repoAlpha = path.join(wsRoot1, 'alpha');
     await fs.mkdir(path.join(repoAlpha, '.git'), { recursive: true });
-    await fs.mkdir(path.join(repoAlpha, '.bureauhaus'), { recursive: true });
+    await fs.mkdir(path.join(repoAlpha, '.bates'), { recursive: true });
     await fs.writeFile(
       path.join(repoAlpha, 'package.json'),
       JSON.stringify({ name: '@acme/alpha-service' }),
       'utf8',
     );
-    await fs.writeFile(path.join(repoAlpha, '.bureauhaus', 'bureauhaus.db'), '', 'utf8');
+    await fs.writeFile(path.join(repoAlpha, '.bates', 'bates.db'), '', 'utf8');
 
     // Depth 2 worktree (.git file)
     const repoBeta = path.join(wsRoot1, 'org', 'beta-wt');
@@ -1045,8 +1045,8 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       registryPath,
     );
 
-    const prevEnv = process.env.BUREAUHAUS_WORKSPACES_ROOTS;
-    process.env.BUREAUHAUS_WORKSPACES_ROOTS = `${wsRoot1}${path.delimiter}${wsRoot2},${path.join(baseDir, 'missing-root')}`;
+    const prevEnv = process.env.BATES_WORKSPACES_ROOTS;
+    process.env.BATES_WORKSPACES_ROOTS = `${wsRoot1}${path.delimiter}${wsRoot2},${path.join(baseDir, 'missing-root')}`;
     try {
       const discovered = await discoverWorkspaceProjects(undefined, registry);
       expect(discovered.roots).toEqual([path.resolve(wsRoot1), path.resolve(wsRoot2)]);
@@ -1056,21 +1056,21 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
           name: 'alpha-service',
           already_registered: false,
           existing_project_id: null,
-          has_bureauhaus_db: true,
+          has_bates_db: true,
         },
         {
           repo_path: path.resolve(repoBeta),
           name: 'beta-wt',
           already_registered: false,
           existing_project_id: null,
-          has_bureauhaus_db: false,
+          has_bates_db: false,
         },
         {
           repo_path: path.resolve(repoGamma),
           name: 'Gamma Custom',
           already_registered: true,
           existing_project_id: 'gamma',
-          has_bureauhaus_db: false,
+          has_bates_db: false,
         },
       ]);
 
@@ -1078,15 +1078,15 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(empty).toEqual({ roots: [], candidates: [] });
     } finally {
       if (prevEnv === undefined) {
-        delete process.env.BUREAUHAUS_WORKSPACES_ROOTS;
+        delete process.env.BATES_WORKSPACES_ROOTS;
       } else {
-        process.env.BUREAUHAUS_WORKSPACES_ROOTS = prevEnv;
+        process.env.BATES_WORKSPACES_ROOTS = prevEnv;
       }
     }
   });
 
   it('translates host repo_path via pathMappings inside ProjectStoreManager.addProject', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-map-');
+    const dir = await makeTempDir('bates-pm-map-');
     const registryPath = path.join(dir, 'projects.json');
     const mainRepo = path.join(dir, 'main-repo');
     const containerWorkspaces = path.join(dir, 'workspaces');
@@ -1094,7 +1094,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(mainRepo, { recursive: true });
     await fs.mkdir(path.join(containerTargetRepo, '.git'), { recursive: true });
 
-    const dbMain = path.join(mainRepo, '.bureauhaus', 'bureauhaus.db');
+    const dbMain = path.join(mainRepo, '.bates', 'bates.db');
     const storeMain = new SqliteStore(dbMain, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -1102,7 +1102,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
 
     const manager = new ProjectStoreManager({
       store: storeMain,
-      artifactsDir: path.join(mainRepo, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(mainRepo, '.bates', 'artifacts'),
       maxArtifactBytes: 1024 * 1024,
       defaultActor: { actor_type: 'user', actor_id: 'operator' },
       enableProjectRegistry: true,
@@ -1133,8 +1133,8 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     }
   });
 
-  it('propagates BUREAUHAUS_MIRRORS_DIR, BUREAUHAUS_GITHUB_TOKEN, and BUREAUHAUS_ATTESTATION_SECRET into opened child project stores', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-remote-env-');
+  it('propagates BATES_MIRRORS_DIR, BATES_GITHUB_TOKEN, and BATES_ATTESTATION_SECRET into opened child project stores', async () => {
+    const dir = await makeTempDir('bates-pm-remote-env-');
     const registryPath = path.join(dir, 'projects.json');
     const mainRepo = path.join(dir, 'main-repo');
     const childRepo = path.join(dir, 'child-repo');
@@ -1142,14 +1142,14 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
     await fs.mkdir(mainRepo, { recursive: true });
     await fs.mkdir(childRepo, { recursive: true });
 
-    const prevMirrors = process.env.BUREAUHAUS_MIRRORS_DIR;
-    const prevGithubToken = process.env.BUREAUHAUS_GITHUB_TOKEN;
-    const prevAttestation = process.env.BUREAUHAUS_ATTESTATION_SECRET;
-    process.env.BUREAUHAUS_MIRRORS_DIR = mirrorsDir;
-    process.env.BUREAUHAUS_GITHUB_TOKEN = 'ghp_pm_env_secret_123';
-    process.env.BUREAUHAUS_ATTESTATION_SECRET = 'pm-env-attestation-secret';
+    const prevMirrors = process.env.BATES_MIRRORS_DIR;
+    const prevGithubToken = process.env.BATES_GITHUB_TOKEN;
+    const prevAttestation = process.env.BATES_ATTESTATION_SECRET;
+    process.env.BATES_MIRRORS_DIR = mirrorsDir;
+    process.env.BATES_GITHUB_TOKEN = 'ghp_pm_env_secret_123';
+    process.env.BATES_ATTESTATION_SECRET = 'pm-env-attestation-secret';
 
-    const dbMain = path.join(mainRepo, '.bureauhaus', 'bureauhaus.db');
+    const dbMain = path.join(mainRepo, '.bates', 'bates.db');
     const storeMain = new SqliteStore(dbMain, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
@@ -1157,7 +1157,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
 
     const manager = new ProjectStoreManager({
       store: storeMain,
-      artifactsDir: path.join(mainRepo, '.bureauhaus', 'artifacts'),
+      artifactsDir: path.join(mainRepo, '.bates', 'artifacts'),
       maxArtifactBytes: 1024 * 1024,
       defaultActor: { actor_type: 'user', actor_id: 'operator' },
       enableProjectRegistry: true,
@@ -1175,9 +1175,9 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       });
 
       // Clear env after ProjectStoreManager construction to verify options were captured into child store verifier
-      delete process.env.BUREAUHAUS_MIRRORS_DIR;
-      delete process.env.BUREAUHAUS_GITHUB_TOKEN;
-      delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+      delete process.env.BATES_MIRRORS_DIR;
+      delete process.env.BATES_GITHUB_TOKEN;
+      delete process.env.BATES_ATTESTATION_SECRET;
 
       const childCtx = manager.listContexts().find((ctx) => ctx.id === added.project.id);
       expect(childCtx).toBeDefined();
@@ -1192,7 +1192,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
         { actor_type: 'agent', actor_id: 'a1', session_id: 's1' },
       );
 
-      const { signClientAttestation } = await import('@bureauhaus/core');
+      const { signClientAttestation } = await import('@bates/core');
       const attestation = signClientAttestation(
         {
           mode: 'client_attested',
@@ -1226,19 +1226,19 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
       expect(completed.receipt.verification_mode).toBe('client_attested');
     } finally {
       if (prevMirrors === undefined) {
-        delete process.env.BUREAUHAUS_MIRRORS_DIR;
+        delete process.env.BATES_MIRRORS_DIR;
       } else {
-        process.env.BUREAUHAUS_MIRRORS_DIR = prevMirrors;
+        process.env.BATES_MIRRORS_DIR = prevMirrors;
       }
       if (prevGithubToken === undefined) {
-        delete process.env.BUREAUHAUS_GITHUB_TOKEN;
+        delete process.env.BATES_GITHUB_TOKEN;
       } else {
-        process.env.BUREAUHAUS_GITHUB_TOKEN = prevGithubToken;
+        process.env.BATES_GITHUB_TOKEN = prevGithubToken;
       }
       if (prevAttestation === undefined) {
-        delete process.env.BUREAUHAUS_ATTESTATION_SECRET;
+        delete process.env.BATES_ATTESTATION_SECRET;
       } else {
-        process.env.BUREAUHAUS_ATTESTATION_SECRET = prevAttestation;
+        process.env.BATES_ATTESTATION_SECRET = prevAttestation;
       }
       await manager.close();
       await storeMain.close();
@@ -1246,9 +1246,9 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
   });
 
   it('periodically sweeps expired leases across open project contexts and broadcasts card.lease_expired over SSE', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-sweeper-');
+    const dir = await makeTempDir('bates-pm-sweeper-');
     const store = new SqliteStore(':memory:');
-    const srv = createBureauhausServer({
+    const srv = createBatesServer({
       store,
       artifactsDir: path.join(dir, 'artifacts'),
       host: '127.0.0.1',
@@ -1323,7 +1323,7 @@ describe('@bureauhaus/server ProjectStoreManager', () => {
   });
 
   it('does not run background lease sweeping when leaseSweepIntervalMs <= 0', async () => {
-    const dir = await makeTempDir('bureauhaus-pm-sweeper-off-');
+    const dir = await makeTempDir('bates-pm-sweeper-off-');
     const store = new SqliteStore(':memory:');
     const manager = new ProjectStoreManager({
       store,

@@ -1,11 +1,11 @@
 import fsSync from 'node:fs';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-export const BUREAUHAUS_UI_URI = 'ui://bureauhaus/studio' as const;
+export const BATES_UI_URI = 'ui://bates/studio' as const;
 
 const DEFAULT_SERVER_URL = 'http://127.0.0.1:8767';
 
-export interface BureauhausMcpAppOptions {
+export interface BatesMcpAppOptions {
   serverUrl?: string | undefined;
   bearerToken?: string | undefined;
   staticHtmlPath?: string | undefined;
@@ -101,7 +101,7 @@ function buildFallbackMcpAppHtml(
 
   const tokenMetaLine =
     normalizedToken && normalizedToken.length > 0
-      ? `\n  <meta name="bureauhaus-bearer-token" content="${escapeHtmlAttr(normalizedToken)}">`
+      ? `\n  <meta name="bates-bearer-token" content="${escapeHtmlAttr(normalizedToken)}">`
       : '';
 
   return `<!doctype html>
@@ -109,8 +109,8 @@ function buildFallbackMcpAppHtml(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="bureauhaus-server-url" content="${escapeHtmlAttr(serverUrl)}">${tokenMetaLine}
-  <title>Bureauhaus Studio</title>
+  <meta name="bates-server-url" content="${escapeHtmlAttr(serverUrl)}">${tokenMetaLine}
+  <title>Bates Studio</title>
   <style>
     :root {
       color-scheme: dark;
@@ -266,7 +266,7 @@ function buildFallbackMcpAppHtml(
     <header class="header">
       <div class="brand">
         <span id="status-dot" class="dot"></span>
-        <span>BUREAUHAUS STUDIO</span>
+        <span>BATES STUDIO</span>
       </div>
       <div class="meta-row">
         <span id="status-label" class="pill">Connecting…</span>
@@ -296,13 +296,13 @@ function buildFallbackMcpAppHtml(
     </section>
   </main>
 
-  <script id="bureauhaus-app-config" type="application/json">${serializeInlineJson(configPayload)}</script>
+  <script id="bates-app-config" type="application/json">${serializeInlineJson(configPayload)}</script>
   <script>
     (function () {
-      var cfgEl = document.getElementById('bureauhaus-app-config');
+      var cfgEl = document.getElementById('bates-app-config');
       var cfg = cfgEl ? JSON.parse(cfgEl.textContent || '{}') : {};
-      var serverMeta = document.querySelector('meta[name="bureauhaus-server-url"]');
-      var tokenMeta = document.querySelector('meta[name="bureauhaus-bearer-token"]');
+      var serverMeta = document.querySelector('meta[name="bates-server-url"]');
+      var tokenMeta = document.querySelector('meta[name="bates-bearer-token"]');
       var serverUrl = (serverMeta && serverMeta.getAttribute('content')) || cfg.serverUrl || '${escapeHtmlAttr(serverUrl)}';
       var bearerToken = (tokenMeta && tokenMeta.getAttribute('content')) || '';
       var boardUrl = serverUrl.replace(/\\/+$/, '') + '/api/board';
@@ -588,19 +588,19 @@ function buildFallbackMcpAppHtml(
 }
 
 /**
- * Builds the HTML document for the Bureauhaus `ui://bureauhaus/studio` MCP App.
+ * Builds the HTML document for the Bates `ui://bates/studio` MCP App.
  * If `staticHtmlPath` exists and is readable, serves it with injected server URL metadata;
  * otherwise builds a self-contained dark-matte Canvas 2D Studio & Board HTML view.
  */
-export function buildMcpAppHtml(options: BureauhausMcpAppOptions = {}): string {
+export function buildMcpAppHtml(options: BatesMcpAppOptions = {}): string {
   const serverUrl = normalizeServerUrl(options.serverUrl);
   const bearerToken = options.bearerToken?.trim();
   const staticHtml = tryReadStaticHtml(options.staticHtmlPath);
 
   if (staticHtml !== null) {
-    let injected = upsertMetaTag(staticHtml, 'bureauhaus-server-url', serverUrl);
+    let injected = upsertMetaTag(staticHtml, 'bates-server-url', serverUrl);
     if (bearerToken && bearerToken.length > 0) {
-      injected = upsertMetaTag(injected, 'bureauhaus-bearer-token', bearerToken);
+      injected = upsertMetaTag(injected, 'bates-bearer-token', bearerToken);
     }
     return injected;
   }
@@ -609,11 +609,11 @@ export function buildMcpAppHtml(options: BureauhausMcpAppOptions = {}): string {
 }
 
 /**
- * Registers the `ui://bureauhaus/studio` MCP App resource on a Bureauhaus `McpServer`.
+ * Registers the `ui://bates/studio` MCP App resource on a Bates `McpServer`.
  */
-export function registerBureauhausMcpAppResource(
+export function registerBatesMcpAppResource(
   server: McpServer,
-  options: BureauhausMcpAppOptions = {},
+  options: BatesMcpAppOptions = {},
 ): void {
   const serverUrl = normalizeServerUrl(options.serverUrl);
   const connectOrigin = extractHttpOrigin(serverUrl);
@@ -623,12 +623,12 @@ export function registerBureauhausMcpAppResource(
   };
 
   server.registerResource(
-    'bureauhaus-studio',
-    BUREAUHAUS_UI_URI,
+    'bates-studio',
+    BATES_UI_URI,
     {
-      title: 'Bureauhaus Studio',
+      title: 'Bates Studio',
       description:
-        'Dark-matte Hi-Bit Pixel Studio & live Ops Board MCP App view connected to Bureauhaus HTTP/SSE.',
+        'Dark-matte Hi-Bit Pixel Studio & live Ops Board MCP App view connected to Bates HTTP/SSE.',
       mimeType: 'text/html',
       _meta: {
         ui: uiMeta,

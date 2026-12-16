@@ -1,11 +1,11 @@
 import {
   DefaultDagEngine,
   SqliteStore,
-  isBureauhausError,
+  isBatesError,
   type ActorContext,
   type ErrorCode,
   type PendingDecisionSummary,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DefaultPolicyEvaluator,
@@ -42,8 +42,8 @@ async function expectErrorCode(
   } catch (error) {
     caught = error;
   }
-  expect(isBureauhausError(caught)).toBe(true);
-  if (isBureauhausError(caught)) {
+  expect(isBatesError(caught)).toBe(true);
+  if (isBatesError(caught)) {
     expect(caught.code).toBe(expectedCode);
   }
 }
@@ -732,8 +732,8 @@ describe('conflict detector, decision lifecycle & admission engine', () => {
     } catch (error) {
       caught = error;
     }
-    expect(isBureauhausError(caught)).toBe(true);
-    if (isBureauhausError(caught)) {
+    expect(isBatesError(caught)).toBe(true);
+    if (isBatesError(caught)) {
       expect(caught.code).toBe('DECISION_APPROVAL_REQUIRED');
       expect(caught.statusCode).toBe(412);
       expect(caught.details?.card_id).toBe('c_gate');

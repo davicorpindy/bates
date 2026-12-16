@@ -5,7 +5,7 @@ import {
   translateHostToContainerPath,
 } from './path-mapping.js';
 
-describe('@bureauhaus/core path-mapping', () => {
+describe('@bates/core path-mapping', () => {
   it('parses POSIX and Windows path mappings separated by commas or semicolons', () => {
     const mappings = parsePathMappings(
       ' /Users/alice/Projects/=/workspaces/ ; C:\\Projects\\=/workspaces/win/ ',
@@ -23,9 +23,10 @@ describe('@bureauhaus/core path-mapping', () => {
     expect(parsePathMappings('no-equals, =/workspaces, /host=, ;')).toEqual([]);
   });
 
-  it('loads mappings from env.BUREAUHAUS_PATH_MAPPINGS', () => {
+  it('loads mappings from env.BATES_PATH_MAPPINGS and falls back to BUREAUHAUS_PATH_MAPPINGS', () => {
     const loaded = loadPathMappingsFromEnv({
-      BUREAUHAUS_PATH_MAPPINGS: '/host/repos=/workspaces',
+      BATES_PATH_MAPPINGS: '/host/repos=/workspaces',
+      BUREAUHAUS_PATH_MAPPINGS: '/legacy/repos=/workspaces',
     });
     expect(loaded).toEqual([
       { hostPrefix: '/host/repos', containerPrefix: '/workspaces' },

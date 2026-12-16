@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { isBureauhausError } from './errors.js';
+import { isBatesError } from './errors.js';
 import { applyMigrations, MIGRATIONS } from './migrations.js';
 import { signClientAttestation } from './receipt-attestation.js';
 import { GitReceiptVerifier } from './receipt-verifier.js';
@@ -126,8 +126,8 @@ describe('SqliteStore', () => {
 
       for (const failure of rejected) {
         if (failure.status === 'rejected') {
-          expect(isBureauhausError(failure.reason)).toBe(true);
-          if (isBureauhausError(failure.reason)) {
+          expect(isBatesError(failure.reason)).toBe(true);
+          if (isBatesError(failure.reason)) {
             expect(failure.reason.code).toBe('ALREADY_CLAIMED');
             expect(failure.reason.statusCode).toBe(409);
           }
@@ -2978,10 +2978,10 @@ describe('SqliteStore', () => {
   });
 
   it('supports env-configured idle TTLs and retireIdleAgents bulk retirement', async () => {
-    const prevSubEnv = process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS;
-    const prevPmEnv = process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS;
-    process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS = '45';
-    process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS = '120';
+    const prevSubEnv = process.env.BATES_AGENT_IDLE_TTL_SECONDS;
+    const prevPmEnv = process.env.BATES_PM_IDLE_TTL_SECONDS;
+    process.env.BATES_AGENT_IDLE_TTL_SECONDS = '45';
+    process.env.BATES_PM_IDLE_TTL_SECONDS = '120';
 
     let currentTime = new Date('2026-12-16T11:00:00.000Z');
     const store = new SqliteStore(':memory:', {
@@ -3038,14 +3038,14 @@ describe('SqliteStore', () => {
     } finally {
       await store.close();
       if (prevSubEnv === undefined) {
-        delete process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS;
+        delete process.env.BATES_AGENT_IDLE_TTL_SECONDS;
       } else {
-        process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS = prevSubEnv;
+        process.env.BATES_AGENT_IDLE_TTL_SECONDS = prevSubEnv;
       }
       if (prevPmEnv === undefined) {
-        delete process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS;
+        delete process.env.BATES_PM_IDLE_TTL_SECONDS;
       } else {
-        process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS = prevPmEnv;
+        process.env.BATES_PM_IDLE_TTL_SECONDS = prevPmEnv;
       }
     }
   });

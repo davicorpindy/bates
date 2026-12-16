@@ -1,5 +1,5 @@
 {
-  "name": "@bureauhaus/release",
+  "name": "@bates/release",
   "version": "0.1.0-dev",
   "license": "Apache-2.0",
   "type": "module",
@@ -12,6 +12,6 @@
     }
   },
   "dependencies": {
-    "@bureauhaus/core": "*"
+    "@bates/core": "*"
   }
 }

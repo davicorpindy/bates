@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
+import { BATES_CLI_VERSION, runCli } from './index.js';
 import {
   UPDATE_CHECK_CACHE_TTL_MS,
   checkForUpdates,
@@ -14,7 +14,7 @@ import {
   detectInstallMode,
   formatUpdateNotice,
   hasUnsafeShellMetacharacters,
-  isBureauhausGitDir,
+  isBatesGitDir,
   isNewerSemver,
   needsWindowsShell,
   resolveGlobalUpdateCachePath,
@@ -28,7 +28,7 @@ import {
 
 const tempDirs: string[] = [];
 
-async function makeTempDir(prefix = 'bureauhaus-update-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-update-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -43,7 +43,7 @@ afterEach(async () => {
   }
 });
 
-describe('@bureauhaus/cli update-checker', () => {
+describe('@bates/cli update-checker', () => {
   it('compares SemVer versions accurately across prerelease, stable, and v-prefixed tags', () => {
     expect(isNewerSemver('0.1.0-dev', '0.1.0')).toBe(true);
     expect(isNewerSemver('0.1.0', '0.6.0')).toBe(true);
@@ -60,15 +60,15 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(isNewerSemver('0.1.0', 'not-a-version')).toBe(false);
   });
 
-  it('honors BUREAUHAUS_NO_UPDATE_CHECK=1 without touching network or cache', async () => {
+  it('honors BATES_NO_UPDATE_CHECK=1 without touching network or cache', async () => {
     const dir = await makeTempDir();
-    const cachePath = path.join(dir, '.bureauhaus', 'update-check.json');
+    const cachePath = path.join(dir, '.bates', 'update-check.json');
     const fetchMock = vi.fn<typeof fetch>();
 
     const result = await checkForUpdates({
       currentVersion: '0.1.0-dev',
       cachePath,
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       fetchFn: fetchMock,
       nowMs: Date.parse('2026-12-14T12:00:00.000Z'),
     });
@@ -86,14 +86,14 @@ describe('@bureauhaus/cli update-checker', () => {
 
   it('returns fresh 24h cache without network fetch and refreshes once expired', async () => {
     const dir = await makeTempDir();
-    const cachePath = path.join(dir, '.bureauhaus', 'update-check.json');
+    const cachePath = path.join(dir, '.bates', 'update-check.json');
     const t0 = Date.parse('2026-12-14T00:00:00.000Z');
 
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
         JSON.stringify({
           tag_name: 'v0.6.0',
-          html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+          html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -109,12 +109,12 @@ describe('@bureauhaus/cli update-checker', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [, init] = fetchMock.mock.calls[0]!;
-    expect((init?.headers as Record<string, string>)['User-Agent']).toBe('bureauhaus-cli');
+    expect((init?.headers as Record<string, string>)['User-Agent']).toBe('bates-cli');
     expect(first).toEqual({
       current_version: '0.5.0-dev',
       latest_version: '0.6.0',
       update_available: true,
-      release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+      release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
       checked_at: '2026-12-14T00:00:00.000Z',
       source: 'network',
     });
@@ -149,7 +149,7 @@ describe('@bureauhaus/cli update-checker', () => {
       new Response(
         JSON.stringify({
           tag_name: 'v0.7.0',
-          html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.7.0',
+          html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.7.0',
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -198,16 +198,16 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('detects git-clone vs npm install mode and gates dirty git working trees', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-');
+    const gitCloneDir = await makeTempDir('bates-git-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus' }),
+      JSON.stringify({ name: 'bates' }),
       'utf8',
     );
     expect(detectInstallMode(gitCloneDir)).toBe('git-clone');
 
-    const npmDir = await makeTempDir('bureauhaus-npm-');
+    const npmDir = await makeTempDir('bates-npm-');
     expect(detectInstallMode(npmDir)).toBe('npm');
 
     const unrelatedGitDir = await makeTempDir('other-git-');
@@ -229,7 +229,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const dirtyRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.5.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: dirtyRunner,
       stdout: () => undefined,
       stderr: (line) => dirtyStderr.push(line),
@@ -249,7 +249,7 @@ describe('@bureauhaus/cli update-checker', () => {
         current_version: '0.5.0-dev',
         latest_version: '0.6.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.6.0',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.6.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -277,7 +277,7 @@ describe('@bureauhaus/cli update-checker', () => {
       'npm install',
       'npm run build',
       'npm run build:web',
-      'npm link --workspace=@bureauhaus/cli',
+      'npm link --workspace=@bates/cli',
     ]);
     expect(cleanStdout.join('\n')).toContain(
       'Updated to v0.6.0. Restart any open MCP or serve sessions to load the new build.',
@@ -293,7 +293,7 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(refreshedCache.current_version).toBe('0.6.0');
     expect(refreshedCache.latest_version).toBe('0.6.0');
 
-    // npm mode runs npm install -g @bureauhaus/cli@latest
+    // npm mode runs npm install -g @bates/cli@latest
     const npmCalls: string[] = [];
     const npmRunner: CommandRunner = async (cmd, args) => {
       npmCalls.push(`${cmd} ${args.join(' ')}`);
@@ -302,22 +302,22 @@ describe('@bureauhaus/cli update-checker', () => {
     const npmRes = await runSelfUpdate({
       cwd: npmDir,
       currentVersion: '0.5.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: npmRunner,
       stdout: () => undefined,
       stderr: () => undefined,
     });
     expect(npmRes.exitCode).toBe(0);
     expect(npmRes.mode).toBe('npm');
-    expect(npmCalls).toEqual(['npm install -g @bureauhaus/cli@latest']);
+    expect(npmCalls).toEqual(['npm install -g @bates/cli@latest']);
   });
 
   it('restores package-lock.json when it is the only dirty file and lists offending files on real dirt', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-lock-');
+    const gitCloneDir = await makeTempDir('bates-git-lock-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.9.5-dev' }),
+      JSON.stringify({ name: 'bates', version: '0.9.5-dev' }),
       'utf8',
     );
 
@@ -328,7 +328,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const lockRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.5-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         const line = `${cmd} ${args.join(' ')}`;
         lockCalls.push(line);
@@ -350,7 +350,7 @@ describe('@bureauhaus/cli update-checker', () => {
       'npm install',
       'npm run build',
       'npm run build:web',
-      'npm link --workspace=@bureauhaus/cli',
+      'npm link --workspace=@bates/cli',
     ]);
     expect(lockStdout.join('\n')).toContain('package-lock.json');
 
@@ -360,7 +360,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const mixedRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.5-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         mixedCalls.push(`${cmd} ${args.join(' ')}`);
         return {
@@ -389,7 +389,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const manyRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.5-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async () => ({ exitCode: 0, stdout: `${manyLines}\n`, stderr: '' }),
       stdout: () => undefined,
       stderr: (line) => manyStderr.push(line),
@@ -420,19 +420,19 @@ describe('@bureauhaus/cli update-checker', () => {
             tag_name: 'v0.10.0',
             draft: true,
             prerelease: false,
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.10.0',
           },
           {
             tag_name: 'v0.9.0-alpha.5',
             draft: false,
             prerelease: true,
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-alpha.5',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.0-alpha.5',
           },
           {
             tag_name: 'v0.9.0-rc.1',
             draft: false,
             prerelease: true,
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.1',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.0-rc.1',
           },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -450,7 +450,7 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(preResult.latest_version).toBe('0.9.0-rc.1');
     expect(preResult.update_available).toBe(true);
     expect(preResult.release_url).toBe(
-      'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.1',
+      'https://github.com/davicorpindy/bates/releases/tag/v0.9.0-rc.1',
     );
 
     // 2. Prerelease currentVersion with older stable on /releases/latest still discovers newer prerelease
@@ -460,7 +460,7 @@ describe('@bureauhaus/cli update-checker', () => {
         return new Response(
           JSON.stringify({
             tag_name: 'v0.8.0',
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.8.0',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.8.0',
           }),
           { status: 200 },
         );
@@ -471,13 +471,13 @@ describe('@bureauhaus/cli update-checker', () => {
             tag_name: 'v0.9.0-rc.2',
             draft: false,
             prerelease: true,
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.9.0-rc.2',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.9.0-rc.2',
           },
           {
             tag_name: 'v0.8.0',
             draft: false,
             prerelease: false,
-            html_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.8.0',
+            html_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.8.0',
           },
         ]),
         { status: 200 },
@@ -507,11 +507,11 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('supports --no-link, --no-restart, best-effort npm link warning, and restartServiceFn', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-opts-');
+    const gitCloneDir = await makeTempDir('bates-git-opts-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.9.0-dev' }),
+      JSON.stringify({ name: 'bates', version: '0.9.0-dev' }),
       'utf8',
     );
 
@@ -522,7 +522,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const linkFailRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         if (cmd === 'npm' && args[0] === 'link') {
           return { exitCode: 13, stdout: '', stderr: 'EACCES permission denied' };
@@ -539,10 +539,10 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(linkFailRes.restarted).toBe(true);
     expect(linkFailRestart).toHaveBeenCalledTimes(1);
     expect(linkFailStderr.join('\n')).toContain(
-      'Warning: npm link --workspace=@bureauhaus/cli exited 13',
+      'Warning: npm link --workspace=@bates/cli exited 13',
     );
     expect(linkFailStdout.join('\n')).toContain(
-      'Restarted Bureauhaus server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
+      'Restarted Bates server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
     );
     expect(linkFailStdout.join('\n')).toContain(
       'Updated to v0.9.0-dev. Restart any open MCP stdio sessions if needed.',
@@ -556,7 +556,7 @@ describe('@bureauhaus/cli update-checker', () => {
       currentVersion: '0.9.0-dev',
       noLink: true,
       noRestart: true,
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         skipCalls.push(`${cmd} ${args.join(' ')}`);
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -582,70 +582,70 @@ describe('@bureauhaus/cli update-checker', () => {
   it('resolves installed version, global cache path, and configurable TTL', async () => {
     expect(resolveInstalledVersion('0.1.0-dev')).toBe('0.16.0-dev');
 
-    const pkgDir = await makeTempDir('bureauhaus-ver-');
+    const pkgDir = await makeTempDir('bates-ver-');
     await fs.writeFile(
       path.join(pkgDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: 'v1.4.0-rc.2' }),
+      JSON.stringify({ name: 'bates', version: 'v1.4.0-rc.2' }),
       'utf8',
     );
     expect(resolveInstalledVersion('0.1.0-dev', pkgDir)).toBe('1.4.0-rc.2');
 
-    const emptyDir = await makeTempDir('bureauhaus-no-pkg-');
+    const emptyDir = await makeTempDir('bates-no-pkg-');
     expect(resolveInstalledVersion('0.1.0-fallback', emptyDir)).toBe('0.1.0-fallback');
 
-    expect(resolveGlobalUpdateCachePath('/custom/cache.json', { BUREAUHAUS_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/custom/cache.json');
-    expect(resolveGlobalUpdateCachePath(undefined, { BUREAUHAUS_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/env/cache.json');
+    expect(resolveGlobalUpdateCachePath('/custom/cache.json', { BATES_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/custom/cache.json');
+    expect(resolveGlobalUpdateCachePath(undefined, { BATES_UPDATE_CACHE_FILE: '/env/cache.json' })).toBe('/env/cache.json');
     expect(resolveGlobalUpdateCachePath(undefined, {})).toBe(
-      path.join(os.homedir(), '.bureauhaus', 'update-check.json'),
+      path.join(os.homedir(), '.bates', 'update-check.json'),
     );
 
     expect(resolveUpdateCacheTtlMs({})).toBe(6 * 60 * 60 * 1_000);
-    expect(resolveUpdateCacheTtlMs({ BUREAUHAUS_UPDATE_CHECK_TTL_MS: '120000' })).toBe(120_000);
-    expect(resolveUpdateCacheTtlMs({ BUREAUHAUS_UPDATE_CHECK_TTL_MS: 'invalid' })).toBe(
+    expect(resolveUpdateCacheTtlMs({ BATES_UPDATE_CHECK_TTL_MS: '120000' })).toBe(120_000);
+    expect(resolveUpdateCacheTtlMs({ BATES_UPDATE_CHECK_TTL_MS: 'invalid' })).toBe(
       6 * 60 * 60 * 1_000,
     );
   });
 
-  it('prefers root bureauhaus package.json over workspace @bureauhaus/cli in .git-less monorepo layouts and falls back to @bureauhaus/cli for npm installs', async () => {
-    const monorepoRoot = await makeTempDir('bureauhaus-docker-monorepo-');
+  it('prefers root bates package.json over workspace @bates/cli in .git-less monorepo layouts and falls back to @bates/cli for npm installs', async () => {
+    const monorepoRoot = await makeTempDir('bates-docker-monorepo-');
     const cliDistDir = path.join(monorepoRoot, 'packages', 'cli', 'dist');
     await fs.mkdir(cliDistDir, { recursive: true });
     await fs.writeFile(
       path.join(monorepoRoot, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.11.0-dev' }),
+      JSON.stringify({ name: 'bates', version: '0.11.0-dev' }),
       'utf8',
     );
     await fs.writeFile(
       path.join(monorepoRoot, 'packages', 'cli', 'package.json'),
-      JSON.stringify({ name: '@bureauhaus/cli', version: '0.1.0-dev' }),
+      JSON.stringify({ name: '@bates/cli', version: '0.1.0-dev' }),
       'utf8',
     );
 
     expect(resolveInstalledVersion('0.0.0-dev', cliDistDir)).toBe('0.11.0-dev');
 
-    const standalonePkgDir = await makeTempDir('bureauhaus-standalone-npm-');
+    const standalonePkgDir = await makeTempDir('bates-standalone-npm-');
     const standaloneDistDir = path.join(standalonePkgDir, 'dist');
     await fs.mkdir(standaloneDistDir, { recursive: true });
     await fs.writeFile(
       path.join(standalonePkgDir, 'package.json'),
-      JSON.stringify({ name: '@bureauhaus/cli', version: '0.11.0' }),
+      JSON.stringify({ name: '@bates/cli', version: '0.11.0' }),
       'utf8',
     );
 
     expect(resolveInstalledVersion('0.0.0-dev', standaloneDistDir)).toBe('0.11.0');
   });
 
-  it('supports `bureauhaus update --check` through CLI using cached release metadata', async () => {
-    const workDir = await makeTempDir('bureauhaus-cli-upd-');
-    const cachePath = path.join(workDir, '.bureauhaus', 'update-check.json');
+  it('supports `bates update --check` through CLI using cached release metadata', async () => {
+    const workDir = await makeTempDir('bates-cli-upd-');
+    const cachePath = path.join(workDir, '.bates', 'update-check.json');
     await fs.mkdir(path.dirname(cachePath), { recursive: true });
     await fs.writeFile(
       cachePath,
       JSON.stringify({
-        current_version: BUREAUHAUS_CLI_VERSION,
+        current_version: BATES_CLI_VERSION,
         latest_version: '0.16.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.16.0',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.16.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -653,10 +653,10 @@ describe('@bureauhaus/cli update-checker', () => {
 
     const stdout: string[] = [];
     const stderr: string[] = [];
-    const prevDisable = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
-    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
-    delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
-    process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cachePath;
+    const prevDisable = process.env.BATES_NO_UPDATE_CHECK;
+    const prevCacheFile = process.env.BATES_UPDATE_CACHE_FILE;
+    delete process.env.BATES_NO_UPDATE_CHECK;
+    process.env.BATES_UPDATE_CACHE_FILE = cachePath;
     try {
       const code = await runCli(['update', '--check'], {
         cwd: workDir,
@@ -666,18 +666,18 @@ describe('@bureauhaus/cli update-checker', () => {
       expect(code).toBe(0);
       expect(stderr).toEqual([]);
       expect(stdout.join('\n')).toContain(
-        `Update available: v${BUREAUHAUS_CLI_VERSION} -> v0.16.0`,
+        `Update available: v${BATES_CLI_VERSION} -> v0.16.0`,
       );
     } finally {
       if (prevDisable !== undefined) {
-        process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevDisable;
+        process.env.BATES_NO_UPDATE_CHECK = prevDisable;
       } else {
-        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+        delete process.env.BATES_NO_UPDATE_CHECK;
       }
       if (prevCacheFile !== undefined) {
-        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+        process.env.BATES_UPDATE_CACHE_FILE = prevCacheFile;
       } else {
-        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+        delete process.env.BATES_UPDATE_CACHE_FILE;
       }
     }
 
@@ -685,13 +685,13 @@ describe('@bureauhaus/cli update-checker', () => {
       current_version: '0.9.0-dev',
       latest_version: '0.10.0',
       update_available: true,
-      release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
+      release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.10.0',
       checked_at: new Date().toISOString(),
       source: 'cache',
     });
-    expect(notice).toContain('Bureauhaus v0.10.0 is available');
+    expect(notice).toContain('Bates v0.10.0 is available');
     expect(notice).toContain('b8s update');
-    expect(notice).toContain('bureauhaus update');
+    expect(notice).toContain('bates update');
   });
 
   it('needsWindowsShell detects Windows .cmd/.bat/npm/npx shims while keeping git and POSIX direct', () => {
@@ -742,7 +742,7 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(gitRes.exitCode).toBe(0);
     const linkRes = await winRunner(
       'npm.cmd',
-      ['link', '--workspace=@bureauhaus/cli'],
+      ['link', '--workspace=@bates/cli'],
       'C:\\repo',
     );
     expect(linkRes.exitCode).toBe(0);
@@ -802,11 +802,11 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('prints manual fallback hint when an update step fails with EINVAL or ENOENT', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-einval-');
+    const gitCloneDir = await makeTempDir('bates-einval-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.9.0-dev' }),
+      JSON.stringify({ name: 'bates', version: '0.9.0-dev' }),
       'utf8',
     );
 
@@ -814,7 +814,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const einvalRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd) => {
         if (cmd === 'npm') {
           return { exitCode: 1, stdout: '', stderr: 'spawn npm.cmd EINVAL' };
@@ -828,14 +828,14 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(einvalRes.updated).toBe(false);
     expect(einvalStderr.join('\n')).toContain('EINVAL');
     expect(einvalStderr.join('\n')).toContain(
-      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bates/cli',
     );
 
     const enoentStderr: string[] = [];
     const enoentRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd) => {
         if (cmd === 'npm') {
           return { exitCode: 1, stdout: '', stderr: 'spawn npm ENOENT' };
@@ -847,32 +847,32 @@ describe('@bureauhaus/cli update-checker', () => {
     });
     expect(enoentRes.exitCode).toBe(1);
     expect(enoentStderr.join('\n')).toContain(
-      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bates/cli',
     );
 
-    const npmModeDir = await makeTempDir('bureauhaus-npm-enoent-');
+    const npmModeDir = await makeTempDir('bates-npm-enoent-');
     const npmEnoentStderr: string[] = [];
     const npmEnoentRes = await runSelfUpdate({
       cwd: npmModeDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async () => ({ exitCode: 1, stdout: '', stderr: 'spawn npm ENOENT' }),
       stdout: () => undefined,
       stderr: (line) => npmEnoentStderr.push(line),
     });
     expect(npmEnoentRes.exitCode).toBe(1);
-    expect(npmEnoentStderr.join('\n')).toContain('npm install -g @bureauhaus/cli@latest');
+    expect(npmEnoentStderr.join('\n')).toContain('npm install -g @bates/cli@latest');
   });
 
   it('delegates git-clone post-pull steps to scripts/update-steps.mjs when present and propagates failures', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-bootstrap-');
+    const gitCloneDir = await makeTempDir('bates-git-bootstrap-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.mkdir(path.join(gitCloneDir, 'scripts'));
     const scriptPath = path.join(gitCloneDir, 'scripts', 'update-steps.mjs');
     await fs.writeFile(scriptPath, '// bootstrap script placeholder\n', 'utf8');
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.9.4-dev' }),
+      JSON.stringify({ name: 'bates', version: '0.9.4-dev' }),
       'utf8',
     );
 
@@ -881,7 +881,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const delegatedRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.3-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args, cwd) => {
         delegatedCalls.push({ cmd, args, cwd });
         if (cmd === process.execPath) {
@@ -913,7 +913,7 @@ describe('@bureauhaus/cli update-checker', () => {
       cwd: gitCloneDir,
       currentVersion: '0.9.3-dev',
       noLink: true,
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         noLinkCalls.push({ cmd, args });
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -933,7 +933,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const failRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.3-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd) => {
         if (cmd === process.execPath) {
           return { exitCode: 2, stdout: '', stderr: 'npm run build exited with status 2' };
@@ -948,7 +948,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const failErrText = failStderr.join('\n');
     expect(failErrText).toContain('npm run build exited with status 2');
     expect(failErrText).toContain(
-      'npm install && npm run build && npm run build:web && npm link --workspace=@bureauhaus/cli',
+      'npm install && npm run build && npm run build:web && npm link --workspace=@bates/cli',
     );
 
     // (b) Falls back to in-process steps when scripts/update-steps.mjs is missing
@@ -957,7 +957,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const fallbackRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.3-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       runCmd: async (cmd, args) => {
         fallbackCalls.push(`${cmd} ${args.join(' ')}`);
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -973,7 +973,7 @@ describe('@bureauhaus/cli update-checker', () => {
       'npm install',
       'npm run build',
       'npm run build:web',
-      'npm link --workspace=@bureauhaus/cli',
+      'npm link --workspace=@bates/cli',
     ]);
   });
 
@@ -981,7 +981,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const execFileAsync = promisify(execFile);
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
     const scriptPath = path.join(repoRoot, 'scripts', 'update-steps.mjs');
-    const tmpRepo = await makeTempDir('bureauhaus-dry-run-');
+    const tmpRepo = await makeTempDir('bates-dry-run-');
 
     const { stdout, stderr } = await execFileAsync(
       process.execPath,
@@ -994,7 +994,7 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(lines[0]).toMatch(/^Running: npm(?:\.cmd)? install$/);
     expect(lines[1]).toMatch(/^Running: npm(?:\.cmd)? run build$/);
     expect(lines[2]).toMatch(/^Running: npm(?:\.cmd)? run build:web$/);
-    expect(lines[3]).toMatch(/^Running: npm(?:\.cmd)? link --workspace=@bureauhaus\/cli$/);
+    expect(lines[3]).toMatch(/^Running: npm(?:\.cmd)? link --workspace=@bates\/cli$/);
 
     const noLinkResult = await execFileAsync(
       process.execPath,
@@ -1007,11 +1007,11 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('invokes built CLI service restart --if-running --json in git-clone mode and falls back to restartRuntimeFn when missing or non-JSON', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-restart-');
+    const gitCloneDir = await makeTempDir('bates-git-restart-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.10.0' }),
+      JSON.stringify({ name: 'bates', version: '0.10.0' }),
       'utf8',
     );
     const builtCliEntry = path.join(gitCloneDir, 'packages', 'cli', 'dist', 'index.js');
@@ -1025,7 +1025,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const res = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       nodeExecPath: '/custom/node',
       runCmd: async (cmd, args, cwd) => {
@@ -1072,7 +1072,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const outText = out.join('\n');
     expect(outText).toContain(`Repository: ${gitCloneDir}`);
     expect(outText).toContain(
-      'Restarted Bureauhaus server & UI (v0.10.0) — open browser tabs will auto-refresh.',
+      'Restarted Bates server & UI (v0.10.0) — open browser tabs will auto-refresh.',
     );
     expect(outText).toContain(
       'Updated to v0.10.0. Restart any open MCP stdio sessions if needed.',
@@ -1085,7 +1085,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const fallbackRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       runCmd: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
       restartRuntimeFn: async (opts) => {
@@ -1129,7 +1129,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const nonJsonRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       runCmd: async (_cmd, args) => {
         if (args[1] === 'service' && args[2] === 'restart') {
@@ -1160,15 +1160,15 @@ describe('@bureauhaus/cli update-checker', () => {
   });
 
   it('invokes service restart --if-running --json in npm mode and falls back cleanly', async () => {
-    const npmDir = await makeTempDir('bureauhaus-npm-restart-');
+    const npmDir = await makeTempDir('bates-npm-restart-');
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const out: string[] = [];
-    const expectedBin = process.platform === 'win32' ? 'bureauhaus.cmd' : 'bureauhaus';
+    const expectedBin = process.platform === 'win32' ? 'bates.cmd' : 'bates';
 
     const res = await runSelfUpdate({
       cwd: npmDir,
       currentVersion: '0.9.0-dev',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       runCmd: async (cmd, args) => {
         calls.push({ cmd, args });
@@ -1193,20 +1193,20 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(res.mode).toBe('npm');
     expect(res.restarted).toBe(true);
     expect(calls).toEqual([
-      { cmd: 'npm', args: ['install', '-g', '@bureauhaus/cli@latest'] },
+      { cmd: 'npm', args: ['install', '-g', '@bates/cli@latest'] },
       { cmd: expectedBin, args: ['service', 'restart', '--if-running', '--json'] },
     ]);
     expect(out.join('\n')).toContain(
-      'Restarted Bureauhaus server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
+      'Restarted Bates server & UI (v0.9.0-dev) — open browser tabs will auto-refresh.',
     );
   });
 
   it('prints pid on restart success, fails closed on stale-version restart errors, and resolves repo cwd when invoked outside clone', async () => {
-    const gitCloneDir = await makeTempDir('bureauhaus-git-ver-');
+    const gitCloneDir = await makeTempDir('bates-git-ver-');
     await fs.mkdir(path.join(gitCloneDir, '.git'));
     await fs.writeFile(
       path.join(gitCloneDir, 'package.json'),
-      JSON.stringify({ name: 'bureauhaus', version: '0.10.2' }),
+      JSON.stringify({ name: 'bates', version: '0.10.2' }),
       'utf8',
     );
     const builtCliEntry = path.join(gitCloneDir, 'packages', 'cli', 'dist', 'index.js');
@@ -1219,7 +1219,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const okRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.10.1',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       nodeExecPath: '/custom/node',
       runCmd: async (cmd, args) => {
@@ -1244,7 +1244,7 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(okRes.restarted).toBe(true);
     expect(okErr).toEqual([]);
     expect(okOut.join('\n')).toContain(
-      'Restarted Bureauhaus server & UI (v0.10.2, pid 12345) — open browser tabs will auto-refresh.',
+      'Restarted Bates server & UI (v0.10.2, pid 12345) — open browser tabs will auto-refresh.',
     );
 
     // 2. Stale-version or non-zero restart failure emits warning and NEVER prints fake restart success
@@ -1253,7 +1253,7 @@ describe('@bureauhaus/cli update-checker', () => {
     const failRes = await runSelfUpdate({
       cwd: gitCloneDir,
       currentVersion: '0.10.1',
-      env: { BUREAUHAUS_NO_UPDATE_CHECK: '1' },
+      env: { BATES_NO_UPDATE_CHECK: '1' },
       allowRestartInTest: true,
       nodeExecPath: '/custom/node',
       runCmd: async (cmd, args) => {
@@ -1266,7 +1266,7 @@ describe('@bureauhaus/cli update-checker', () => {
               version: '0.10.0',
               pid: 9999,
               error:
-                'Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bureauhaus clone, run `b8s service install` from this repo and retry.',
+                'Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bates clone, run `b8s service install` from this repo and retry.',
               warnings: ['Previous server reported stale version.'],
             }),
             stderr: '',
@@ -1282,18 +1282,18 @@ describe('@bureauhaus/cli update-checker', () => {
     expect(failRes.restarted).toBe(false);
     expect(failRes.warnings).toEqual([
       'Warning: Previous server reported stale version.',
-      'Warning: Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bureauhaus clone, run `b8s service install` from this repo and retry.',
+      'Warning: Server at http://127.0.0.1:8767 is still serving v0.10.0 instead of expected v0.10.2. If an OS service points to a different Bates clone, run `b8s service install` from this repo and retry.',
     ]);
     expect(failErr.join('\n')).toContain('still serving v0.10.0 instead of expected v0.10.2');
-    expect(failOut.join('\n')).not.toContain('Restarted Bureauhaus server & UI');
+    expect(failOut.join('\n')).not.toContain('Restarted Bates server & UI');
     expect(failOut.join('\n')).toContain(
       'Updated to v0.10.2. Restart any open MCP or serve sessions to load the new build.',
     );
 
-    // 3. resolveUpdateRepoCwd & isBureauhausGitDir resolve git-clone repo even from unrelated cwd
+    // 3. resolveUpdateRepoCwd & isBatesGitDir resolve git-clone repo even from unrelated cwd
     const unrelatedDir = await makeTempDir('unrelated-project-');
-    expect(isBureauhausGitDir(gitCloneDir)).toBe(true);
-    expect(isBureauhausGitDir(unrelatedDir)).toBe(false);
+    expect(isBatesGitDir(gitCloneDir)).toBe(true);
+    expect(isBatesGitDir(unrelatedDir)).toBe(false);
     expect(resolveUpdateRepoCwd(gitCloneDir)).toBe(gitCloneDir);
 
     const expectedModuleRepo = path.resolve(

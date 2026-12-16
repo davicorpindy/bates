@@ -10,7 +10,7 @@ import {
   ArtifactSchema,
   AvatarConfigSchema,
   BoardMetaSchema,
-  BureauhausError,
+  BatesError,
   ClaimTaskInputSchema,
   HeartbeatInputSchema,
   CardDependencySchema,
@@ -39,9 +39,9 @@ import {
   VERIFICATION_MODES,
   WorkStateSchema,
   applyMigrations,
-  createBureauhausError,
+  createBatesError,
   errors,
-  isBureauhausError,
+  isBatesError,
   type ActorContext,
   type Card,
 } from './index.js';
@@ -50,7 +50,7 @@ const ISO_NOW = '2026-12-14T01:00:00.000Z';
 const ISO_LATER = '2026-12-14T01:15:00.000Z';
 const SAMPLE_SHA256 = 'a'.repeat(64);
 
-describe('@bureauhaus/core errors', () => {
+describe('@bates/core errors', () => {
   it('defines all 16 error codes with canonical HTTP status codes', () => {
     expect(ERROR_CODES).toEqual([
       'NOT_FOUND',
@@ -81,14 +81,14 @@ describe('@bureauhaus/core errors', () => {
     expect(ERROR_STATUS_CODES.FORBIDDEN_ORIGIN).toBe(403);
   });
 
-  it('constructs BureauhausError instances, serializes JSON, and guards types', () => {
-    const err = createBureauhausError('LEASE_SUPERSEDED', 'Stale lease token 1', {
+  it('constructs BatesError instances, serializes JSON, and guards types', () => {
+    const err = createBatesError('LEASE_SUPERSEDED', 'Stale lease token 1', {
       details: { expected_token: 2, actual_token: 1 },
     });
 
     expect(err).toBeInstanceOf(Error);
-    expect(err).toBeInstanceOf(BureauhausError);
-    expect(err.name).toBe('BureauhausError');
+    expect(err).toBeInstanceOf(BatesError);
+    expect(err.name).toBe('BatesError');
     expect(err.code).toBe('LEASE_SUPERSEDED');
     expect(err.statusCode).toBe(409);
     expect(err.details).toEqual({ expected_token: 2, actual_token: 1 });
@@ -101,18 +101,18 @@ describe('@bureauhaus/core errors', () => {
       },
     });
 
-    expect(isBureauhausError(err)).toBe(true);
+    expect(isBatesError(err)).toBe(true);
     expect(
-      isBureauhausError({
-        name: 'BureauhausError',
+      isBatesError({
+        name: 'BatesError',
         code: 'NOT_FOUND',
         statusCode: 404,
         message: 'missing',
       }),
     ).toBe(true);
-    expect(isBureauhausError(new Error('plain'))).toBe(false);
-    expect(isBureauhausError(null)).toBe(false);
-    expect(isBureauhausError('oops')).toBe(false);
+    expect(isBatesError(new Error('plain'))).toBe(false);
+    expect(isBatesError(null)).toBe(false);
+    expect(isBatesError('oops')).toBe(false);
 
     expect(errors.notFound('Card missing').code).toBe('NOT_FOUND');
     expect(errors.versionConflict('Bad version').code).toBe('VERSION_CONFLICT');
@@ -137,7 +137,7 @@ describe('@bureauhaus/core errors', () => {
   });
 });
 
-describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
+describe('@bates/core migrations & SQLite STRICT WAL invariants', () => {
   it('runs applyMigrations idempotently on :memory: and configures PRAGMAs', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -350,7 +350,7 @@ describe('@bureauhaus/core migrations & SQLite STRICT WAL invariants', () => {
   });
 });
 
-describe('@bureauhaus/core entity & MCP Zod schemas', () => {
+describe('@bates/core entity & MCP Zod schemas', () => {
   it('validates all canonical domain entity schemas and rejects malformed payloads', () => {
     const actor: ActorContext = ActorContextSchema.parse({
       actor_type: 'agent',

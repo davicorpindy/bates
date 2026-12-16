@@ -20,7 +20,7 @@ import {
   SemverBumpSchema,
   WorkMetricsFilterSchema,
   errors,
-  isBureauhausError,
+  isBatesError,
   type ActorContext,
   type BoardSnapshotInput,
   type CardComment,
@@ -36,19 +36,19 @@ import {
   type UpdateCardInput,
   type WorkMetricsFilter,
   type WorkMetricsOutput,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
   compilePolicyFiles,
   syncHarnessInstructionFiles,
-} from '@bureauhaus/policy';
+} from '@bates/policy';
 import {
   ReleaseExecutionActionsSchema,
   confirmAndShipRelease,
   executeReleaseActions,
   planReleaseExecution,
   proposeSemverRelease,
-} from '@bureauhaus/release';
+} from '@bates/release';
 import { DEFAULT_MAX_ARTIFACT_BYTES } from './artifacts.js';
 import {
   ProjectStoreManager,
@@ -90,7 +90,7 @@ export interface HealthUpdateInfo {
   source?: 'cache' | 'network' | 'disabled' | 'error' | undefined;
 }
 
-export interface BureauhausServerOptions {
+export interface BatesServerOptions {
   store: Store;
   artifactsDir: string;
   host?: string | undefined;
@@ -128,16 +128,16 @@ export interface BureauhausServerOptions {
   remoteGit?: RemoteGitConfig | undefined;
 }
 
-export interface BureauhausServerAddress {
+export interface BatesServerAddress {
   host: string;
   port: number;
   url: string;
 }
 
-export interface BureauhausServer {
+export interface BatesServer {
   readonly server: Server;
   readonly uiBuildId?: string | undefined;
-  start(): Promise<BureauhausServerAddress>;
+  start(): Promise<BatesServerAddress>;
   stop(): Promise<void>;
   broadcastEvent(event: EventRecord): void;
   broadcastCustomEvent(eventType: string, payload: unknown): void;
@@ -309,7 +309,7 @@ function computeCompiledPreview(
     };
   } catch (error) {
     if (
-      isBureauhausError(error) &&
+      isBatesError(error) &&
       error.code === 'POLICY_DENIED' &&
       typeof error.details?.bytes_used === 'number'
     ) {
@@ -340,7 +340,7 @@ function sendError(res: ServerResponse, error: unknown): void {
     }
     return;
   }
-  if (isBureauhausError(error)) {
+  if (isBatesError(error)) {
     sendJson(res, error.statusCode, error.toJSON());
     return;
   }
@@ -870,13 +870,13 @@ async function broadcastEventsSince(
 }
 
 /**
- * Creates the local `127.0.0.1` Bureauhaus HTTP + SSE server with strict Host/Origin
+ * Creates the local `127.0.0.1` Bates HTTP + SSE server with strict Host/Origin
  * DNS-rebinding guards, Bearer token auth on mutating `/api/*` and `/mcp` routes,
  * and a content-addressed local artifact store.
  */
-export function createBureauhausServer(
-  options: BureauhausServerOptions,
-): BureauhausServer {
+export function createBatesServer(
+  options: BatesServerOptions,
+): BatesServer {
   const bindHost = validateBindHost(
     options.host ?? DEFAULT_BIND_HOST,
     options.allowNonLoopback ?? false,
@@ -989,7 +989,7 @@ export function createBureauhausServer(
       res.setHeader('Vary', 'Origin');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Authorization, Content-Type, Last-Event-ID, X-Bureauhaus-Project',
+        'Authorization, Content-Type, Last-Event-ID, X-Bates-Project, X-Bureauhaus-Project',
       );
       res.setHeader(
         'Access-Control-Allow-Methods',
@@ -1954,7 +1954,7 @@ export function createBureauhausServer(
     server,
     uiBuildId: effectiveUiBuildId,
 
-    start(): Promise<BureauhausServerAddress> {
+    start(): Promise<BatesServerAddress> {
       if (started && boundPort !== null) {
         return Promise.resolve({
           host: bindHost,
@@ -1963,7 +1963,7 @@ export function createBureauhausServer(
         });
       }
 
-      return new Promise<BureauhausServerAddress>((resolve, reject) => {
+      return new Promise<BatesServerAddress>((resolve, reject) => {
         const onError = (err: Error) => {
           server.removeListener('listening', onListening);
           reject(err);

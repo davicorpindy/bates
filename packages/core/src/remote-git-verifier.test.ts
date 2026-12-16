@@ -17,15 +17,15 @@ function git(cwd: string, args: ReadonlyArray<string>): string {
     encoding: 'utf8',
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: 'Bureauhaus Test',
-      GIT_AUTHOR_EMAIL: 'test@bureauhaus.local',
-      GIT_COMMITTER_NAME: 'Bureauhaus Test',
-      GIT_COMMITTER_EMAIL: 'test@bureauhaus.local',
+      GIT_AUTHOR_NAME: 'Bates Test',
+      GIT_AUTHOR_EMAIL: 'test@bates.local',
+      GIT_COMMITTER_NAME: 'Bates Test',
+      GIT_COMMITTER_EMAIL: 'test@bates.local',
     },
   }).trim();
 }
 
-describe('@bureauhaus/core remote-git-verifier', () => {
+describe('@bates/core remote-git-verifier', () => {
   const tempDirs: string[] = [];
 
   function makeTempDir(prefix: string): string {
@@ -43,7 +43,7 @@ describe('@bureauhaus/core remote-git-verifier', () => {
     featureSha: string;
     featureBranch: string;
   } {
-    const root = makeTempDir('bureauhaus-remote-git-');
+    const root = makeTempDir('bates-remote-git-');
     const bareDir = path.join(root, 'remote.git');
     const workDir = path.join(root, 'work');
     const mirrorsDir = path.join(root, 'mirrors');

@@ -7,7 +7,7 @@ import type {
   Priority,
   Receipt,
   SemverBump,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   Activity,
   AlertOctagon,
@@ -1834,7 +1834,7 @@ export function NewCardModal({
   const [requiresApproval, setRequiresApproval] = useState(false);
   const [priority, setPriority] = useState<Priority>('P1');
   const [department, setDepartment] = useState<string>('core');
-  const [repo, setRepo] = useState('bureauhaus');
+  const [repo, setRepo] = useState('bates');
   const [targetRelease, setTargetRelease] = useState('v0.2.0');
   const [semverBump, setSemverBump] = useState<SemverBump>('patch');
   const [tagsRaw, setTagsRaw] = useState('');

@@ -3,33 +3,33 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bureauhaus/core';
-import { createStatelessHttpMcpHandler } from '@bureauhaus/mcp';
-import { createBureauhausServer } from '@bureauhaus/server';
-import { BUREAUHAUS_CLI_VERSION, runCli } from './index.js';
+import { DefaultDagEngine, GitReceiptVerifier, SqliteStore } from '@bates/core';
+import { createStatelessHttpMcpHandler } from '@bates/mcp';
+import { createBatesServer } from '@bates/server';
+import { BATES_CLI_VERSION, runCli } from './index.js';
 import { readServerRuntime } from './server-runtime.js';
 import { resolveInstalledVersion } from './update-checker.js';
 
 const tempDirs: string[] = [];
-const originalProjectsFile = process.env.BUREAUHAUS_PROJECTS_FILE;
-const originalAuthTokenDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+const originalProjectsFile = process.env.BATES_PROJECTS_FILE;
+const originalAuthTokenDir = process.env.BATES_AUTH_TOKEN_DIR;
 
 beforeEach(async () => {
-  const regDir = await makeTempDir('bureauhaus-cli-reg-');
-  process.env.BUREAUHAUS_PROJECTS_FILE = path.join(regDir, 'projects.json');
-  process.env.BUREAUHAUS_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
+  const regDir = await makeTempDir('bates-cli-reg-');
+  process.env.BATES_PROJECTS_FILE = path.join(regDir, 'projects.json');
+  process.env.BATES_AUTH_TOKEN_DIR = path.join(regDir, 'auth');
 });
 
 afterEach(async () => {
   if (originalProjectsFile === undefined) {
-    delete process.env.BUREAUHAUS_PROJECTS_FILE;
+    delete process.env.BATES_PROJECTS_FILE;
   } else {
-    process.env.BUREAUHAUS_PROJECTS_FILE = originalProjectsFile;
+    process.env.BATES_PROJECTS_FILE = originalProjectsFile;
   }
   if (originalAuthTokenDir === undefined) {
-    delete process.env.BUREAUHAUS_AUTH_TOKEN_DIR;
+    delete process.env.BATES_AUTH_TOKEN_DIR;
   } else {
-    process.env.BUREAUHAUS_AUTH_TOKEN_DIR = originalAuthTokenDir;
+    process.env.BATES_AUTH_TOKEN_DIR = originalAuthTokenDir;
   }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -39,7 +39,7 @@ afterEach(async () => {
   }
 });
 
-async function makeTempDir(prefix = 'bureauhaus-cli-'): Promise<string> {
+async function makeTempDir(prefix = 'bates-cli-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -61,12 +61,12 @@ async function execCli(
   return { code, stdout, stderr };
 }
 
-describe('@bureauhaus/cli', () => {
+describe('@bates/cli', () => {
   it('supports init, status, export, and directory import end-to-end', async () => {
     const workDir = await makeTempDir();
-    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
 
-    // 1. bureauhaus init
+    // 1. bates init
     const initRes = await execCli(
       ['init', '--dir', workDir, '--name', 'CLI Test Board'],
       workDir,
@@ -105,7 +105,7 @@ describe('@bureauhaus/cli', () => {
       await store.close();
     }
 
-    // 2. bureauhaus status
+    // 2. bates status
     const statusRes = await execCli(['status', '--db', dbPath], workDir);
     expect(statusRes.code).toBe(0);
     const statusOut = statusRes.stdout.join('\n');
@@ -114,7 +114,7 @@ describe('@bureauhaus/cli', () => {
     expect(statusOut).toContain('Active leases: 1');
     expect(statusOut).toContain('c_1 -> agent_cli_test');
 
-    // 3. bureauhaus export
+    // 3. bates export
     const exportDir = path.join(workDir, 'exported');
     const exportRes = await execCli(
       ['export', '--out', exportDir, '--db', dbPath],
@@ -125,7 +125,7 @@ describe('@bureauhaus/cli', () => {
     await expect(fs.stat(path.join(exportDir, 'board.json'))).resolves.toBeDefined();
     await expect(fs.stat(path.join(exportDir, 'cards', 'c_1.md'))).resolves.toBeDefined();
 
-    // 4. bureauhaus import <dir> into a fresh DB
+    // 4. bates import <dir> into a fresh DB
     const importedDbPath = path.join(workDir, 'reimported.db');
     const importRes = await execCli(
       ['import', exportDir, '--db', importedDbPath],
@@ -148,7 +148,7 @@ describe('@bureauhaus/cli', () => {
     await fs.writeFile(
       kanbanPath,
       JSON.stringify({
-        project: 'Bureauhaus Dogfood',
+        project: 'Bates Dogfood',
         decisions: ['Use SQLite STRICT WAL'],
         versioning: {
           release_train: [
@@ -188,7 +188,7 @@ describe('@bureauhaus/cli', () => {
     const statusRes = await execCli(['status', '--db', dbPath], workDir);
     expect(statusRes.code).toBe(0);
     const statusOut = statusRes.stdout.join('\n');
-    expect(statusOut).toContain('Board: Bureauhaus Dogfood');
+    expect(statusOut).toContain('Board: Bates Dogfood');
     expect(statusOut).toContain('ready=1');
     expect(statusOut).toContain('done=1');
   });
@@ -289,7 +289,7 @@ describe('@bureauhaus/cli', () => {
     expect(stdout.join('\n')).toContain(`ui: ${baseUrl}/ (${staticDir})`);
   });
 
-  it('writes BUREAUHAUS_RUNTIME_FILE on serve startup and exits cleanly on POST /api/system/shutdown', async () => {
+  it('writes BATES_RUNTIME_FILE on serve startup and exits cleanly on POST /api/system/shutdown', async () => {
     const workDir = await makeTempDir();
     const dbPath = path.join(workDir, 'serve-shutdown.db');
     const artifactsDir = path.join(workDir, 'artifacts');
@@ -302,8 +302,8 @@ describe('@bureauhaus/cli', () => {
       'utf8',
     );
 
-    const prevRuntimeFile = process.env.BUREAUHAUS_RUNTIME_FILE;
-    process.env.BUREAUHAUS_RUNTIME_FILE = runtimeFile;
+    const prevRuntimeFile = process.env.BATES_RUNTIME_FILE;
+    process.env.BATES_RUNTIME_FILE = runtimeFile;
 
     const controller = new AbortController();
     let resolveListening!: (url: string) => void;
@@ -358,22 +358,22 @@ describe('@bureauhaus/cli', () => {
     } finally {
       controller.abort();
       if (prevRuntimeFile === undefined) {
-        delete process.env.BUREAUHAUS_RUNTIME_FILE;
+        delete process.env.BATES_RUNTIME_FILE;
       } else {
-        process.env.BUREAUHAUS_RUNTIME_FILE = prevRuntimeFile;
+        process.env.BATES_RUNTIME_FILE = prevRuntimeFile;
       }
     }
   });
 
-  it('persists and reuses global auth-token across init, serve restarts, and bureauhaus token', async () => {
+  it('persists and reuses global auth-token across init, serve restarts, and bates token', async () => {
     const workDir = await makeTempDir();
-    const stateDir = path.join(workDir, '.bureauhaus');
-    const dbPath = path.join(stateDir, 'bureauhaus.db');
+    const stateDir = path.join(workDir, '.bates');
+    const dbPath = path.join(stateDir, 'bates.db');
     const artifactsDir = path.join(stateDir, 'artifacts');
-    const globalAuthDir = process.env.BUREAUHAUS_AUTH_TOKEN_DIR!;
+    const globalAuthDir = process.env.BATES_AUTH_TOKEN_DIR!;
 
-    const prevEnvToken = process.env.BUREAUHAUS_TOKEN;
-    delete process.env.BUREAUHAUS_TOKEN;
+    const prevEnvToken = process.env.BATES_TOKEN;
+    delete process.env.BATES_TOKEN;
 
     try {
       const initRes = await execCli(['init', '--dir', workDir], workDir);
@@ -442,9 +442,9 @@ describe('@bureauhaus/cli', () => {
       expect(cliTokenRes.stdout).toEqual([persistedToken]);
     } finally {
       if (prevEnvToken !== undefined) {
-        process.env.BUREAUHAUS_TOKEN = prevEnvToken;
+        process.env.BATES_TOKEN = prevEnvToken;
       } else {
-        delete process.env.BUREAUHAUS_TOKEN;
+        delete process.env.BATES_TOKEN;
       }
     }
   });
@@ -463,17 +463,17 @@ describe('@bureauhaus/cli', () => {
 
     const pkgInit = await execCli(['init', '--dir', pkgRepo], pkgRepo);
     expect(pkgInit.code).toBe(0);
-    expect(pkgInit.stdout.join('\n')).toContain('Initialized Bureauhaus board "widget-app"');
+    expect(pkgInit.stdout.join('\n')).toContain('Initialized Bates board "widget-app"');
 
     const plainInit = await execCli(['init', '--dir', plainRepo], plainRepo);
     expect(plainInit.code).toBe(0);
-    expect(plainInit.stdout.join('\n')).toContain('Initialized Bureauhaus board "plain-folder-name"');
+    expect(plainInit.stdout.join('\n')).toContain('Initialized Bates board "plain-folder-name"');
   });
 
-  it('supports bureauhaus token [--rotate] [--json] and respects BUREAUHAUS_TOKEN', async () => {
+  it('supports bates token [--rotate] [--json] and respects BATES_TOKEN', async () => {
     const workDir = await makeTempDir();
-    const prevEnvToken = process.env.BUREAUHAUS_TOKEN;
-    delete process.env.BUREAUHAUS_TOKEN;
+    const prevEnvToken = process.env.BATES_TOKEN;
+    delete process.env.BATES_TOKEN;
 
     try {
       const firstJson = await execCli(['token', '--json'], workDir);
@@ -488,10 +488,10 @@ describe('@bureauhaus/cli', () => {
       expect(parsedFirst.source).toBe('file');
       expect(parsedFirst.rotated).toBe(false);
       expect(parsedFirst.token_path).toBe(
-        path.join(process.env.BUREAUHAUS_AUTH_TOKEN_DIR!, 'auth-token'),
+        path.join(process.env.BATES_AUTH_TOKEN_DIR!, 'auth-token'),
       );
 
-      process.env.BUREAUHAUS_TOKEN = 'env-override-token';
+      process.env.BATES_TOKEN = 'env-override-token';
       const envRes = await execCli(['token', '--json'], workDir);
       expect(envRes.code).toBe(0);
       const parsedEnv = JSON.parse(envRes.stdout.join('\n')) as {
@@ -510,7 +510,7 @@ describe('@bureauhaus/cli', () => {
       expect(rotatedPlain.stdout[0]).toMatch(/^[0-9a-f]{64}$/);
       expect(rotatedPlain.stdout[0]).not.toBe(parsedFirst.token);
 
-      delete process.env.BUREAUHAUS_TOKEN;
+      delete process.env.BATES_TOKEN;
       const afterRotate = await execCli(['token'], workDir);
       expect(afterRotate.code).toBe(0);
       expect(afterRotate.stdout).toEqual([rotatedPlain.stdout[0]]);
@@ -520,16 +520,16 @@ describe('@bureauhaus/cli', () => {
       expect(badPos.stderr.join('\n')).toContain('Unexpected positional arguments');
     } finally {
       if (prevEnvToken !== undefined) {
-        process.env.BUREAUHAUS_TOKEN = prevEnvToken;
+        process.env.BATES_TOKEN = prevEnvToken;
       } else {
-        delete process.env.BUREAUHAUS_TOKEN;
+        delete process.env.BATES_TOKEN;
       }
     }
   });
 
   it('supports mcp --project fail-closed validation and dynamic registry routing without creating orphan DBs', async () => {
     const workDir = await makeTempDir();
-    const emptyDir = await makeTempDir('bureauhaus-mcp-empty-');
+    const emptyDir = await makeTempDir('bates-mcp-empty-');
 
     const missingProject = await execCli(['mcp', '--project', 'ghost'], workDir);
     expect(missingProject.code).toBe(1);
@@ -571,7 +571,7 @@ describe('@bureauhaus/cli', () => {
     expect(dynamicMcpRes.code).toBe(0);
     expect(dynamicMcpRes.stderr).toEqual([]);
     await expect(
-      fs.stat(path.join(emptyDir, '.bureauhaus', 'bureauhaus.db')),
+      fs.stat(path.join(emptyDir, '.bates', 'bates.db')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
@@ -580,11 +580,11 @@ describe('@bureauhaus/cli', () => {
 
     const helpRes = await execCli(['--help'], workDir);
     expect(helpRes.code).toBe(0);
-    expect(helpRes.stdout.join('\n')).toContain('Usage: bureauhaus (or b8s) <command> [options]');
+    expect(helpRes.stdout.join('\n')).toContain('Usage: bates (or b8s) <command> [options]');
 
     const verRes = await execCli(['--version'], workDir);
     expect(verRes.code).toBe(0);
-    expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
+    expect(verRes.stdout[0]).toBe(BATES_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
     expect(verRes.stdout[0]).toBe('0.16.0-dev');
 
@@ -601,7 +601,7 @@ describe('@bureauhaus/cli', () => {
     const workDir = await makeTempDir();
     const repoDir = path.join(workDir, 'repo');
     await fs.mkdir(repoDir, { recursive: true });
-    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
 
     const initRes = await execCli(['init', '--dir', workDir, '--db', dbPath], workDir);
     expect(initRes.code).toBe(0);
@@ -741,13 +741,13 @@ describe('@bureauhaus/cli', () => {
 
     const parsed = JSON.parse(cfgRes.stdout.join('\n')) as {
       mcpServers: {
-        bureauhaus: {
+        bates: {
           serverUrl?: string;
           headers?: Record<string, string>;
         };
       };
     };
-    expect(parsed.mcpServers.bureauhaus).toEqual({
+    expect(parsed.mcpServers.bates).toEqual({
       serverUrl: 'http://127.0.0.1:8767/mcp',
       headers: {
         Authorization: 'Bearer cli-cfg-token',
@@ -766,11 +766,11 @@ describe('@bureauhaus/cli', () => {
     expect(useNodeRes.code).toBe(0);
     expect(useNodeRes.stderr).toEqual([]);
     const useNodeParsed = JSON.parse(useNodeRes.stdout.join('\n')) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(useNodeParsed.mcpServers.bureauhaus.command).toBe('node');
-    expect(useNodeParsed.mcpServers.bureauhaus.args[0]).toMatch(/packages\/cli\/dist\/index\.js$/);
-    expect(useNodeParsed.mcpServers.bureauhaus.args[1]).toBe('mcp');
+    expect(useNodeParsed.mcpServers.bates.command).toBe('node');
+    expect(useNodeParsed.mcpServers.bates.args[0]).toMatch(/packages\/cli\/dist\/index\.js$/);
+    expect(useNodeParsed.mcpServers.bates.args[1]).toBe('mcp');
 
     const customOutPath = path.join(workDir, 'custom-mcp.json');
     await fs.writeFile(
@@ -786,9 +786,9 @@ describe('@bureauhaus/cli', () => {
         '--out',
         customOutPath,
         '--name',
-        'bureauhaus-test',
+        'bates-test',
         '--cli-entry',
-        '/opt/bureauhaus/dist/index.js',
+        '/opt/bates/dist/index.js',
         '--repo',
         '/tmp/demo-repo',
       ],
@@ -800,9 +800,9 @@ describe('@bureauhaus/cli', () => {
       mcpServers: Record<string, unknown>;
     };
     expect(writtenJson.mcpServers.existing).toEqual({ command: 'echo' });
-    expect(writtenJson.mcpServers['bureauhaus-test']).toEqual({
+    expect(writtenJson.mcpServers['bates-test']).toEqual({
       command: 'node',
-      args: ['/opt/bureauhaus/dist/index.js', 'mcp', '--repo', '/tmp/demo-repo'],
+      args: ['/opt/bates/dist/index.js', 'mcp', '--repo', '/tmp/demo-repo'],
     });
 
     const badOutRes = await execCli(['config', 'claude', '--out', customOutPath], workDir);
@@ -811,22 +811,41 @@ describe('@bureauhaus/cli', () => {
 
     const serviceHelp = await execCli(['service', '--help'], workDir);
     expect(serviceHelp.code).toBe(0);
-    expect(serviceHelp.stdout.join('\n')).toContain('Usage: bureauhaus service <subcommand>');
+    expect(serviceHelp.stdout.join('\n')).toContain('Usage: bates (or b8s) service <subcommand> [options]');
 
-    const serviceDryInstall = await execCli(['service', 'install', '--dry-run'], workDir);
+    const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
+    process.env.HOME = workDir;
+    process.env.USERPROFILE = workDir;
+    let serviceDryInstall: Awaited<ReturnType<typeof execCli>>;
+    try {
+      serviceDryInstall = await execCli(['service', 'install', '--dry-run'], workDir);
+    } finally {
+      if (prevHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = prevHome;
+      }
+      if (prevUserProfile === undefined) {
+        delete process.env.USERPROFILE;
+      } else {
+        process.env.USERPROFILE = prevUserProfile;
+      }
+    }
     expect(serviceDryInstall.code).toBe(0);
     expect(serviceDryInstall.stderr).toEqual([]);
     expect(serviceDryInstall.stdout.join('\n')).toContain('Dry run: would write');
     expect(serviceDryInstall.stdout.join('\n')).toContain('serve');
   });
 
-  it('exposes both bureauhaus and b8s binaries in package.json and mentions b8s in --help', async () => {
+  it('exposes bates and b8s binaries in package.json (retiring bureauhaus) and mentions b8s in --help', async () => {
     const pkgPath = path.resolve(import.meta.dirname, '..', 'package.json');
     const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8')) as {
       bin?: Record<string, string>;
     };
-    expect(pkg.bin?.bureauhaus).toBe('./dist/index.js');
+    expect(pkg.bin?.bates).toBe('./dist/index.js');
     expect(pkg.bin?.b8s).toBe('./dist/index.js');
+    expect(pkg.bin?.bureauhaus).toBeUndefined();
 
     const workDir = await makeTempDir();
     const helpRes = await execCli(['--help'], workDir);
@@ -840,19 +859,19 @@ describe('@bureauhaus/cli', () => {
     await fs.writeFile(
       cachePath,
       JSON.stringify({
-        current_version: BUREAUHAUS_CLI_VERSION,
+        current_version: BATES_CLI_VERSION,
         latest_version: '0.16.0-rc.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.16.0-rc.1',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.16.0-rc.1',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
     );
 
-    const prevDisable = process.env.BUREAUHAUS_NO_UPDATE_CHECK;
-    const prevCacheFile = process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
-    delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
-    process.env.BUREAUHAUS_UPDATE_CACHE_FILE = cachePath;
+    const prevDisable = process.env.BATES_NO_UPDATE_CHECK;
+    const prevCacheFile = process.env.BATES_UPDATE_CACHE_FILE;
+    delete process.env.BATES_NO_UPDATE_CHECK;
+    process.env.BATES_UPDATE_CACHE_FILE = cachePath;
     try {
       const jsonRes = await execCli(
         ['update', '--check', '--no-link', '--no-restart', '--json'],
@@ -872,37 +891,37 @@ describe('@bureauhaus/cli', () => {
       };
       expect(parsed.exitCode).toBe(0);
       expect(parsed.updated).toBe(false);
-      expect(parsed.check.current_version).toBe(BUREAUHAUS_CLI_VERSION);
+      expect(parsed.check.current_version).toBe(BATES_CLI_VERSION);
       expect(parsed.check.latest_version).toBe('0.16.0-rc.1');
       expect(parsed.check.update_available).toBe(true);
       expect(parsed.check.source).toBe('cache');
     } finally {
       if (prevDisable !== undefined) {
-        process.env.BUREAUHAUS_NO_UPDATE_CHECK = prevDisable;
+        process.env.BATES_NO_UPDATE_CHECK = prevDisable;
       } else {
-        delete process.env.BUREAUHAUS_NO_UPDATE_CHECK;
+        delete process.env.BATES_NO_UPDATE_CHECK;
       }
       if (prevCacheFile !== undefined) {
-        process.env.BUREAUHAUS_UPDATE_CACHE_FILE = prevCacheFile;
+        process.env.BATES_UPDATE_CACHE_FILE = prevCacheFile;
       } else {
-        delete process.env.BUREAUHAUS_UPDATE_CACHE_FILE;
+        delete process.env.BATES_UPDATE_CACHE_FILE;
       }
     }
 
-    // Verify BureauhausServer.broadcastCustomEvent emits `update.available` over /api/events SSE
-    const dbPath = path.join(workDir, '.bureauhaus', 'bureauhaus.db');
-    const artifactsDir = path.join(workDir, '.bureauhaus', 'artifacts');
+    // Verify BatesServer.broadcastCustomEvent emits `update.available` over /api/events SSE
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
+    const artifactsDir = path.join(workDir, '.bates', 'artifacts');
     await fs.mkdir(artifactsDir, { recursive: true });
     const store = new SqliteStore(dbPath, {
       dag_engine: new DefaultDagEngine(),
       receipt_verifier: new GitReceiptVerifier(),
     });
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store,
       artifactsDir,
       port: 0,
       bearerToken: 'sse-update-token',
-      version: BUREAUHAUS_CLI_VERSION,
+      version: BATES_CLI_VERSION,
       enableProjectRegistry: false,
     });
     const sseAbort = new AbortController();
@@ -932,7 +951,7 @@ describe('@bureauhaus/cli', () => {
         current_version: '0.9.5-dev',
         latest_version: '0.10.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.10.0',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v0.10.0',
         checked_at: new Date().toISOString(),
         source: 'network',
       });
@@ -950,7 +969,7 @@ describe('@bureauhaus/cli', () => {
     }
   });
 
-  it('supports serve hosted network flags and BUREAUHAUS_* env var fallbacks', async () => {
+  it('supports serve hosted network flags and BATES_* env var fallbacks', async () => {
     const workDir = await makeTempDir();
     const dbPath = path.join(workDir, 'hosted.db');
     const artifactsDir = path.join(workDir, 'artifacts');
@@ -1059,23 +1078,23 @@ describe('@bureauhaus/cli', () => {
     }
     expect(await flagServePromise).toBe(0);
 
-    // 2. Env fallbacks: BUREAUHAUS_HOST, BUREAUHAUS_ALLOW_NON_LOOPBACK, BUREAUHAUS_ALLOWED_HOSTS, BUREAUHAUS_ALLOWED_ORIGINS, BUREAUHAUS_TRUST_PROXY, BUREAUHAUS_REQUIRE_AUTH_READ
+    // 2. Env fallbacks: BATES_HOST, BATES_ALLOW_NON_LOOPBACK, BATES_ALLOWED_HOSTS, BATES_ALLOWED_ORIGINS, BATES_TRUST_PROXY, BATES_REQUIRE_AUTH_READ
     const envKeys = [
-      'BUREAUHAUS_HOST',
-      'BUREAUHAUS_ALLOW_NON_LOOPBACK',
-      'BUREAUHAUS_ALLOWED_HOSTS',
-      'BUREAUHAUS_ALLOWED_ORIGINS',
-      'BUREAUHAUS_TRUST_PROXY',
-      'BUREAUHAUS_REQUIRE_AUTH_READ',
+      'BATES_HOST',
+      'BATES_ALLOW_NON_LOOPBACK',
+      'BATES_ALLOWED_HOSTS',
+      'BATES_ALLOWED_ORIGINS',
+      'BATES_TRUST_PROXY',
+      'BATES_REQUIRE_AUTH_READ',
     ] as const;
     const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 
-    process.env.BUREAUHAUS_HOST = '0.0.0.0';
-    process.env.BUREAUHAUS_ALLOW_NON_LOOPBACK = '1';
-    process.env.BUREAUHAUS_ALLOWED_HOSTS = 'lan,env.example.com';
-    process.env.BUREAUHAUS_ALLOWED_ORIGINS = 'same-host';
-    process.env.BUREAUHAUS_TRUST_PROXY = 'true';
-    process.env.BUREAUHAUS_REQUIRE_AUTH_READ = '1';
+    process.env.BATES_HOST = '0.0.0.0';
+    process.env.BATES_ALLOW_NON_LOOPBACK = '1';
+    process.env.BATES_ALLOWED_HOSTS = 'lan,env.example.com';
+    process.env.BATES_ALLOWED_ORIGINS = 'same-host';
+    process.env.BATES_TRUST_PROXY = 'true';
+    process.env.BATES_REQUIRE_AUTH_READ = '1';
 
     const envController = new AbortController();
     let resolveEnvPort!: (port: number) => void;
@@ -1162,10 +1181,10 @@ describe('@bureauhaus/cli', () => {
     expect(cfgBridge.code).toBe(0);
     expect(cfgBridge.stderr).toEqual([]);
     const cfgParsed = JSON.parse(cfgBridge.stdout.join('\n')) as {
-      mcpServers: { bureauhaus: { command: string; args: string[] } };
+      mcpServers: { bates: { command: string; args: string[] } };
     };
-    expect(cfgParsed.mcpServers.bureauhaus.command).toBe('node');
-    expect(cfgParsed.mcpServers.bureauhaus.args.slice(1)).toEqual([
+    expect(cfgParsed.mcpServers.bates.command).toBe('node');
+    expect(cfgParsed.mcpServers.bates.args.slice(1)).toEqual([
       'mcp',
       '--remote',
       'https://b8s.example.com/mcp',
@@ -1226,7 +1245,7 @@ describe('@bureauhaus/cli', () => {
       actor,
     );
 
-    const server = createBureauhausServer({
+    const server = createBatesServer({
       store,
       artifactsDir,
       port: 0,

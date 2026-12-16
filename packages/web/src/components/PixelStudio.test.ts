@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentIdentity, BoardSnapshotOutput, EventRecord } from '@bureauhaus/core';
+import type { AgentIdentity, BoardSnapshotOutput, EventRecord } from '@bates/core';
 import {
   SSE_EVENT_TYPES,
   applySseEventToSnapshot,

@@ -5,7 +5,7 @@
  * Original Apache-2.0 procedural art system for Bureauhaus Studio.
  */
 
-import type { RoomZone } from '@bureauhaus/core';
+import type { RoomZone } from '@bates/core';
 import {
   STUDIO_PALETTE,
   type StudioDepartmentId,
@@ -605,8 +605,8 @@ export function createDefaultStudioLayout(): StudioLayout {
   ];
 
   return {
-    id: 'bureauhaus-main-studio',
-    name: 'Bureauhaus Studio HQ',
+    id: 'bates-main-studio',
+    name: 'Bates Studio HQ',
     tileSize: STUDIO_TILE_SIZE,
     widthTiles: 30,
     heightTiles: 18,

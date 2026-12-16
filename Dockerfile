@@ -32,7 +32,7 @@ COPY packages/web/package.json ./packages/web/package.json
 COPY packages/cli/package.json ./packages/cli/package.json
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund
 
-# Stage 4: Build frozen @bureauhaus/core contracts first
+# Stage 4: Build frozen @bates/core contracts first
 FROM deps AS build-core
 COPY tsconfig.base.json tsconfig.json ./
 COPY packages/core ./packages/core
@@ -63,16 +63,16 @@ RUN apt-get update \
 
 ENV NODE_ENV=production \
     HOME=/data \
-    BUREAUHAUS_HOST=0.0.0.0 \
-    BUREAUHAUS_PORT=8767 \
-    BUREAUHAUS_ALLOW_NON_LOOPBACK=1 \
-    BUREAUHAUS_ALLOWED_HOSTS=lan \
-    BUREAUHAUS_ALLOWED_ORIGINS=same-host \
-    BUREAUHAUS_AUTH_TOKEN_DIR=/data/.bureauhaus \
-    BUREAUHAUS_PROJECTS_FILE=/data/.bureauhaus/projects.json \
-    BUREAUHAUS_NO_AUTO_UI=1
+    BATES_HOST=0.0.0.0 \
+    BATES_PORT=8767 \
+    BATES_ALLOW_NON_LOOPBACK=1 \
+    BATES_ALLOWED_HOSTS=lan \
+    BATES_ALLOWED_ORIGINS=same-host \
+    BATES_AUTH_TOKEN_DIR=/data/.bates \
+    BATES_PROJECTS_FILE=/data/.bates/projects.json \
+    BATES_NO_AUTO_UI=1
 
-RUN mkdir -p /data/.bureauhaus/artifacts /workspaces \
+RUN mkdir -p /data/.bates/artifacts /workspaces \
   && chown -R node:node /app /data /workspaces
 
 # Copy in strict least-volatile -> most-volatile order
@@ -104,4 +104,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:8767/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "/app/packages/cli/dist/index.js", "serve", "--host", "0.0.0.0", "--port", "8767", "--db", "/data/.bureauhaus/bureauhaus.db", "--artifacts", "/data/.bureauhaus/artifacts", "--static-dir", "/app/packages/web/dist-web"]
+CMD ["node", "/app/packages/cli/dist/index.js", "serve", "--host", "0.0.0.0", "--port", "8767", "--db", "/data/.bates/bates.db", "--artifacts", "/data/.bates/artifacts", "--static-dir", "/app/packages/web/dist-web"]

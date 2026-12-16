@@ -8,7 +8,7 @@
  * receipts grant zero progress.
  */
 
-import type { EventRecord, Receipt, Release } from '@bureauhaus/core';
+import type { EventRecord, Receipt, Release } from '@bates/core';
 import type { PropType } from './props-catalog.js';
 
 export const STUDIO_UNLOCK_IDS = [

@@ -19,23 +19,24 @@ import {
   type ServerCapabilities,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
-  BUREAUHAUS_CORE_VERSION,
+  BATES_CORE_VERSION,
   DecisionSchema,
   GetPolicyOutputSchema,
   GitReceiptVerifier,
   ReceiptSubmissionSchema,
   errors,
-  isBureauhausError,
+  isBatesError,
+  readBatesEnv,
   signClientAttestation,
   type Card,
   type Decision,
   type ReceiptSubmission,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   compileHarnessContractMarkdown,
   syncHarnessInstructionFiles,
   type SyncHarnessInstructionResult,
-} from '@bureauhaus/policy';
+} from '@bates/policy';
 import { z } from 'zod';
 
 const execFileAsync = promisify(execFile);
@@ -97,7 +98,7 @@ function normalizeOptionalString(value: string | undefined): string | undefined 
 }
 
 /**
- * Normalizes a remote Bureauhaus HTTP(S) base or MCP endpoint URL to `<origin>[/base]/mcp`.
+ * Normalizes a remote Bates HTTP(S) base or MCP endpoint URL to `<origin>[/base]/mcp`.
  */
 export function normalizeRemoteMcpUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -154,7 +155,7 @@ function buildRemoteHeaders(
   }
   const normalizedProject = normalizeOptionalString(project);
   if (normalizedProject !== undefined) {
-    headers['X-Bureauhaus-Project'] = normalizedProject;
+    headers['X-Bates-Project'] = normalizedProject;
   }
   return headers;
 }
@@ -173,8 +174,8 @@ function createRemoteClient(
 
   const client = new Client(
     options.clientInfo ?? {
-      name: 'bureauhaus-remote-bridge',
-      version: BUREAUHAUS_CORE_VERSION,
+      name: 'bates-remote-bridge',
+      version: BATES_CORE_VERSION,
     },
   );
 
@@ -266,10 +267,12 @@ function resolveAttestationSecret(
     return trimmed;
   }
 
-  const envSecret = normalizeOptionalString(process.env.BUREAUHAUS_ATTESTATION_SECRET);
+  const envSecret = normalizeOptionalString(
+    readBatesEnv('BATES_ATTESTATION_SECRET', 'BUREAUHAUS_ATTESTATION_SECRET'),
+  );
   if (options.requireAttestation === true && envSecret === undefined) {
     throw errors.validation(
-      'Attestation secret is required when remote attestation is enabled (set --attestation-secret or BUREAUHAUS_ATTESTATION_SECRET)',
+      'Attestation secret is required when remote attestation is enabled (set --attestation-secret or BATES_ATTESTATION_SECRET)',
     );
   }
   return envSecret;
@@ -375,7 +378,7 @@ async function attestReceiptArguments(
       errorResult: formatBridgeToolError(
         'CLIENT_ATTESTATION_SECRET_REQUIRED',
         400,
-        'Remote attestation secret is not configured (pass --attestation-secret or set BUREAUHAUS_ATTESTATION_SECRET)',
+        'Remote attestation secret is not configured (pass --attestation-secret or set BATES_ATTESTATION_SECRET)',
         { reason: 'missing_attestation_secret' },
       ),
     };
@@ -513,7 +516,7 @@ async function fetchRemoteDecisions(
       );
     }
   } catch (err) {
-    if (isBureauhausError(err)) {
+    if (isBatesError(err)) {
       throw err;
     }
     if (!options.client) {
@@ -569,7 +572,7 @@ async function fetchRemoteDecisions(
 }
 
 /**
- * Fetches active policy decisions from a remote Bureauhaus server (via `/api/decisions`
+ * Fetches active policy decisions from a remote Bates server (via `/api/decisions`
  * with MCP `get_policy` fallback) and idempotently syncs local `AGENTS.md`, `CLAUDE.md`,
  * `GEMINI.md`, and detected agent dot-folder instruction files.
  */
@@ -596,7 +599,7 @@ export async function syncRemotePolicyToLocalRepo(
 
 /**
  * Creates and starts a local MCP bridge that forwards MCP calls to a remote
- * Streamable HTTP Bureauhaus server while verifying and signing git proof-of-work
+ * Streamable HTTP Bates server while verifying and signing git proof-of-work
  * receipts locally before forwarding `complete_task` / `request_review`.
  */
 export async function createRemoteMcpBridge(
@@ -642,8 +645,8 @@ export async function createRemoteMcpBridge(
 
     const server = new Server(
       {
-        name: 'bureauhaus',
-        version: BUREAUHAUS_CORE_VERSION,
+        name: 'bates',
+        version: BATES_CORE_VERSION,
       },
       {
         capabilities,

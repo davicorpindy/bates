@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ActorContext, Store } from '@bureauhaus/core';
+import type { ActorContext, Store } from '@bates/core';
 import {
   POLICY_FILE_NAMES,
   compilePolicyFiles,
@@ -88,7 +88,7 @@ async function ensureDriftDecision(
   const proposed = await store.proposeDecision(
     {
       title: `Policy drift detected: ${relPath}`,
-      rationale: `On-disk ${relPath} was hand-edited outside Bureauhaus (actual sha256 ${actualSha256}, recorded sha256 ${recordedSha256 ?? 'none'}, compiled sha256 ${expectedSha256}). Preserved disk contents; reconcile via Decisions board.`,
+      rationale: `On-disk ${relPath} was hand-edited outside Bates (actual sha256 ${actualSha256}, recorded sha256 ${recordedSha256 ?? 'none'}, compiled sha256 ${expectedSha256}). Preserved disk contents; reconcile via Decisions board.`,
       scope: 'global',
       scope_target: null,
       rule_kind: 'policy_drift',

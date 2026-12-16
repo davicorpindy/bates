@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { Release } from '@bureauhaus/core';
+import type { Release } from '@bates/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { executeReleaseActions, planReleaseExecution } from './index.js';
 

@@ -4,6 +4,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  readBatesEnv,
+  resolveDefaultBatesStateDir,
+  resolveLegacyBureauhausStateDir,
+  resolveProjectLocalPaths,
+  warnLegacyMigrationOnce,
+} from './env.js';
 import { errors } from './errors.js';
 
 export const ProjectEntrySchema = z.object({
@@ -111,7 +118,10 @@ export function inferProjectName(repoPath: string): string {
     return fallback;
   }
 
-  if (unscoped.toLowerCase() === 'bureauhaus' && baseName.toLowerCase() !== 'bureauhaus') {
+  if (
+    (unscoped.toLowerCase() === 'bates' && baseName.toLowerCase() !== 'bates') ||
+    (unscoped.toLowerCase() === 'bureauhaus' && baseName.toLowerCase() !== 'bureauhaus')
+  ) {
     return fallback;
   }
 
@@ -120,18 +130,20 @@ export function inferProjectName(repoPath: string): string {
 
 /**
  * Resolves the global projects registry path from an explicit override,
- * `BUREAUHAUS_PROJECTS_FILE`, or `~/.bureauhaus/projects.json`.
+ * `BATES_PROJECTS_FILE` (with `BUREAUHAUS_PROJECTS_FILE` fallback), or `~/.bates/projects.json`.
  */
 export function resolveProjectsRegistryPath(registryPath?: string): string {
   const explicit = normalizeOptionalString(registryPath);
   if (explicit !== undefined) {
     return path.resolve(explicit);
   }
-  const envPath = normalizeOptionalString(process.env.BUREAUHAUS_PROJECTS_FILE);
+  const envPath = normalizeOptionalString(
+    readBatesEnv('BATES_PROJECTS_FILE', 'BUREAUHAUS_PROJECTS_FILE'),
+  );
   if (envPath !== undefined) {
     return path.resolve(envPath);
   }
-  return path.join(os.homedir(), '.bureauhaus', 'projects.json');
+  return path.join(resolveDefaultBatesStateDir(), 'projects.json');
 }
 
 /**
@@ -171,36 +183,64 @@ export function deriveProjectId(
 }
 
 /**
- * Loads and validates the global projects registry, returning an empty v1
- * registry if the file does not exist yet.
+ * Loads and validates the global projects registry, falling back to
+ * `~/.bureauhaus/projects.json` with a one-time migration warning when the
+ * default `~/.bates/projects.json` does not exist yet.
  */
 export async function loadProjectsRegistry(
   registryPath?: string,
+  options?: { homeDir?: string | undefined; legacyPath?: string | undefined },
 ): Promise<ProjectsRegistry> {
   const targetPath = resolveProjectsRegistryPath(registryPath);
+  const defaultPath = path.join(resolveDefaultBatesStateDir(options?.homeDir), 'projects.json');
+  const legacyCandidate =
+    options?.legacyPath !== undefined
+      ? path.resolve(options.legacyPath)
+      : path.resolve(targetPath) === path.resolve(defaultPath)
+        ? path.join(resolveLegacyBureauhausStateDir(options?.homeDir), 'projects.json')
+        : undefined;
+
+  let effectivePath = targetPath;
   let raw: string;
   try {
     raw = await fs.readFile(targetPath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return emptyRegistry();
+      if (legacyCandidate !== undefined) {
+        try {
+          raw = await fs.readFile(legacyCandidate, 'utf8');
+          effectivePath = legacyCandidate;
+          warnLegacyMigrationOnce(
+            `projects-registry:${legacyCandidate}`,
+            `[bates] Found legacy projects registry at "${legacyCandidate}" while "${targetPath}" does not exist. Using legacy registry. Migrate with: mkdir -p "${path.dirname(targetPath)}" && cp "${legacyCandidate}" "${targetPath}"`,
+          );
+        } catch (legacyError) {
+          if ((legacyError as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return emptyRegistry();
+          }
+          throw legacyError;
+        }
+      } else {
+        return emptyRegistry();
+      }
+    } else {
+      throw error;
     }
-    throw error;
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(stripUtf8Bom(raw));
   } catch {
-    throw errors.validation(`Malformed projects registry JSON at "${targetPath}"`, {
-      registry_path: targetPath,
+    throw errors.validation(`Malformed projects registry JSON at "${effectivePath}"`, {
+      registry_path: effectivePath,
     });
   }
 
   const parsed = ProjectsRegistrySchema.safeParse(parsedJson);
   if (!parsed.success) {
-    throw errors.validation(`Invalid projects registry schema at "${targetPath}"`, {
-      registry_path: targetPath,
+    throw errors.validation(`Invalid projects registry schema at "${effectivePath}"`, {
+      registry_path: effectivePath,
       issues: parsed.error.issues.map((issue) => ({
         path: issue.path.join('.'),
         message: issue.message,
@@ -262,8 +302,8 @@ export async function registerProject(
   const explicitDbPath = normalizeOptionalString(input.dbPath);
   const explicitArtifactsDir = normalizeOptionalString(input.artifactsDir);
 
-  const defaultDbPath = path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
-  const defaultArtifactsDir = path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
+  const { dbPath: defaultDbPath, artifactsDir: defaultArtifactsDir } =
+    resolveProjectLocalPaths(resolvedRepoPath);
 
   const registry = await loadProjectsRegistry(registryPath);
   const nowIso = new Date().toISOString();

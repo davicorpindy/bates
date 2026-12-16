@@ -15,11 +15,11 @@ import {
 
 const DEMO_PROJECTS: ProjectSummary[] = [
   {
-    id: 'bureauhaus',
-    name: 'Bureauhaus Core',
-    repo_path: '/Users/walter/Projects/bureauhaus',
-    db_path: '/Users/walter/Projects/bureauhaus/.bureauhaus/bureauhaus.db',
-    artifacts_dir: '/Users/walter/Projects/bureauhaus/.bureauhaus/artifacts',
+    id: 'bates',
+    name: 'Bates Core',
+    repo_path: '/Users/walter/Projects/bates',
+    db_path: '/Users/walter/Projects/bates/.bates/bates.db',
+    artifacts_dir: '/Users/walter/Projects/bates/.bates/artifacts',
     created_at: '2026-12-01T00:00:00.000Z',
     last_opened_at: '2026-12-14T12:00:00.000Z',
     is_open: true,
@@ -29,8 +29,8 @@ const DEMO_PROJECTS: ProjectSummary[] = [
     id: 'clovis',
     name: 'Clovis EDA',
     repo_path: '/Users/walter/Projects/clovis',
-    db_path: '/Users/walter/Projects/clovis/.bureauhaus/bureauhaus.db',
-    artifacts_dir: '/Users/walter/Projects/clovis/.bureauhaus/artifacts',
+    db_path: '/Users/walter/Projects/clovis/.bates/bates.db',
+    artifacts_dir: '/Users/walter/Projects/clovis/.bates/artifacts',
     created_at: '2026-12-02T00:00:00.000Z',
     last_opened_at: '2026-12-14T11:00:00.000Z',
     is_open: false,
@@ -76,7 +76,7 @@ describe('ProjectManagerModal', () => {
     const html = renderToStaticMarkup(
       createElement(ProjectManagerModal, {
         projects: DEMO_PROJECTS,
-        activeProjectId: 'bureauhaus',
+        activeProjectId: 'bates',
         apiBaseUrl: 'http://127.0.0.1:8767',
         authToken: 'test-token',
         executeWithAuthRecovery: noopAuthRecovery,
@@ -84,7 +84,7 @@ describe('ProjectManagerModal', () => {
         onSwitchProject: () => undefined,
         onProjectsChanged: () => undefined,
         onToast: () => undefined,
-        initialSelectedProjectId: 'bureauhaus',
+        initialSelectedProjectId: 'bates',
         initialDetails: DEMO_DETAILS,
         initialShowAddForm: true,
       }),
@@ -94,7 +94,7 @@ describe('ProjectManagerModal', () => {
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain('aria-label="Project Manager"');
     expect(html).toContain('2 registered');
-    expect(html).toContain('Bureauhaus Core');
+    expect(html).toContain('Bates Core');
     expect(html).toContain('Clovis EDA');
     expect(html).toContain('Active');
     expect(html).toContain('Switch');
@@ -122,19 +122,19 @@ describe('ProjectManagerModal', () => {
     const html = renderToStaticMarkup(
       createElement(ProjectManagerModal, {
         projects: [DEMO_PROJECTS[0]!],
-        activeProjectId: 'bureauhaus',
+        activeProjectId: 'bates',
         apiBaseUrl: 'http://127.0.0.1:8767',
         authToken: 'test-token',
         executeWithAuthRecovery: noopAuthRecovery,
         onClose: () => undefined,
         onSwitchProject: () => undefined,
         onProjectsChanged: () => undefined,
-        initialSelectedProjectId: 'bureauhaus',
+        initialSelectedProjectId: 'bates',
         initialDetails: DEMO_DETAILS,
       }),
     );
 
-    expect(html).toContain('aria-label="Remove Bureauhaus Core"');
+    expect(html).toContain('aria-label="Remove Bates Core"');
     expect(html).toContain('disabled=""');
     expect(html).toContain('Cannot remove the only registered project');
   });
@@ -144,18 +144,18 @@ describe('ProjectManagerModal', () => {
       roots: ['/workspaces'],
       candidates: [
         {
-          repo_path: '/workspaces/bureauhaus',
-          name: 'Bureauhaus Core',
+          repo_path: '/workspaces/bates',
+          name: 'Bates Core',
           already_registered: true,
-          existing_project_id: 'bureauhaus',
-          has_bureauhaus_db: true,
+          existing_project_id: 'bates',
+          has_bates_db: true,
         },
         {
           repo_path: '/workspaces/new-app',
           name: 'new-app',
           already_registered: false,
           existing_project_id: null,
-          has_bureauhaus_db: false,
+          has_bates_db: false,
         },
       ],
     };
@@ -163,14 +163,14 @@ describe('ProjectManagerModal', () => {
     const htmlWithCandidates = renderToStaticMarkup(
       createElement(ProjectManagerModal, {
         projects: DEMO_PROJECTS,
-        activeProjectId: 'bureauhaus',
+        activeProjectId: 'bates',
         apiBaseUrl: 'http://127.0.0.1:8767',
         authToken: 'test-token',
         executeWithAuthRecovery: noopAuthRecovery,
         onClose: () => undefined,
         onSwitchProject: () => undefined,
         onProjectsChanged: () => undefined,
-        initialSelectedProjectId: 'bureauhaus',
+        initialSelectedProjectId: 'bates',
         initialDetails: DEMO_DETAILS,
         initialDiscovery: discovery,
       }),
@@ -186,14 +186,14 @@ describe('ProjectManagerModal', () => {
     const htmlHidden = renderToStaticMarkup(
       createElement(ProjectManagerModal, {
         projects: DEMO_PROJECTS,
-        activeProjectId: 'bureauhaus',
+        activeProjectId: 'bates',
         apiBaseUrl: 'http://127.0.0.1:8767',
         authToken: 'test-token',
         executeWithAuthRecovery: noopAuthRecovery,
         onClose: () => undefined,
         onSwitchProject: () => undefined,
         onProjectsChanged: () => undefined,
-        initialSelectedProjectId: 'bureauhaus',
+        initialSelectedProjectId: 'bates',
         initialDetails: DEMO_DETAILS,
         initialDiscovery: { roots: [], candidates: [] },
       }),
@@ -215,7 +215,7 @@ describe('ProjectManagerModal', () => {
           name: 'demo',
           already_registered: false,
           existing_project_id: null,
-          has_bureauhaus_db: false,
+          has_bates_db: false,
         },
       ],
     };

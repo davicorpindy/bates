@@ -1,25 +1,25 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { BUREAUHAUS_CORE_VERSION, type Store } from '@bureauhaus/core';
+import { BATES_CORE_VERSION, type Store } from '@bates/core';
 import {
   compileHarnessContractMarkdown,
   syncHarnessInstructionFiles,
-} from '@bureauhaus/policy';
+} from '@bates/policy';
 import {
-  registerBureauhausMcpAppResource,
-  type BureauhausMcpAppOptions,
+  registerBatesMcpAppResource,
+  type BatesMcpAppOptions,
 } from './mcp-app.js';
 import { registerPstack } from './pstack.js';
-import { registerBureauhausResources } from './resources.js';
+import { registerBatesResources } from './resources.js';
 import {
   createRegistryProjectRouter,
-  registerBureauhausTools,
-  type BureauhausMcpOptions,
+  registerBatesTools,
+  type BatesMcpOptions,
   type McpProjectIdentity,
 } from './tools.js';
 
-export interface BureauhausMcpServerOptions extends BureauhausMcpOptions {
-  mcpApp?: BureauhausMcpAppOptions | undefined;
+export interface BatesMcpServerOptions extends BatesMcpOptions {
+  mcpApp?: BatesMcpAppOptions | undefined;
   autoSyncInstructions?: boolean | undefined;
 }
 
@@ -53,18 +53,18 @@ export function detectHarnessFromClientInfo(
 }
 
 /**
- * Creates and configures a Bureauhaus McpServer with all 12 core tools, 3 project tools,
+ * Creates and configures a Bates McpServer with all 12 core tools, 3 project tools,
  * board/policy resources, universal `poteto-mode` instructions, harness auto-identification,
- * dynamic workspace `roots/list` routing, and the ui://bureauhaus/studio MCP App resource.
+ * dynamic workspace `roots/list` routing, and the ui://bates/studio MCP App resource.
  */
-export function createBureauhausMcpServer(
+export function createBatesMcpServer(
   store: Store | undefined,
-  options?: BureauhausMcpServerOptions,
+  options?: BatesMcpServerOptions,
 ): McpServer {
   const server = new McpServer(
     {
-      name: 'bureauhaus',
-      version: BUREAUHAUS_CORE_VERSION,
+      name: 'bates',
+      version: BATES_CORE_VERSION,
     },
     {
       instructions: compileHarnessContractMarkdown(),
@@ -140,16 +140,16 @@ export function createBureauhausMcpServer(
     }
   };
 
-  registerBureauhausTools(server, store, {
+  registerBatesTools(server, store, {
     ...options,
     projectRouter: router,
     getDetectedHarness: options?.getDetectedHarness ?? getDetectedHarness,
   });
 
   if (store) {
-    registerBureauhausResources(server, store);
+    registerBatesResources(server, store);
   }
-  registerBureauhausMcpAppResource(server, options?.mcpApp);
+  registerBatesMcpAppResource(server, options?.mcpApp);
   registerPstack(server);
 
   let closeOwnedPromise: Promise<void> | null = null;

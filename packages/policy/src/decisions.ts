@@ -8,7 +8,7 @@ import {
   type ProposeDecisionOutput,
   type ProposeDecisionRecordInput,
   type Store,
-} from '@bureauhaus/core';
+} from '@bates/core';
 import {
   detectDecisionConflicts,
   type ConflictDetectionResult,

@@ -1,4 +1,4 @@
-# Bureauhaus
+# Bates
 
 Local-first and self-hosted control plane for multi-vendor coding agents (**Antigravity**, **Claude Code**, **Codex**, and **Gemini CLI**).
 
@@ -6,37 +6,37 @@ Local-first and self-hosted control plane for multi-vendor coding agents (**Anti
 
 | **Ops Board** | **Pixel Studio** |
 | :---: | :---: |
-| ![Bureauhaus Ops Board](docs/assets/bureauhaus-ops-board.png) | ![Bureauhaus 2:1 Isometric Pixel Studio](docs/assets/bureauhaus-studio.png) |
+| ![Bates Ops Board](docs/assets/bureauhaus-ops-board.png) | ![Bates 2:1 Isometric Pixel Studio](docs/assets/bureauhaus-studio.png) |
 | **Decisions** | **Releases** |
-| ![Bureauhaus Decisions Governance](docs/assets/bureauhaus-decisions.png) | ![Bureauhaus Release Train](docs/assets/bureauhaus-releases.png) |
+| ![Bates Decisions Governance](docs/assets/bureauhaus-decisions.png) | ![Bates Release Train](docs/assets/bureauhaus-releases.png) |
 
-## What Bureauhaus Does
+## What Bates Does
 
 - **Event-Sourced SQLite Control Plane:** SQLite WAL (`STRICT` tables via Node `node:sqlite`) with atomic CAS claim leases, monotonic fencing tokens, idempotency keys, and DAG topological frontier scheduling.
 - **16-Tool Dual-Transport MCP Server:** Token-frugal task and workspace MCP served over `stdio` and stateless Streamable HTTP, with dynamic project routing (`list_projects`, `register_project`, `select_project`, `roots/list`) alongside `board://`, `policy://`, and `ui://` resources.
 - **4-Tier Git Proof-of-Work Receipts:** Verifies agent work with `verified` (local/mounted Git), `verified_remote` (bare mirrors or GitHub Commits API), `client_attested` (HMAC-SHA256 workstation bridge), and `agent_asserted` tiers enforced by per-project `receipt_policy` rules.
-- **Fail-Closed Governance & Policy Compiler:** Blocks claiming when global/repo decisions are pending, and compiles approved Decision cards into `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.cursor/rules/bureauhaus.mdc` with SHA-256 drift detection.
+- **Fail-Closed Governance & Policy Compiler:** Blocks claiming when global/repo decisions are pending, and compiles approved Decision cards into `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.cursor/rules/bates.mdc` with SHA-256 drift detection.
 - **Dark-Matte Ops Board & 2:1 Pixel Studio:** Live SSE board (`Backlog` -> `Done`), active work-hours tracking, Bayer `<DitherTransition>`, and an Open-Loft 2:1 Isometric Cutaway Pixel Studio with live time-of-day lighting and modular animated avatars.
-- **Self-Updating CLI (`bureauhaus` / `b8s`):** Cross-platform `b8s service` management (`launchd`, `systemd --user`, non-admin Windows Task Scheduler), `b8s update` with fail-closed restart verification, and automatic browser UI reload on server updates.
+- **Self-Updating CLI (`bates` / `b8s`):** Cross-platform `b8s service` management (`launchd`, `systemd --user`, non-admin Windows Task Scheduler), `b8s update` with fail-closed restart verification, and automatic browser UI reload on server updates.
 
 ## Install with an AI Agent
 
 Give this prompt to your coding agent (Antigravity, Claude Code, Codex, or Gemini CLI) inside this repository or from anywhere on your machine:
 
 ```markdown
-Install Bureauhaus for me by following docs/setup-agents.md (and README.md).
+Install Bates for me by following docs/setup-agents.md (and README.md).
 Before running any init, project registration, Docker, or config commands:
 1. Ask me which deployment topology I want (Local macOS/Linux, Local Windows PS 5.1/7, Docker LAN/Homelab, or Public VPS with Caddy HTTPS).
-2. Ask me which repository path is my primary project (and any extra repos to track) — do NOT initialize Bureauhaus inside the cloned bureauhaus tool repo unless I confirm I am developing Bureauhaus itself.
+2. Ask me which repository path is my primary project (and any extra repos to track) — do NOT initialize Bates inside the cloned bates tool repo unless I confirm I am developing Bates itself.
 3. Ask which agent harness(es) I use (antigravity, claude, codex, gemini) and my Git verification mode if hosting remotely.
 4. Follow every anti-footgun rule in docs/setup-agents.md, run post-install verification checks, and report exact outputs.
 ```
 
 <details>
-<summary>Standalone fallback prompt (if your agent has not cloned Bureauhaus yet)</summary>
+<summary>Standalone fallback prompt (if your agent has not cloned Bates yet)</summary>
 
 ```markdown
-Clone https://github.com/davicorpindy/bureauhaus (or open my existing checkout), read docs/setup-agents.md first, ask me the 4 intake questions (target environment, primary repo path, agent harnesses, and remote Git verification mode if using Docker/VPS) before running setup commands, configure workspace-aware MCP without hardcoding --db, verify projects list / service status / auth token or health, and report exact results.
+Clone https://github.com/davicorpindy/bates (or open my existing checkout), read docs/setup-agents.md first, ask me the 4 intake questions (target environment, primary repo path, agent harnesses, and remote Git verification mode if using Docker/VPS) before running setup commands, configure workspace-aware MCP without hardcoding --db, verify projects list / service status / auth token or health, and report exact results.
 ```
 
 </details>
@@ -44,14 +44,14 @@ Clone https://github.com/davicorpindy/bureauhaus (or open my existing checkout),
 ### Agent Install Protocol (Read Before Running Anything)
 
 1. **Target environment:** Confirm **Local (macOS / Linux)**, **Local (Windows PS 5.1 / 7)**, **Docker on LAN / Homelab**, or **Public VPS (Caddy HTTPS)**.
-2. **Tracked repo(s):** Ask which repository is the user's primary project. **Never** silently run `b8s init` inside the cloned `bureauhaus` tool repo unless developing Bureauhaus itself.
+2. **Tracked repo(s):** Ask which repository is the user's primary project. **Never** silently run `b8s init` inside the cloned `bates` tool repo unless developing Bates itself.
 3. **Agent harness(es):** Confirm which clients to wire (`antigravity`, `claude`, `codex`, `gemini`).
-4. **Git proof-of-work mode:** Confirm **direct local Git** (`verified`), **Docker `/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`** (`verified`), **local `b8s mcp --remote` attestation bridge** (`client_attested`), or **VPS Git mirror / GitHub API** (`verified_remote`).
+4. **Git proof-of-work mode:** Confirm **direct local Git** (`verified`), **Docker `/workspaces` + `BATES_PATH_MAPPINGS`** (`verified`), **local `b8s mcp --remote` attestation bridge** (`client_attested`), or **VPS Git mirror / GitHub API** (`verified_remote`).
 5. **Anti-footgun rules:**
    - Never hardcode `--db` in global MCP config unless intentionally pinning a single isolated board.
    - On Windows, always launch `node.exe <abs-cli-entry> mcp` and write BOM-free UTF-8 JSON (`scripts/install.ps1` or `b8s config <client> --write`).
    - Use **one shared multi-project container** mounting parent folders at `/workspaces` rather than one container per repository.
-   - Never expose `0.0.0.0` without explicit Host/Origin allowlists, strong bearer auth (`BUREAUHAUS_TOKEN`), and `BUREAUHAUS_REQUIRE_AUTH_READ=1` + HTTPS on untrusted networks.
+   - Never expose `0.0.0.0` without explicit Host/Origin allowlists, strong bearer auth (`BATES_TOKEN`), and `BATES_REQUIRE_AUTH_READ=1` + HTTPS on untrusted networks.
    - Always verify `projects list`, `service status` (or `/api/health`), and `token`/auth before reporting success.
 
 See [docs/setup-agents.md](docs/setup-agents.md) for the complete intake checklist, anti-footgun rules, and step-by-step playbooks for all four topologies.
@@ -60,10 +60,10 @@ See [docs/setup-agents.md](docs/setup-agents.md) for the complete intake checkli
 
 | Topology | Best For | Git Receipt Tier | Auth & Network Guard | Setup Guide |
 | --- | --- | --- | --- | --- |
-| **Local (macOS / Linux)** | Solo/local agents on one workstation | `verified` (direct local Git) | `127.0.0.1` loopback + `~/.bureauhaus/auth-token` | [zero-touch-setup.md](docs/zero-touch-setup.md) |
-| **Local (Windows PS 5.1 & 7)** | Native Windows dev + Task Scheduler service | `verified` (direct local Git) | `127.0.0.1` loopback + `%USERPROFILE%\.bureauhaus\auth-token` | [windows-setup.md](docs/windows-setup.md) |
-| **Docker / LAN / Homelab** | Shared studio server on home/office LAN or Tailnet | `verified` (`/workspaces` + `BUREAUHAUS_PATH_MAPPINGS`) or `client_attested` | `0.0.0.0` + `BUREAUHAUS_ALLOWED_HOSTS=lan` + `same-host` + Bearer token | [docker-hosting.md](docs/docker-hosting.md) |
-| **Public VPS (Caddy HTTPS)** | Remote teams & cloud-hosted boards behind TLS | `client_attested` (`--bridge`) &/or `verified_remote` (mirrors/GitHub API) | Internal port `8767`, Caddy TLS, `BUREAUHAUS_REQUIRE_AUTH_READ=1`, `HttpOnly` cookie | [docker-hosting.md](docs/docker-hosting.md) |
+| **Local (macOS / Linux)** | Solo/local agents on one workstation | `verified` (direct local Git) | `127.0.0.1` loopback + `~/.bates/auth-token` | [zero-touch-setup.md](docs/zero-touch-setup.md) |
+| **Local (Windows PS 5.1 & 7)** | Native Windows dev + Task Scheduler service | `verified` (direct local Git) | `127.0.0.1` loopback + `%USERPROFILE%\.bates\auth-token` | [windows-setup.md](docs/windows-setup.md) |
+| **Docker / LAN / Homelab** | Shared studio server on home/office LAN or Tailnet | `verified` (`/workspaces` + `BATES_PATH_MAPPINGS`) or `client_attested` | `0.0.0.0` + `BATES_ALLOWED_HOSTS=lan` + `same-host` + Bearer token | [docker-hosting.md](docs/docker-hosting.md) |
+| **Public VPS (Caddy HTTPS)** | Remote teams & cloud-hosted boards behind TLS | `client_attested` (`--bridge`) &/or `verified_remote` (mirrors/GitHub API) | Internal port `8767`, Caddy TLS, `BATES_REQUIRE_AUTH_READ=1`, `HttpOnly` cookie | [docker-hosting.md](docs/docker-hosting.md) |
 
 ## Manual Quickstart
 
@@ -72,13 +72,13 @@ See [docs/setup-agents.md](docs/setup-agents.md) for the complete intake checkli
 Requires **Node `>=24.0.0`** (Node 26 `node:sqlite`) and `git`.
 
 ```bash
-# 1. Install dependencies, build backend + Web UI, and link `bureauhaus` / `b8s` globally
+# 1. Install dependencies, build backend + Web UI, and link `bates` / `b8s` globally
 npm install
 npm run build
 npm run build:web
-npm link --workspace=@bureauhaus/cli
+npm link --workspace=@bates/cli
 
-# 2. Register your primary project repository (not the bureauhaus tool checkout)
+# 2. Register your primary project repository (not the bates tool checkout)
 b8s projects add /path/to/your-primary-repo --use
 
 # 3. Wire workspace-aware stdio MCP into your harness (antigravity | claude | codex | gemini)
@@ -88,14 +88,14 @@ b8s config antigravity --write
 b8s service install
 
 # Useful day-2 commands:
-b8s token          # print ~/.bureauhaus/auth-token
+b8s token          # print ~/.bates/auth-token
 b8s status         # print board column counts and active leases
 b8s update         # pull, rebuild, and restart the running service
 ```
 
 ### Local Windows (PowerShell 5.1 & PowerShell 7)
 
-Run [`scripts/install.ps1`](scripts/install.ps1) after cloning (prompts for `-RepoPath` if omitted, writes BOM-free UTF-8 MCP configs using `node.exe`, and installs the non-admin `BureauhausServer` Task Scheduler service):
+Run [`scripts/install.ps1`](scripts/install.ps1) after cloning (prompts for `-RepoPath` if omitted, writes BOM-free UTF-8 MCP configs using `node.exe`, and installs the non-admin `BatesServer` Task Scheduler service):
 
 ```powershell
 # Windows PowerShell 5.1
@@ -109,31 +109,31 @@ See [docs/windows-setup.md](docs/windows-setup.md) for Task Scheduler artifacts,
 
 ### Docker (LAN / Homelab & Public VPS)
 
-Run a single multi-project container by mounting your host projects folder to `/workspaces` in [`docker-compose.yml`](docker-compose.yml) and setting `BUREAUHAUS_PATH_MAPPINGS` in [`.env.docker.example`](.env.docker.example) (copied to `.env`):
+Run a single multi-project container by mounting your host projects folder to `/workspaces` in [`docker-compose.yml`](docker-compose.yml) and setting `BATES_PATH_MAPPINGS` in [`.env.docker.example`](.env.docker.example) (copied to `.env`):
 
 ```bash
 cp .env.docker.example .env
-# Set BUREAUHAUS_TOKEN (e.g. `openssl rand -hex 32`) and BUREAUHAUS_PATH_MAPPINGS=/host/projects=/workspaces
+# Set BATES_TOKEN (e.g. `openssl rand -hex 32`) and BATES_PATH_MAPPINGS=/host/projects=/workspaces
 docker compose up -d --build
 
 # Connect a workstation agent via local stdio bridge with client_attested Git verification:
-b8s config claude --server-url https://board.example.com --token "$BUREAUHAUS_TOKEN" --attestation-secret "$BUREAUHAUS_ATTESTATION_SECRET" --bridge --sync-policy --write
+b8s config claude --server-url https://board.example.com --token "$BATES_TOKEN" --attestation-secret "$BATES_ATTESTATION_SECRET" --bridge --sync-policy --write
 ```
 
-For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.example`), bare Git mirrors (`BUREAUHAUS_MIRRORS_DIR`), GitHub API verification, and SQLite WAL backups, see [docs/docker-hosting.md](docs/docker-hosting.md).
+For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.example`), bare Git mirrors (`BATES_MIRRORS_DIR`), GitHub API verification, and SQLite WAL backups, see [docs/docker-hosting.md](docs/docker-hosting.md).
 
 ## Monorepo Packages
 
 | Package | Role |
 | --- | --- |
-| `@bureauhaus/core` | Domain types, Zod contracts, `Store` interface, `SqliteStore`, CAS leases, DAG engine, fractional indexing, Git receipt verifier (`verified`, `verified_remote`, `client_attested`) |
-| `@bureauhaus/export` | Deterministic MD/TOML/JSON exporter, 3-way drift importer, `/project-kanban` migration |
-| `@bureauhaus/policy` | Decision lifecycle, conflict detector, admission hooks, `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursor` compiler & drift reconciler |
-| `@bureauhaus/release` | Release train entities, Smart SemVer proposer, receipt changelog, config emitters |
-| `@bureauhaus/mcp` | Dual-transport MCP (`stdio`, Streamable HTTP, `--remote` attestation bridge), dynamic project routing, `ui://` MCP App resource |
-| `@bureauhaus/server` | HTTP/SSE server, loopback/non-loopback Host & Origin guards, Bearer + `HttpOnly` session cookie auth, `/workspaces` repo discovery, artifact store |
-| `@bureauhaus/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, Open-Loft 2:1 Isometric Cutaway Pixel Studio |
-| `@bureauhaus/cli` | `bureauhaus` / `b8s` CLI (`init`, `serve`, `mcp`, `export`, `import`, `policy`, `status`, `config`, `projects`, `token`, `service`, `update`) |
+| `@bates/core` | Domain types, Zod contracts, `Store` interface, `SqliteStore`, CAS leases, DAG engine, fractional indexing, Git receipt verifier (`verified`, `verified_remote`, `client_attested`) |
+| `@bates/export` | Deterministic MD/TOML/JSON exporter, 3-way drift importer, `/project-kanban` migration |
+| `@bates/policy` | Decision lifecycle, conflict detector, admission hooks, `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursor` compiler & drift reconciler |
+| `@bates/release` | Release train entities, Smart SemVer proposer, receipt changelog, config emitters |
+| `@bates/mcp` | Dual-transport MCP (`stdio`, Streamable HTTP, `--remote` attestation bridge), dynamic project routing, `ui://` MCP App resource |
+| `@bates/server` | HTTP/SSE server, loopback/non-loopback Host & Origin guards, Bearer + `HttpOnly` session cookie auth, `/workspaces` repo discovery, artifact store |
+| `@bates/web` | Dark-matte Ops Board, Decisions & Release Train UIs, Bayer `<DitherTransition>`, Open-Loft 2:1 Isometric Cutaway Pixel Studio |
+| `@bates/cli` | `bates` / `b8s` CLI (`init`, `serve`, `mcp`, `export`, `import`, `policy`, `status`, `config`, `projects`, `token`, `service`, `update`) |
 
 ## Documentation
 
@@ -143,13 +143,15 @@ For Caddy automatic HTTPS (`docker/docker-compose.vps.yml` + `docker/Caddyfile.e
 - [docs/docker-hosting.md](docs/docker-hosting.md) — BuildKit layer-cached Docker builds, `/workspaces` multi-project hosting, Caddy HTTPS VPS overlay, `verified_remote` / `client_attested` receipts, and SQLite WAL backups
 - [docs/architecture.md](docs/architecture.md) — Monorepo package DAG, SQLite WAL `STRICT` control plane, 16-tool dual-transport MCP server, 4-tier Git receipts, security model, policy compiler, and 2:1 Isometric Pixel Studio
 
-## License
+## License & Acknowledgements
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Bates is the rebranded successor to Bureauhaus and adapts graph layout and workflow designs from [XMihura/Kanvas](https://github.com/XMihura/Kanvas) under the MIT License (`Copyright (c) 2026 XMihura`; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ### Offline pstack skills
 
-Bureauhaus asks the host to use `poteto-mode` at MCP initialization and in synced instructions. Hosts control whether they follow this guidance or spawn workers. Set `BUREAUHAUS_POTETO_MODE=0` on the server and local instruction writer, restart the session and re-sync previously generated instructions to opt out. Existing project decisions and hand-written rules remain in place.
+Bates asks the host to use `poteto-mode` at MCP initialization and in synced instructions. Hosts control whether they follow this guidance or spawn workers. Set `BATES_POTETO_MODE=0` on the server and local instruction writer, restart the session and re-sync previously generated instructions to opt out. Existing project decisions and hand-written rules remain in place.
 
 - Call `pstack_skill` with `{}` to list names, or `{"name":"poteto-mode"}` to read the guide, worker brief and license. To install via MCP, the client can save the returned `files` under `.agents/skills/<name>/` after inspecting them. The server never writes to the client filesystem.
 - Open `pstack://skills/how` for a walkthrough or request the `poteto-agent` MCP prompt with a `task` string for a worker brief.

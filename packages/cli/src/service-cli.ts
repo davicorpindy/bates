@@ -6,16 +6,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
+  readBatesEnv,
+  resolveLegacyBureauhausStateDir,
+  warnLegacyMigrationOnce,
+} from '@bates/core';
+import {
   isProcessAlive,
   readServerRuntime,
   resolveServerRuntimePath,
 } from './server-runtime.js';
 
-export const MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
-export const LINUX_SERVICE_UNIT = 'bureauhaus.service';
-export const WINDOWS_TASK_NAME = 'BureauhausServer';
-export const WINDOWS_TASK_XML = 'bureauhaus-task.xml';
-export const WINDOWS_LAUNCHER_NAME = 'bureauhaus-launch.vbs';
+export const MACOS_SERVICE_LABEL = 'com.bates.server';
+export const LINUX_SERVICE_UNIT = 'bates.service';
+export const WINDOWS_TASK_NAME = 'BatesServer';
+export const WINDOWS_TASK_XML = 'bates-task.xml';
+export const WINDOWS_LAUNCHER_NAME = 'bates-launch.vbs';
+
+export const LEGACY_MACOS_SERVICE_LABEL = 'com.bureauhaus.server';
+export const LEGACY_LINUX_SERVICE_UNIT = 'bureauhaus.service';
+export const LEGACY_WINDOWS_TASK_NAME = 'BureauhausServer';
+export const LEGACY_WINDOWS_TASK_XML = 'bureauhaus-task.xml';
 
 const DEFAULT_SERVER_HOST = '127.0.0.1';
 const DEFAULT_SERVER_PORT = 8767;
@@ -209,6 +219,13 @@ export interface ServiceCliOptions {
   sleepFn?: ((ms: number) => Promise<void>) | undefined;
 }
 
+export interface LegacyServiceDetection {
+  detected: boolean;
+  label?: string | undefined;
+  detail?: string | undefined;
+  teardownCommand?: string | undefined;
+}
+
 export interface ServiceStatusReport {
   platform: SupportedServicePlatform;
   unitPath: string;
@@ -219,22 +236,23 @@ export interface ServiceStatusReport {
   version?: string | undefined;
   pid?: number | undefined;
   logPath: string;
+  legacy_service?: LegacyServiceDetection | undefined;
 }
 
 const SERVICE_HELP = [
-  'Usage: bureauhaus service <subcommand> [options]',
+  'Usage: bates (or b8s) service <subcommand> [options]',
   '',
   'Subcommands:',
-  '  install    Install and start the Bureauhaus background OS service',
-  '  uninstall  Stop, disable, and remove the Bureauhaus OS service',
+  '  install    Install and start the Bates background OS service',
+  '  uninstall  Stop, disable, and remove the Bates OS service',
   '  status     Check service installation, manager state, and /api/health',
-  '  restart    Restart the Bureauhaus OS service or running standalone server',
+  '  restart    Restart the Bates OS service or running standalone server',
   '',
   'Install options:',
   `  --port <n>          HTTP server port (default: ${String(DEFAULT_SERVER_PORT)})`,
   `  --host <host>       HTTP bind host (default: ${DEFAULT_SERVER_HOST})`,
-  '  --db <path>         SQLite DB path (default: ~/.bureauhaus/bureauhaus.db)',
-  '  --artifacts <path>  Artifacts directory (default: ~/.bureauhaus/artifacts)',
+  '  --db <path>         SQLite DB path (default: ~/.bates/bates.db)',
+  '  --artifacts <path>  Artifacts directory (default: ~/.bates/artifacts)',
   '  --static-dir <path> Static web UI directory passed to serve',
   '  --dry-run           Print target path and rendered service definition only',
   '',
@@ -258,7 +276,7 @@ function assertSupportedPlatform(platform: string): SupportedServicePlatform {
     return platform;
   }
   throw new Error(
-    `Unsupported platform "${platform}" for Bureauhaus OS service (supported: darwin, linux, win32)`,
+    `Unsupported platform "${platform}" for Bates OS service (supported: darwin, linux, win32)`,
   );
 }
 
@@ -369,14 +387,14 @@ export function resolveServicePaths(options: ResolveServicePathsOptions = {}): S
   const platform = assertSupportedPlatform(options.platform ?? process.platform);
   const rawHomeDir = options.homeDir ?? os.homedir();
   if (!rawHomeDir || rawHomeDir.trim().length === 0) {
-    throw new Error('Unable to resolve user home directory for Bureauhaus service');
+    throw new Error('Unable to resolve user home directory for Bates service');
   }
   const pathApi = getPathApi(platform, rawHomeDir);
   const homeDir = pathApi.resolve(rawHomeDir);
-  const stateDir = pathApi.join(homeDir, '.bureauhaus');
+  const stateDir = pathApi.join(homeDir, '.bates');
   const logDir = pathApi.join(stateDir, 'logs');
-  const logPath = pathApi.join(logDir, 'bureauhaus.log');
-  const errLogPath = pathApi.join(logDir, 'bureauhaus.err.log');
+  const logPath = pathApi.join(logDir, 'bates.log');
+  const errLogPath = pathApi.join(logDir, 'bates.err.log');
 
   if (platform === 'darwin') {
     return {
@@ -407,7 +425,7 @@ export function resolveServicePaths(options: ResolveServicePathsOptions = {}): S
 }
 
 /**
- * Renders a macOS `launchd` property list (`.plist`) running `bureauhaus serve`.
+ * Renders a macOS `launchd` property list (`.plist`) running `bates serve`.
  */
 export function renderLaunchdPlist(options: RenderLaunchdPlistOptions): string {
   const programArguments = buildServeArguments({
@@ -459,7 +477,7 @@ export function renderLaunchdPlist(options: RenderLaunchdPlistOptions): string {
 }
 
 /**
- * Renders a Linux `systemd --user` service unit running `bureauhaus serve`.
+ * Renders a Linux `systemd --user` service unit running `bates serve`.
  */
 export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
   const programArguments = buildServeArguments({
@@ -485,7 +503,7 @@ export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
 
   return [
     '[Unit]',
-    'Description=Bureauhaus Local Control Plane Server',
+    'Description=Bates Local Control Plane Server',
     'After=network-online.target',
     '',
     '[Service]',
@@ -505,7 +523,7 @@ export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
 }
 
 /**
- * Renders a hidden VBScript launcher that starts `bureauhaus serve` via `WshShell.Run(..., 0, True)`
+ * Renders a hidden VBScript launcher that starts `bates serve` via `WshShell.Run(..., 0, True)`
  * without flashing a console window and redirects stdout/stderr to the service log files.
  */
 export function renderWindowsHiddenLauncher(options: RenderWindowsLauncherOptions): string {
@@ -598,7 +616,7 @@ export function renderWindowsTaskXml(options: RenderWindowsTaskXmlOptions): stri
     'WorkingDirectory',
   );
   const description = assertSingleLine(
-    options.description ?? 'Bureauhaus Local Control Plane Server',
+    options.description ?? 'Bates Local Control Plane Server',
     'Description',
   );
   const userId = assertSingleLine(options.userId ?? resolveWindowsTaskUserId(), 'userId').trim();
@@ -948,21 +966,45 @@ async function defaultLoadAuthToken(
   pathApi: typeof path,
   env: NodeJS.ProcessEnv,
 ): Promise<string | null> {
-  const envToken = env.BUREAUHAUS_TOKEN?.trim();
+  const envToken = readBatesEnv('BATES_TOKEN', 'BUREAUHAUS_TOKEN', { env })?.trim();
   if (envToken && envToken.length > 0) {
     return envToken;
   }
-  const envTokenDir = env.BUREAUHAUS_AUTH_TOKEN_DIR?.trim();
+  const envTokenDir = readBatesEnv('BATES_AUTH_TOKEN_DIR', 'BUREAUHAUS_AUTH_TOKEN_DIR', {
+    env,
+  })?.trim();
   const tokenDir =
     envTokenDir && envTokenDir.length > 0 ? pathApi.resolve(envTokenDir) : stateDir;
   const tokenPath = pathApi.join(tokenDir, 'auth-token');
   try {
     const raw = await fs.readFile(tokenPath, 'utf8');
     const trimmed = raw.trim();
-    return trimmed.length > 0 ? trimmed : null;
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
   } catch {
-    return null;
+    // Fall through to legacy check
   }
+
+  if (!envTokenDir) {
+    const legacyDir = pathApi.join(pathApi.dirname(stateDir), '.bureauhaus');
+    const legacyTokenPath = pathApi.join(legacyDir, 'auth-token');
+    try {
+      const legacyRaw = await fs.readFile(legacyTokenPath, 'utf8');
+      const legacyTrimmed = legacyRaw.trim();
+      if (legacyTrimmed.length > 0) {
+        warnLegacyMigrationOnce(
+          `auth-token:${legacyTokenPath}`,
+          `[bates] Found legacy auth token at "${legacyTokenPath}" while "${tokenPath}" does not exist. Using legacy token. Migrate with: mkdir -p "${tokenDir}" && cp "${legacyTokenPath}" "${tokenPath}" && chmod 600 "${tokenPath}"`,
+        );
+        return legacyTrimmed;
+      }
+    } catch {
+      // Ignore missing legacy token
+    }
+  }
+
+  return null;
 }
 
 async function resolveDefaultStaticDir(
@@ -1257,7 +1299,7 @@ function verifyPostRestartHealth(params: {
   let error: string | undefined;
 
   if (!postHealth.healthy) {
-    error = `Restarted Bureauhaus server did not become healthy at ${healthUrl}.`;
+    error = `Restarted Bates server did not become healthy at ${healthUrl}.`;
   } else if (
     expectedVersion !== undefined &&
     postHealth.version !== undefined &&
@@ -1265,7 +1307,7 @@ function verifyPostRestartHealth(params: {
   ) {
     const postVer = normalizeVersionTag(postHealth.version);
     const expectedVer = normalizeVersionTag(expectedVersion);
-    error = `Server at ${serviceUrl} is still serving v${postVer} instead of expected v${expectedVer}. If an OS service points to a different Bureauhaus clone, run \`b8s service install\` from this repo and retry.`;
+    error = `Server at ${serviceUrl} is still serving v${postVer} instead of expected v${expectedVer}. If an OS service points to a different Bates clone, run \`b8s service install\` from this repo and retry.`;
   } else if (
     targetPid !== undefined &&
     postHealth.pid !== undefined &&
@@ -1312,11 +1354,11 @@ async function probeWin32TaskRunning(
 }
 
 /**
- * Restarts the Bureauhaus background OS service (when installed) or an active
- * standalone `bureauhaus serve` process, ensuring the port is released and
+ * Restarts the Bates background OS service (when installed) or an active
+ * standalone `bates serve` process, ensuring the port is released and
  * waiting for `/api/health` to recover.
  */
-export async function restartBureauhausRuntime(
+export async function restartBatesRuntime(
   options: RestartRuntimeOptions = {},
 ): Promise<RestartRuntimeResult> {
   const platform = assertSupportedPlatform(options.platform ?? process.platform);
@@ -1341,7 +1383,9 @@ export async function restartBureauhausRuntime(
   const findListeningPidsFn =
     options.findListeningPidsFn ??
     ((targetPort: number) => findListeningPidsByPort(platform, targetPort, execRunner, cwd));
-  const envRuntimeFile = env.BUREAUHAUS_RUNTIME_FILE?.trim();
+  const envRuntimeFile = readBatesEnv('BATES_RUNTIME_FILE', 'BUREAUHAUS_RUNTIME_FILE', {
+    env,
+  })?.trim();
   const fallbackRuntimePath =
     !envRuntimeFile && (options.homeDir !== undefined || envHome !== undefined)
       ? pathApi.join(paths.stateDir, 'server-runtime.json')
@@ -1429,7 +1473,7 @@ export async function restartBureauhausRuntime(
     ...(initialHealth.ui_build_id !== undefined
       ? { ui_build_id: initialHealth.ui_build_id }
       : {}),
-    error: `Previous Bureauhaus server at ${healthUrl} did not stop; stop it manually and re-run b8s service restart.`,
+    error: `Previous Bates server at ${healthUrl} did not stop; stop it manually and re-run b8s service restart.`,
     warnings,
   });
 
@@ -1555,7 +1599,7 @@ export async function restartBureauhausRuntime(
     options.staticDir ??
     (await resolveDefaultStaticDir(cwd, cliEntryPath)) ??
     runtime?.static_dir;
-  const dbPath = runtime?.db_path ?? pathApi.join(paths.stateDir, 'bureauhaus.db');
+  const dbPath = runtime?.db_path ?? pathApi.join(paths.stateDir, 'bates.db');
   const artifactsDir =
     runtime?.artifacts_dir ?? pathApi.join(paths.stateDir, 'artifacts');
 
@@ -1589,7 +1633,7 @@ export async function restartBureauhausRuntime(
 
     const spawnEnv: NodeJS.ProcessEnv = {
       ...env,
-      ...(envRuntimeFile ? { BUREAUHAUS_RUNTIME_FILE: envRuntimeFile } : {}),
+      ...(envRuntimeFile ? { BATES_RUNTIME_FILE: envRuntimeFile } : {}),
     };
 
     const child = spawnFn(nodeExecPath, spawnArgs, {
@@ -1620,6 +1664,117 @@ export async function restartBureauhausRuntime(
     await outHandle?.close().catch(() => undefined);
     await errHandle?.close().catch(() => undefined);
   }
+}
+
+async function detectLegacyBureauhausService(params: {
+  platform: SupportedServicePlatform;
+  stateDir: string;
+  cwd: string;
+  uid?: number | undefined;
+  execRunner: ServiceExecRunner;
+  dryRun?: boolean | undefined;
+}): Promise<LegacyServiceDetection> {
+  const { platform, stateDir, cwd, execRunner, dryRun = false } = params;
+  const pathApi = getPathApi(platform, stateDir);
+  const homeDir = pathApi.dirname(stateDir);
+
+  if (platform === 'darwin') {
+    const legacyPlist = pathApi.join(
+      homeDir,
+      'Library',
+      'LaunchAgents',
+      `${LEGACY_MACOS_SERVICE_LABEL}.plist`,
+    );
+    const plistExists = await fileExists(legacyPlist);
+    let uidStr = '<uid>';
+    let isLoaded = false;
+    if (!dryRun) {
+      try {
+        const uid = resolveUserUid(params.uid);
+        uidStr = String(uid);
+        const res = await execRunner(
+          'launchctl',
+          ['print', `gui/${uidStr}/${LEGACY_MACOS_SERVICE_LABEL}`],
+          { cwd },
+        );
+        isLoaded = res.exitCode === 0;
+      } catch {
+        // Ignore missing uid outside darwin
+      }
+    }
+    if (plistExists || isLoaded) {
+      return {
+        detected: true,
+        label: LEGACY_MACOS_SERVICE_LABEL,
+        detail: `Legacy Bureauhaus launchd service (${LEGACY_MACOS_SERVICE_LABEL}) detected`,
+        teardownCommand: `launchctl bootout gui/${uidStr}/${LEGACY_MACOS_SERVICE_LABEL} ; rm -f "${legacyPlist}"`,
+      };
+    }
+    return { detected: false };
+  }
+
+  if (platform === 'win32') {
+    const legacyTaskXml = pathApi.join(
+      homeDir,
+      '.bureauhaus',
+      'service',
+      LEGACY_WINDOWS_TASK_XML,
+    );
+    const xmlExists = await fileExists(legacyTaskXml);
+    let taskRegistered = false;
+    if (!dryRun) {
+      try {
+        const res = await execRunner(
+          'schtasks.exe',
+          ['/Query', '/TN', LEGACY_WINDOWS_TASK_NAME, '/FO', 'LIST'],
+          { cwd },
+        );
+        taskRegistered = res.exitCode === 0;
+      } catch {
+        // Ignore schtasks query failure
+      }
+    }
+    if (xmlExists || taskRegistered) {
+      return {
+        detected: true,
+        label: LEGACY_WINDOWS_TASK_NAME,
+        detail: `Legacy Bureauhaus Task Scheduler job (${LEGACY_WINDOWS_TASK_NAME}) detected`,
+        teardownCommand: `schtasks.exe /End /TN ${LEGACY_WINDOWS_TASK_NAME} & schtasks.exe /Delete /TN ${LEGACY_WINDOWS_TASK_NAME} /F`,
+      };
+    }
+    return { detected: false };
+  }
+
+  const legacyUnit = pathApi.join(
+    homeDir,
+    '.config',
+    'systemd',
+    'user',
+    LEGACY_LINUX_SERVICE_UNIT,
+  );
+  const unitExists = await fileExists(legacyUnit);
+  let unitActive = false;
+  if (!dryRun) {
+    try {
+      const res = await execRunner(
+        'systemctl',
+        ['--user', 'is-active', LEGACY_LINUX_SERVICE_UNIT],
+        { cwd },
+      );
+      unitActive = res.exitCode === 0;
+    } catch {
+      // Ignore systemctl failure
+    }
+  }
+  if (unitExists || unitActive) {
+    return {
+      detected: true,
+      label: LEGACY_LINUX_SERVICE_UNIT,
+      detail: `Legacy Bureauhaus systemd user unit (${LEGACY_LINUX_SERVICE_UNIT}) detected`,
+      teardownCommand: `systemctl --user disable --now ${LEGACY_LINUX_SERVICE_UNIT} && rm -f "${legacyUnit}" && systemctl --user daemon-reload`,
+    };
+  }
+  return { detected: false };
 }
 
 async function runServiceInstall(
@@ -1670,10 +1825,24 @@ async function runServiceInstall(
   const pathApi = getPathApi(context.platform, context.paths.stateDir);
   const dbPath = values.db
     ? pathApi.resolve(context.cwd, values.db)
-    : pathApi.join(context.paths.stateDir, 'bureauhaus.db');
+    : pathApi.join(context.paths.stateDir, 'bates.db');
   const artifactsDir = values.artifacts
     ? pathApi.resolve(context.cwd, values.artifacts)
     : pathApi.join(context.paths.stateDir, 'artifacts');
+
+  const legacyCheck = await detectLegacyBureauhausService({
+    platform: context.platform,
+    stateDir: context.paths.stateDir,
+    cwd: context.cwd,
+    uid: context.uid,
+    execRunner: context.execRunner,
+    dryRun: values['dry-run'],
+  });
+  if (legacyCheck.detected) {
+    context.stderr(
+      `Warning: ${legacyCheck.detail}. Stop and remove it to avoid port ${String(port)} collisions: ${legacyCheck.teardownCommand}`,
+    );
+  }
   const rawStaticDir = values['static-dir'];
   const staticDir =
     rawStaticDir !== undefined
@@ -1810,7 +1979,7 @@ async function runServiceInstall(
   }
 
   const serviceUrl = `http://${host}:${String(port)}`;
-  context.stdout(`Installed Bureauhaus service (${context.platform})`);
+  context.stdout(`Installed Bates service (${context.platform})`);
   context.stdout(`  url: ${serviceUrl}`);
   context.stdout(`  unit: ${context.paths.unitPath}`);
   context.stdout(`  log: ${context.paths.logPath}`);
@@ -1846,7 +2015,7 @@ async function runServiceUninstall(
   if (values['dry-run']) {
     const extraPath = context.paths.launcherPath ? ` and ${context.paths.launcherPath}` : '';
     context.stdout(
-      `Dry run: would unload Bureauhaus service (${context.platform}) and remove ${context.paths.unitPath}${extraPath}`,
+      `Dry run: would unload Bates service (${context.platform}) and remove ${context.paths.unitPath}${extraPath}`,
     );
     return 0;
   }
@@ -1880,8 +2049,8 @@ async function runServiceUninstall(
 
   context.stdout(
     existed
-      ? `Uninstalled Bureauhaus service (${context.platform}) and removed ${context.paths.unitPath}`
-      : `Bureauhaus service (${context.platform}) unloaded (unit file not present: ${context.paths.unitPath})`,
+      ? `Uninstalled Bates service (${context.platform}) and removed ${context.paths.unitPath}`
+      : `Bates service (${context.platform}) unloaded (unit file not present: ${context.paths.unitPath})`,
   );
   return 0;
 }
@@ -1896,6 +2065,7 @@ async function runServiceStatus(
     execRunner: ServiceExecRunner;
     fetchFn: typeof fetch;
     stdout: (line: string) => void;
+    stderr: (line: string) => void;
   },
 ): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -1917,7 +2087,7 @@ async function runServiceStatus(
   const port = parseServicePort(values.port);
   const healthUrl = `http://${DEFAULT_SERVER_HOST}:${String(port)}/api/health`;
 
-  const [installed, loaded, healthProbe] = await Promise.all([
+  const [installed, loaded, healthProbe, legacyCheck] = await Promise.all([
     fileExists(context.paths.unitPath),
     (async () => {
       if (context.platform === 'darwin') {
@@ -1953,6 +2123,13 @@ async function runServiceStatus(
       return res.exitCode === 0 && state !== 'inactive' && state !== 'failed';
     })(),
     probeHealthDetails(healthUrl, context.fetchFn),
+    detectLegacyBureauhausService({
+      platform: context.platform,
+      stateDir: context.paths.stateDir,
+      cwd: context.cwd,
+      uid: context.uid,
+      execRunner: context.execRunner,
+    }),
   ]);
 
   const report: ServiceStatusReport = {
@@ -1967,6 +2144,7 @@ async function runServiceStatus(
       : {}),
     ...(healthProbe.healthy && healthProbe.pid !== undefined ? { pid: healthProbe.pid } : {}),
     logPath: context.paths.logPath,
+    ...(legacyCheck.detected ? { legacy_service: legacyCheck } : {}),
   };
 
   if (values.json) {
@@ -1984,11 +2162,16 @@ async function runServiceStatus(
     }
   }
 
-  context.stdout(`Bureauhaus service (${report.platform})`);
+  context.stdout(`Bates service (${report.platform})`);
   context.stdout(`  installed: ${report.installed ? 'yes' : 'no'} (${report.unitPath})`);
   context.stdout(`  loaded: ${report.loaded ? 'yes' : 'no'}`);
   context.stdout(`  healthy: ${report.healthy ? 'yes' : 'no'} (${healthDetails.join(', ')})`);
   context.stdout(`  log: ${report.logPath}`);
+  if (legacyCheck.detected) {
+    context.stderr(
+      `Warning: ${legacyCheck.detail}. Stop and remove it to avoid port ${String(port)} collisions: ${legacyCheck.teardownCommand}`,
+    );
+  }
   return 0;
 }
 
@@ -2048,7 +2231,7 @@ async function runServiceRestart(
     throw new Error('Invalid --expected-version: value cannot be empty');
   }
 
-  const result = await restartBureauhausRuntime({
+  const result = await restartBatesRuntime({
     cwd: context.cwd,
     platform: context.platform,
     homeDir: context.homeDir,
@@ -2088,7 +2271,7 @@ async function runServiceRestart(
 
   if (result.restarted) {
     const label = result.strategy === 'service' ? 'service' : 'standalone server';
-    context.stdout(`Restarted Bureauhaus ${label} (${result.platform})`);
+    context.stdout(`Restarted Bates ${label} (${result.platform})`);
     context.stdout(`  url: http://${result.host}:${String(result.port)}`);
     context.stdout(`  healthy: ${result.healthy ? 'yes' : 'no'} (${result.healthUrl})`);
     if (result.pid !== undefined) {
@@ -2098,14 +2281,14 @@ async function runServiceRestart(
       context.stdout(`  version: v${result.version}`);
     }
   } else {
-    context.stdout(`Bureauhaus server is not running (${result.platform}); no restart needed.`);
+    context.stdout(`Bates server is not running (${result.platform}); no restart needed.`);
   }
 
   return 0;
 }
 
 /**
- * Handles `bureauhaus service <install|uninstall|status|restart>`.
+ * Handles `bates service <install|uninstall|status|restart>`.
  */
 export async function runServiceCommand(
   args: string[],
@@ -2128,8 +2311,8 @@ export async function runServiceCommand(
   ) {
     throw new Error(
       subcommand
-        ? `Unsupported service subcommand "${subcommand}". Usage: bureauhaus service <install|uninstall|status|restart> [options]`
-        : 'Usage: bureauhaus service <install|uninstall|status|restart> [options]',
+        ? `Unsupported service subcommand "${subcommand}". Usage: bates service <install|uninstall|status|restart> [options]`
+        : 'Usage: bates service <install|uninstall|status|restart> [options]',
     );
   }
 
@@ -2182,6 +2365,7 @@ export async function runServiceCommand(
         execRunner,
         fetchFn,
         stdout,
+        stderr,
       });
     case 'restart': {
       const cliEntryPath = options.cliEntryPath ?? (await resolveDefaultCliEntryPath());

@@ -14,9 +14,12 @@ import {
   SqliteStore,
   errors,
   inferProjectName,
-  isBureauhausError,
+  isBatesError,
   loadProjectsRegistry,
+  readBatesEnv,
   registerProject,
+  resolveDefaultBatesStateDir,
+  resolveProjectLocalPaths,
   setActiveProject,
   type ActorContext,
   type AgentRole,
@@ -28,8 +31,8 @@ import {
   type ProjectsRegistry,
   type ProposeDecisionRecordInput,
   type Store,
-} from '@bureauhaus/core';
-import { DefaultPolicyEvaluator } from '@bureauhaus/policy';
+} from '@bates/core';
+import { DefaultPolicyEvaluator } from '@bates/policy';
 
 export const PROJECT_MCP_TOOL_NAMES = [
   'list_projects',
@@ -37,7 +40,7 @@ export const PROJECT_MCP_TOOL_NAMES = [
   'select_project',
 ] as const;
 
-export const BUREAUHAUS_MCP_TOOL_NAMES = [
+export const BATES_MCP_TOOL_NAMES = [
   ...MCP_TOOL_NAMES,
   ...PROJECT_MCP_TOOL_NAMES,
   'pstack_skill',
@@ -93,7 +96,7 @@ export type SelectProjectToolOutput = {
   session_project: McpProjectIdentity;
 };
 
-export interface BureauhausMcpProjectRouter {
+export interface BatesMcpProjectRouter {
   resolveStore(projectSelector?: string): Promise<ResolvedProjectStore>;
   listProjects(): Promise<ListProjectsToolOutput>;
   registerProject(input: RegisterProjectToolInput): Promise<RegisterProjectToolOutput>;
@@ -110,10 +113,10 @@ export type StoreResolverFn = (
   projectSelector?: string,
 ) => Promise<Store | ResolvedProjectStore> | Store | ResolvedProjectStore;
 
-export interface BureauhausMcpOptions {
+export interface BatesMcpOptions {
   onEvent?: ((event: EventRecord) => void) | undefined;
   getDetectedHarness?: (() => string) | undefined;
-  projectRouter?: BureauhausMcpProjectRouter | undefined;
+  projectRouter?: BatesMcpProjectRouter | undefined;
   resolveStore?: StoreResolverFn | undefined;
   projectsRegistryPath?: string | undefined;
   workspaceRouting?: boolean | undefined;
@@ -139,7 +142,7 @@ interface MutationOutcome<T> {
 
 const ROUTER_ACTOR: ActorContext = {
   actor_type: 'agent',
-  actor_id: 'bureauhaus-mcp',
+  actor_id: 'bates-mcp',
 };
 
 const McpProjectIdentitySchema = z.object({
@@ -253,14 +256,16 @@ function normalizeOptionalString(value: string | undefined): string | undefined 
 export function readCachedUpdateNotice(
   updateCachePath?: string,
 ): McpUpdateNotice | undefined {
-  const noUpdateFlag = process.env.BUREAUHAUS_NO_UPDATE_CHECK?.trim().toLowerCase();
+  const noUpdateFlag = readBatesEnv('BATES_NO_UPDATE_CHECK', 'BUREAUHAUS_NO_UPDATE_CHECK')
+    ?.trim()
+    .toLowerCase();
   if (noUpdateFlag === '1' || noUpdateFlag === 'true') {
     return undefined;
   }
 
   const explicitOptionPath = normalizeOptionalString(updateCachePath);
   const explicitEnvPath = normalizeOptionalString(
-    process.env.BUREAUHAUS_UPDATE_CACHE_FILE,
+    readBatesEnv('BATES_UPDATE_CACHE_FILE', 'BUREAUHAUS_UPDATE_CACHE_FILE'),
   );
   if (
     process.env.VITEST === 'true' &&
@@ -273,7 +278,7 @@ export function readCachedUpdateNotice(
   const targetPath =
     explicitOptionPath ??
     explicitEnvPath ??
-    path.join(os.homedir(), '.bureauhaus', 'update-check.json');
+    path.join(resolveDefaultBatesStateDir(), 'update-check.json');
 
   try {
     const raw = fsSync.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, '');
@@ -325,7 +330,7 @@ export function readCachedUpdateNotice(
       latest_version: latestVersion,
       release_url: releaseUrl,
       command: 'b8s update',
-      hint: `A newer Bureauhaus release (v${displayLatest}) is available. Let the user know so they can instruct you to run b8s update.`,
+      hint: `A newer Bates release (v${displayLatest}) is available. Let the user know so they can instruct you to run b8s update.`,
     };
   } catch {
     return undefined;
@@ -529,7 +534,7 @@ function openSqliteProjectStore(dbPath: string): SqliteStore {
 export function createRegistryProjectRouter(
   defaultStore: Store | undefined,
   options?: Pick<
-    BureauhausMcpOptions,
+    BatesMcpOptions,
     | 'resolveStore'
     | 'projectsRegistryPath'
     | 'workspaceRouting'
@@ -537,7 +542,7 @@ export function createRegistryProjectRouter(
     | 'defaultProject'
     | 'repoPath'
   >,
-): BureauhausMcpProjectRouter {
+): BatesMcpProjectRouter {
   const projectsRegistryPath = normalizeOptionalString(options?.projectsRegistryPath);
   const customResolveStore = options?.resolveStore;
   const lockProject = options?.lockProject === true;
@@ -682,6 +687,13 @@ export function createRegistryProjectRouter(
         };
       }
 
+      if (explicitSelector === undefined && lockProject && defaultStore) {
+        return {
+          store: defaultStore,
+          project: sessionProject ?? options?.defaultProject,
+        };
+      }
+
       const registry = await loadProjectsRegistry(projectsRegistryPath);
 
       if (explicitSelector !== undefined) {
@@ -716,13 +728,6 @@ export function createRegistryProjectRouter(
         );
       }
 
-      if (lockProject && defaultStore) {
-        return {
-          store: defaultStore,
-          project: sessionProject ?? options?.defaultProject,
-        };
-      }
-
       if (sessionProject !== null) {
         const entry = registry.projects.find((item) => item.id === sessionProject!.id);
         if (entry) {
@@ -741,7 +746,7 @@ export function createRegistryProjectRouter(
 
       if (unmatchedWorkspaceRoots.length > 0 && strictWorkspaceRouting) {
         throw errors.notFound(
-          `No registered Bureauhaus project matches workspace root(s): ${unmatchedWorkspaceRoots.join(', ')}. ${formatGuidanceSuffix(registry)}`,
+          `No registered Bates project matches workspace root(s): ${unmatchedWorkspaceRoots.join(', ')}. ${formatGuidanceSuffix(registry)}`,
           {
             workspace_roots: unmatchedWorkspaceRoots,
             registered_projects: summarizeRegisteredProjects(registry),
@@ -785,7 +790,7 @@ export function createRegistryProjectRouter(
       }
 
       throw errors.notFound(
-        `No active Bureauhaus project is bound to this session. ${formatGuidanceSuffix(registry)}`,
+        `No active Bates project is bound to this session. ${formatGuidanceSuffix(registry)}`,
         {
           registered_projects: summarizeRegisteredProjects(registry),
         },
@@ -839,19 +844,20 @@ export function createRegistryProjectRouter(
 
       const explicitDbPath = normalizeOptionalString(input.db_path);
       const explicitArtifactsDir = normalizeOptionalString(input.artifacts_dir);
+      const defaultLocal = resolveProjectLocalPaths(resolvedRepoPath);
       const dbPath =
         explicitDbPath !== undefined
           ? path.resolve(explicitDbPath)
-          : path.join(resolvedRepoPath, '.bureauhaus', 'bureauhaus.db');
+          : defaultLocal.dbPath;
       const artifactsDir =
         explicitArtifactsDir !== undefined
           ? path.resolve(explicitArtifactsDir)
-          : path.join(resolvedRepoPath, '.bureauhaus', 'artifacts');
+          : defaultLocal.artifactsDir;
 
       const dbExists = fsSync.existsSync(dbPath);
       if (!dbExists && input.auto_init === false) {
         throw errors.validation(
-          `Bureauhaus database does not exist at "${dbPath}" and auto_init is false`,
+          `Bates database does not exist at "${dbPath}" and auto_init is false`,
           { db_path: dbPath },
         );
       }
@@ -1017,7 +1023,7 @@ function formatToolSuccess<T extends Record<string, unknown>>(
 }
 
 function formatToolError(err: unknown): CallToolResult {
-  if (isBureauhausError(err)) {
+  if (isBatesError(err)) {
     return {
       isError: true,
       content: [
@@ -1102,7 +1108,7 @@ async function emitNewEvents(
 }
 
 async function runRoutedMutation<T extends Record<string, unknown>>(
-  router: BureauhausMcpProjectRouter,
+  router: BatesMcpProjectRouter,
   projectSelector: string | undefined,
   outputSchema: z.ZodType<T>,
   onEvent: ((event: EventRecord) => void) | undefined,
@@ -1130,10 +1136,10 @@ const MUTATION_ANNOTATIONS: ToolAnnotations = {
 /**
  * Registers the 12 canonical board/task MCP tools plus the 3 project-routing tools on an McpServer instance.
  */
-export function registerBureauhausTools(
+export function registerBatesTools(
   server: McpServer,
   store: Store | undefined,
-  options?: BureauhausMcpOptions,
+  options?: BatesMcpOptions,
 ): void {
   const onEvent = options?.onEvent;
   const getDetectedHarness = options?.getDetectedHarness;
@@ -1518,7 +1524,7 @@ export function registerBureauhausTools(
     'list_projects',
     {
       description:
-        'List registered Bureauhaus projects from projects.json with active_project_id, is_active, and the current MCP session bound project.',
+        'List registered Bates projects from projects.json with active_project_id, is_active, and the current MCP session bound project.',
       inputSchema: ListProjectsInputSchema.shape,
       outputSchema: ListProjectsOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -1530,7 +1536,7 @@ export function registerBureauhausTools(
     'register_project',
     {
       description:
-        'Register a project directory in projects.json (inferring name from package.json/directory if omitted), optionally auto-initializing .bureauhaus/bureauhaus.db and binding the active session.',
+        'Register a project directory in projects.json (inferring name from package.json/directory if omitted), optionally auto-initializing .bates/bates.db and binding the active session.',
       inputSchema: RegisterProjectInputSchema.shape,
       outputSchema: RegisterProjectOutputSchema.shape,
       annotations: MUTATION_ANNOTATIONS,
