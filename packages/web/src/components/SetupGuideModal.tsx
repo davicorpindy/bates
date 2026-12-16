@@ -175,7 +175,7 @@ function CommandBlock({
   return (
     <section className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
       <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 space-y-0.5">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3
               className="text-xs font-semibold text-[var(--bh-text-primary)]"
@@ -185,14 +185,14 @@ function CommandBlock({
             </h3>
             {badge ? (
               <span
-                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]"
+                className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 {badge}
               </span>
             ) : null}
           </div>
-          <p className="text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+          <p className="text-xs leading-relaxed text-[var(--bh-text-secondary)]">
             {subtitle}
           </p>
         </div>
@@ -201,17 +201,20 @@ function CommandBlock({
           type="button"
           onClick={() => onCopy(id, command)}
           aria-label={`Copy ${title}`}
-          className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+          className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
           {isCopied ? (
             <>
-              <Check className="h-3 w-3 text-[#2bb3a3]" />
+              <Check
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]"
+              />
               Copied
             </>
           ) : (
             <>
-              <Copy className="h-3 w-3" />
+              <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               Copy
             </>
           )}
@@ -219,7 +222,7 @@ function CommandBlock({
       </div>
 
       <pre
-        className="overflow-x-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--bh-text-primary)]"
+        className="overflow-x-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--bh-text-primary)]"
         style={{ fontFamily: 'var(--bh-font-mono)' }}
       >
         <code>{command}</code>
@@ -317,7 +320,8 @@ export function SetupGuideModal({
       role="dialog"
       aria-modal="true"
       aria-label="Bates Zero-Touch Setup Guide"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
+      style={{ backgroundColor: 'var(--bh-scrim)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -328,14 +332,20 @@ export function SetupGuideModal({
         <header className="flex items-start justify-between gap-4 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-4">
           <div className="min-w-0 space-y-1.5">
             <div
-              className="flex flex-wrap items-center gap-2 text-[11px]"
+              className="flex flex-wrap items-center gap-2 text-xs"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
-              <span className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] px-2 py-0.5 font-medium text-[#2bb3a3]">
-                <Terminal className="h-3 w-3" />
+              <span
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-dept-core)] px-2 py-0.5 font-medium text-[var(--bh-dept-core)]"
+                style={{
+                  backgroundColor:
+                    'color-mix(in srgb, var(--bh-dept-core) 14%, var(--bh-bg-surface))',
+                }}
+              >
+                <Terminal aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 ZERO-TOUCH SETUP
               </span>
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+              <span className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
                 {commands.serverUrl}
               </span>
               {normalizedActivePath.length > 0 ? (
@@ -360,14 +370,21 @@ export function SetupGuideModal({
             type="button"
             onClick={onClose}
             aria-label="Close setup guide modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target inline-flex shrink-0 items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-          <div className="rounded border border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.08)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+          <div
+            className="rounded border px-3.5 py-2.5 text-xs leading-relaxed text-[var(--bh-text-secondary)]"
+            style={{
+              borderColor:
+                'color-mix(in srgb, var(--bh-priority-p1) 45%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p1-bg)',
+            }}
+          >
             <span className="font-semibold text-[var(--bh-text-primary)]">
               Primary Project Onboarding:
             </span>{' '}
@@ -383,7 +400,15 @@ export function SetupGuideModal({
             <code className="text-[var(--bh-text-primary)]">select_project</code>.
           </div>
 
-          <div className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.08)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+          <div
+            className="rounded border px-3.5 py-2.5 text-xs leading-relaxed text-[var(--bh-text-secondary)]"
+            style={{
+              borderColor:
+                'color-mix(in srgb, var(--bh-dept-core) 45%, var(--bh-border-hairline))',
+              backgroundColor:
+                'color-mix(in srgb, var(--bh-dept-core) 10%, var(--bh-bg-surface))',
+            }}
+          >
             <span className="font-semibold text-[var(--bh-text-primary)]">
               Never start MCP manually:
             </span>{' '}
@@ -400,13 +425,13 @@ export function SetupGuideModal({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                className="text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                className="text-xs font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 Select Agent Harness
               </span>
               <span
-                className="text-[10px] text-[var(--bh-text-muted)]"
+                className="text-xs text-[var(--bh-text-muted)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 Merges non-destructively into {commands.configPath}
@@ -428,15 +453,23 @@ export function SetupGuideModal({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setSelectedClient(clientId)}
-                    className={`rounded border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                    className={`bh-touch-target rounded border px-2.5 py-2 text-left text-xs transition-colors ${
                       active
-                        ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] font-medium text-[var(--bh-text-primary)]'
-                        : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                        ? 'border-[var(--bh-dept-core)] font-semibold text-[var(--bh-text-primary)]'
+                        : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
                     }`}
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    style={{
+                      fontFamily: 'var(--bh-font-mono)',
+                      ...(active
+                        ? {
+                            backgroundColor:
+                              'color-mix(in srgb, var(--bh-dept-core) 14%, var(--bh-bg-surface))',
+                          }
+                        : {}),
+                    }}
                   >
-                    <div>{meta.label}</div>
-                    <div className="truncate text-[10px] text-[var(--bh-text-muted)]">
+                    <div className="truncate">{meta.label}</div>
+                    <div className="truncate text-xs text-[var(--bh-text-muted)]">
                       {meta.formatLabel}
                     </div>
                   </button>
@@ -513,7 +546,10 @@ export function SetupGuideModal({
 
           <section className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3.5">
             <div className="flex items-center gap-2">
-              <MessageSquare className="h-3.5 w-3.5 text-[#2bb3a3]" />
+              <MessageSquare
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]"
+              />
               <h3
                 className="text-xs font-semibold text-[var(--bh-text-primary)]"
                 style={{ fontFamily: 'var(--bh-font-display)' }}
@@ -522,7 +558,7 @@ export function SetupGuideModal({
               </h3>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+            <p className="text-xs leading-relaxed text-[var(--bh-text-secondary)]">
               Card edits and Markdown comments stay in sync with agents. Clicking{' '}
               <span className="font-medium text-[var(--bh-text-primary)]">
                 Send Back with Feedback
@@ -536,16 +572,16 @@ export function SetupGuideModal({
 
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               <span
-                className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]"
+                className="inline-flex items-center gap-1 text-xs text-[var(--bh-text-muted)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                <Server className="h-3 w-3" />
+                <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 Stable role IDs:
               </span>
               {STABLE_ROLE_NAMES.map((role) => (
                 <span
                   key={role}
-                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]"
+                  className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-xs text-[var(--bh-text-secondary)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   {role}
@@ -553,22 +589,22 @@ export function SetupGuideModal({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1 text-[10px] text-[var(--bh-text-muted)]">
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[var(--bh-text-muted)]">
               <span className="inline-flex items-center gap-1">
-                <FolderGit2 className="h-3 w-3" />
+                <FolderGit2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 Pair stable roles with fresh cheap flash workers per task.
               </span>
               <span className="inline-flex items-center gap-1">
-                <ArrowUpCircle className="h-3 w-3" />
+                <ArrowUpCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 Run Release Train Preview Dry-Run before tagging.
               </span>
             </div>
           </section>
         </div>
 
-        <footer className="flex items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-3">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-3">
           <span
-            className="text-[10px] text-[var(--bh-text-muted)]"
+            className="text-xs text-[var(--bh-text-muted)]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             Docs: docs/setup-agents.md · docs/zero-touch-setup.md · Press Esc to close
@@ -576,7 +612,12 @@ export function SetupGuideModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.26)]"
+            className="bh-touch-target shrink-0 whitespace-nowrap rounded border px-3.5 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90"
+            style={{
+              borderColor: 'var(--bh-state-doing)',
+              backgroundColor: 'var(--bh-state-doing)',
+              color: 'var(--bh-on-accent)',
+            }}
           >
             Done
           </button>

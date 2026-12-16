@@ -44,8 +44,8 @@ export function QrSvg({ value, moduleSize = 6, quietZone = 4 }: QrSvgProps) {
       aria-label="Mobile login QR code"
       className="h-52 w-52 rounded border border-[var(--bh-border-hairline)] bg-white"
     >
-      <rect width={viewSize} height={viewSize} fill="#ffffff" />
-      <path d={pathData} fill="#111318" />
+      <rect width={viewSize} height={viewSize} fill="white" />
+      <path d={pathData} fill="black" />
     </svg>
   );
 }
@@ -130,7 +130,8 @@ export function QrModal({
       aria-modal="true"
       aria-label="Mobile QR Login"
       data-testid="mobile-qr-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
+      style={{ backgroundColor: 'var(--bh-scrim)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -141,7 +142,10 @@ export function QrModal({
       >
         <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] pb-2.5">
           <div className="flex items-center gap-2">
-            <QrCode className="h-4 w-4 text-[#2bb3a3]" />
+            <QrCode
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--bh-dept-core)]"
+            />
             <span className="text-sm font-semibold text-[var(--bh-text-primary)]">
               Mobile QR Handoff
             </span>
@@ -150,38 +154,52 @@ export function QrModal({
             type="button"
             onClick={onClose}
             aria-label="Close Mobile QR modal"
-            className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target inline-flex items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-muted)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="text-[11px] leading-relaxed text-[var(--bh-text-secondary)]">
+        <p className="text-xs leading-relaxed text-[var(--bh-text-secondary)]">
           Scan with your phone on Tailscale or LAN. Exchanges a short-lived, single-use code for
           an <code className="text-[var(--bh-text-primary)]">HttpOnly</code> session cookie without
           exposing your Bearer token.
         </p>
 
         {error && (
-          <div className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-[11px] text-[#e07a63]">
+          <div
+            role="alert"
+            className="rounded border px-3 py-2 text-xs"
+            style={{
+              borderColor:
+                'color-mix(in srgb, var(--bh-priority-p0) 50%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p0-bg)',
+              color: 'var(--bh-priority-p0)',
+            }}
+          >
             {error}
           </div>
         )}
 
         <div className="flex flex-col items-center justify-center gap-3 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-4">
           {loading && !handoff ? (
-            <div className="flex h-52 w-52 items-center justify-center text-[var(--bh-text-muted)]">
+            <div className="flex h-52 w-52 items-center justify-center text-xs text-[var(--bh-text-muted)]">
               Minting single-use code...
             </div>
           ) : handoff ? (
             <>
               <QrSvg value={handoff.url} />
-              <div className="flex w-full items-center justify-between gap-2 text-[10px] text-[var(--bh-text-muted)]">
-                <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
-                  <ShieldCheck className="h-3 w-3" />
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs text-[var(--bh-text-muted)] tabular-nums">
+                <span
+                  className="inline-flex items-center gap-1"
+                  style={{ color: 'var(--bh-dept-core)' }}
+                >
+                  <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                   Host: {handoff.host}
                 </span>
-                <span>Expires: {handoff.expires_at.slice(11, 19)}Z</span>
+                <span className="whitespace-nowrap">
+                  Expires: {handoff.expires_at.slice(11, 19)}Z
+                </span>
               </div>
               <div className="flex w-full items-center gap-2">
                 <input
@@ -189,14 +207,21 @@ export function QrModal({
                   readOnly
                   value={handoff.url}
                   aria-label="Single-use QR handoff URL"
-                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-secondary)]"
+                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] focus:border-[var(--bh-border-active)]"
                 />
                 <button
                   type="button"
                   onClick={() => void handleCopy()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-[10px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+                  className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)]"
                 >
-                  {copied ? <Check className="h-3 w-3 text-[#2bb3a3]" /> : <ClipboardCopy className="h-3 w-3" />}
+                  {copied ? (
+                    <Check
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]"
+                    />
+                  ) : (
+                    <ClipboardCopy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  )}
                   {copied ? 'Copied' : 'Copy'}
                 </button>
               </div>
@@ -217,14 +242,22 @@ export function QrModal({
             onChange={(e) => setCustomHost(e.target.value)}
             placeholder="Optional Tailscale/LAN host override..."
             aria-label="Optional host override"
-            className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+            className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] focus:border-[var(--bh-border-active)]"
           />
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3 py-1 text-[11px] font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+            className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-3 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
+            style={{
+              borderColor: 'var(--bh-state-doing)',
+              backgroundColor: 'var(--bh-state-doing)',
+              color: 'var(--bh-on-accent)',
+            }}
           >
-            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
+            />
             New Code
           </button>
         </form>

@@ -21,21 +21,21 @@ const ATTENTION_BADGE: Readonly<
 > = {
   waiting_for_human: {
     label: 'Waiting for you',
-    color: '#e07a63',
-    bg: 'rgba(224, 122, 99, 0.16)',
-    border: 'rgba(224, 122, 99, 0.45)',
+    color: 'var(--bh-state-ask)',
+    bg: 'color-mix(in srgb, var(--bh-state-ask) 14%, var(--bh-bg-surface))',
+    border: 'color-mix(in srgb, var(--bh-state-ask) 45%, transparent)',
   },
   review: {
     label: 'Review',
-    color: '#e0a63e',
-    bg: 'rgba(224, 166, 62, 0.16)',
-    border: 'rgba(224, 166, 62, 0.45)',
+    color: 'var(--bh-state-review)',
+    bg: 'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-surface))',
+    border: 'color-mix(in srgb, var(--bh-state-review) 45%, transparent)',
   },
   proposed: {
     label: 'Proposed',
-    color: '#a394e8',
-    bg: 'rgba(163, 148, 232, 0.16)',
-    border: 'rgba(163, 148, 232, 0.45)',
+    color: 'var(--bh-dept-sound)',
+    bg: 'color-mix(in srgb, var(--bh-dept-sound) 14%, var(--bh-bg-surface))',
+    border: 'color-mix(in srgb, var(--bh-dept-sound) 45%, transparent)',
   },
 };
 
@@ -103,6 +103,10 @@ export function InboxBell({
     };
   }, [open]);
 
+  const hasWaiting = waitingCount > 0;
+  const hasItems = sortedItems.length > 0;
+  const triggerAccent = hasWaiting ? 'var(--bh-state-ask)' : 'var(--bh-state-review)';
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -111,26 +115,33 @@ export function InboxBell({
         aria-label={`Cross-board inbox (${String(sortedItems.length)} items)`}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className={`relative inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors ${
-          waitingCount > 0
-            ? 'border-[rgba(224,122,99,0.55)] bg-[rgba(224,122,99,0.14)] text-[#e07a63]'
-            : sortedItems.length > 0
-              ? 'border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] text-[#e0a63e]'
-              : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+        className={`bh-touch-target relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs transition-colors ${
+          hasItems
+            ? 'hover:bg-[var(--bh-surface-hover)]'
+            : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
         }`}
+        style={
+          hasItems
+            ? {
+                borderColor: `color-mix(in srgb, ${triggerAccent} 50%, var(--bh-border-hairline))`,
+                backgroundColor: `color-mix(in srgb, ${triggerAccent} 14%, var(--bh-bg-surface))`,
+                color: triggerAccent,
+              }
+            : undefined
+        }
       >
-        <Bell className="h-3.5 w-3.5" />
+        <Bell aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         <span>Inbox</span>
-        {sortedItems.length > 0 && (
+        {hasItems && (
           <span
             data-testid="inbox-badge"
-            className="rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums"
+            className="shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-xs leading-none font-bold tabular-nums"
             style={{
-              backgroundColor:
-                waitingCount > 0
-                  ? 'rgba(224, 122, 99, 0.28)'
-                  : 'rgba(224, 166, 62, 0.24)',
-              color: waitingCount > 0 ? '#ff9f89' : '#f2c166',
+              backgroundColor: hasWaiting
+                ? 'var(--bh-priority-p0-bg)'
+                : 'var(--bh-priority-p1-bg)',
+              borderColor: `color-mix(in srgb, ${triggerAccent} 45%, transparent)`,
+              color: hasWaiting ? 'var(--bh-priority-p0)' : 'var(--bh-priority-p1)',
             }}
           >
             {String(sortedItems.length)}
@@ -145,12 +156,12 @@ export function InboxBell({
           data-testid="inbox-popover"
           className="absolute right-0 z-50 mt-2 w-96 max-w-[92vw] overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl"
         >
-          <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-[11px]">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="font-semibold text-[var(--bh-text-primary)]">
                 Cross-Board Inbox
               </span>
-              <span className="text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+              <span className="text-xs text-[var(--bh-text-muted)] tabular-nums">
                 {String(waitingCount)} ask · {String(reviewCount)} review · {String(proposedCount)} prop
               </span>
             </div>
@@ -159,9 +170,12 @@ export function InboxBell({
                 type="button"
                 onClick={onRefresh}
                 aria-label="Refresh inbox"
-                className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                className="bh-touch-target inline-flex shrink-0 items-center justify-center rounded border border-transparent p-1.5 text-[var(--bh-text-muted)] transition-colors hover:border-[var(--bh-border-hairline)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
-                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  aria-hidden="true"
+                  className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+                />
               </button>
             )}
           </div>
@@ -184,11 +198,11 @@ export function InboxBell({
                       setOpen(false);
                       onSelectItem(item);
                     }}
-                    className="flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-[var(--bh-bg-elevated)]"
+                    className="flex w-full flex-col gap-1.5 px-3 py-2.5 text-left transition-colors hover:bg-[var(--bh-surface-hover)]"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <div className="flex items-center justify-between gap-2 text-xs">
                       <span
-                        className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-xs font-semibold"
                         style={{
                           color: badge.color,
                           backgroundColor: badge.bg,
@@ -196,15 +210,15 @@ export function InboxBell({
                         }}
                       >
                         {item.attention_type === 'waiting_for_human' ? (
-                          <HelpCircle className="h-2.5 w-2.5" />
+                          <HelpCircle aria-hidden="true" className="h-3 w-3 shrink-0" />
                         ) : item.attention_type === 'review' ? (
-                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />
                         ) : (
-                          <FileQuestion className="h-2.5 w-2.5" />
+                          <FileQuestion aria-hidden="true" className="h-3 w-3 shrink-0" />
                         )}
                         {badge.label}
                       </span>
-                      <span className="truncate text-[var(--bh-text-muted)]">
+                      <span className="truncate text-xs text-[var(--bh-text-muted)]">
                         {item.project_name} · {cardLabel}
                       </span>
                     </div>
@@ -212,7 +226,10 @@ export function InboxBell({
                       {item.title}
                     </div>
                     {item.question_text && (
-                      <div className="line-clamp-2 text-[11px] text-[#e07a63]">
+                      <div
+                        className="line-clamp-2 text-xs"
+                        style={{ color: 'var(--bh-state-ask)' }}
+                      >
                         “{item.question_text}”
                       </div>
                     )}
