@@ -65,6 +65,7 @@ export const SSE_EVENT_TYPES = [
   'release.shipped',
   'department.upserted',
   'agent.upserted',
+  'agent.offline',
   'board.updated',
   'board.exported',
   'board.imported',
@@ -1136,6 +1137,8 @@ export function applySseEventToSnapshot(
   }
 
   let nextCards = [...state.cards];
+  let nextAgents = state.agents;
+  let nextSnapshotActiveAgents = state.snapshot.active_agents;
   const nextEvents = [event, ...state.events.filter((e) => e.id !== event.id)].slice(0, 200);
   const nextReceiptsByCard = { ...state.receiptsByCard };
   const nextArtifactsByCard = { ...state.artifactsByCard };
@@ -1324,12 +1327,33 @@ export function applySseEventToSnapshot(
     nextCards = nextCards.map((c) =>
       c.id === receiptCardId ? { ...c, latest_receipt: receipt } : c,
     );
+  } else if (event.event_type === 'agent.offline') {
+    const offlineAgentId =
+      typeof afterObj?.id === 'string' && afterObj.id.trim().length > 0
+        ? afterObj.id.trim()
+        : event.entity_id;
+    nextAgents = state.agents.map((agent) =>
+      agent.id === offlineAgentId
+        ? { ...agent, status: 'offline' as const, current_card_id: null }
+        : agent,
+    );
+    nextSnapshotActiveAgents = state.snapshot.active_agents.filter(
+      (agent) => agent.id !== offlineAgentId,
+    );
   }
 
   const { counts, ready_count } = recalculateSnapshotCounts(nextCards);
 
+  const offlineAgentIds = new Set(
+    nextAgents.filter((a) => a.status === 'offline').map((a) => a.id),
+  );
   const activeAgents: BoardSnapshotAgentSummary[] = nextCards
-    .filter((c) => c.column === 'in_progress' && c.active_lease_agent_id !== null)
+    .filter(
+      (c) =>
+        c.column === 'in_progress' &&
+        c.active_lease_agent_id !== null &&
+        !offlineAgentIds.has(c.active_lease_agent_id),
+    )
     .map((c) => ({
       id: c.active_lease_agent_id as string,
       display_name: c.active_lease_agent_id as string,
@@ -1340,12 +1364,13 @@ export function applySseEventToSnapshot(
 
   return {
     ...state,
+    agents: nextAgents,
     snapshot: {
       counts,
       cards: nextCards.map(toCardSummary),
       ready_count,
       active_agents:
-        activeAgents.length > 0 ? activeAgents : state.snapshot.active_agents,
+        activeAgents.length > 0 ? activeAgents : nextSnapshotActiveAgents,
       latest_event_seq: event.seq,
       truncated: state.snapshot.truncated,
     },
@@ -2339,6 +2364,57 @@ export async function fetchAgentsFromServer(
     { token: config.token, projectId: config.projectId },
   );
   return Array.isArray(response.agents) ? response.agents : [];
+}
+
+export interface RetireAgentResponse {
+  agent?: AgentIdentity | undefined;
+  event?: EventRecord | undefined;
+  ok?: boolean | undefined;
+}
+
+export interface RetireIdleAgentsResponse {
+  retired_count?: number | undefined;
+  retired_agent_ids?: string[] | undefined;
+  agents?: AgentIdentity[] | undefined;
+  events?: EventRecord[] | undefined;
+  ok?: boolean | undefined;
+}
+
+export async function retireAgent(
+  config: ApiClientConfig,
+  agentId: string,
+): Promise<RetireAgentResponse> {
+  return fetchJson<RetireAgentResponse>(
+    buildUrl(
+      config.baseUrl,
+      `/api/agents/${encodeURIComponent(agentId)}/offline`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function retireIdleAgents(
+  config: ApiClientConfig,
+): Promise<RetireIdleAgentsResponse> {
+  return fetchJson<RetireIdleAgentsResponse>(
+    buildUrl(config.baseUrl, '/api/agents/retire-idle', config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
 }
 
 export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBoardState> {
