@@ -1,3 +1,4 @@
+import { conversationReceipts } from './acknowledgments.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
 import type {
   Artifact,
@@ -407,6 +408,7 @@ export function TaskDrawer({
   const [editError, setEditError] = useState<string | null>(null);
 
   const [notes, setNotes] = useState<TaskNote[]>([]);
+  const receiptsByNote = useMemo(() => conversationReceipts(notes), [notes]);
   const [notesLoading, setNotesLoading] = useState(false);
   const [noteBody, setNoteBody] = useState('');
   const [noteKind, setNoteKind] = useState<TaskNoteKind>('note');
@@ -2328,10 +2330,15 @@ export function TaskDrawer({
                         ) : (
                           <>
                             <MarkdownView
-                              content={note.body}
+                              content={receiptsByNote.responses.get(note.id) ?? note.body}
                               compact
                               onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
                             />
+                            {receiptsByNote.confirmed.has(note.id) && (
+                              <p className="mt-1 text-xs text-[var(--bh-state-todo)]">
+                                Acknowledged by {Array.from(receiptsByNote.confirmed.get(note.id) ?? []).join(', ')}
+                              </p>
+                            )}
                             {note.attachment_ids.length > 0 && (
                               <div className="flex flex-wrap gap-2 pt-1">
                                 {note.attachment_ids.map((attId) => {

@@ -1,3 +1,4 @@
+import { organizeProposals } from './organize.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -80,6 +81,7 @@ const ActorFieldsShape = {
 
 const ProposeTaskFieldsShape = {
   id: NonEmptyStringSchema.optional(),
+  auto_group: z.boolean().optional().describe('Infer a workstream when omitted. Use false to leave this task ungrouped.'),
   title: NonEmptyStringSchema,
   description: z.string().optional(),
   priority: PrioritySchema.optional(),
@@ -303,6 +305,8 @@ export const CreateGroupOutputSchema = z.object({
 
 // 11. add_note
 export const AddNoteInputSchema = z.object({
+  ack_note_id: NonEmptyStringSchema.optional(),
+  ack_revision: NonEmptyStringSchema.optional(),
   ...ActorFieldsShape,
   id: NonEmptyStringSchema.optional(),
   card_id: NonEmptyStringSchema,
@@ -572,6 +576,21 @@ export function registerKanvasTools(
             ? { idempotency_key: toolArgs.idempotency_key }
             : {}),
         };
+        if (toolArgs.auto_group !== false && !input.group && !input.group_id &&
+            targetStore.batchPropose && targetStore.listGroups) {
+          // Create the inferred group and proposal atomically so rejected tasks leave no empty lanes.
+          const plan = organizeProposals({
+            tasks: [input],
+            idempotency_key: input.idempotency_key ? 'auto-proposal:' + input.idempotency_key : undefined,
+          }, await targetStore.listGroups());
+          const result = await targetStore.batchPropose(plan, buildAgentActor(toolArgs));
+          const output: CreateTaskOutput = {
+            card: result.cards[0]!,
+            depends_on: [...new Set(input.depends_on ?? [])],
+            event_seq: result.events[result.events.length - 1]!.seq,
+          };
+          return { output, event_seq: output.event_seq };
+        }
         const created = await proposeTask(input, buildAgentActor(toolArgs));
         const output: CreateTaskOutput = {
           card: created.card,
@@ -614,7 +633,10 @@ export function registerKanvasTools(
             ? { idempotency_key: toolArgs.idempotency_key }
             : {}),
         };
-        const result = await batchPropose(input, buildAgentActor(toolArgs));
+        const plan = targetStore.listGroups
+          ? organizeProposals(input, await targetStore.listGroups(), toolArgs.tasks.map(t => t.auto_group !== false))
+          : input;
+        const result = await batchPropose(plan, buildAgentActor(toolArgs));
         const eventSeq =
           result.events.length > 0
             ? result.events[result.events.length - 1]!.seq
@@ -1102,7 +1124,7 @@ export function registerKanvasTools(
     'add_note',
     {
       description:
-        'Append a structured task note (note, question, change_request, plan, summary, system) to a card with optional attachment_ids.',
+        'Append a structured task note (note, question, change_request, plan, summary, system) to a card with optional attachment_ids. To explicitly confirm an operator reply, pass ack_note_id and ack_revision (edited_at or created_at from board_snapshot notes_card_id) and explain your next action in body.',
       inputSchema: withProjectSelector(AddNoteInputSchema.shape),
       outputSchema: AddNoteOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -1111,9 +1133,20 @@ export function registerKanvasTools(
       const { project, ...toolArgs } = args;
       return runRoutedMutation(project, AddNoteOutputSchema, async (targetStore) => {
         const createTaskNote = assertStoreMethod(targetStore, 'createTaskNote');
+        let body = toolArgs.body;
+        if (body.startsWith('[bates-ack:')) throw errors.validation('Use ack_note_id to acknowledge a reply');
+        if (toolArgs.ack_note_id !== undefined || toolArgs.ack_revision !== undefined) {
+          const notes = await assertStoreMethod(targetStore, 'listTaskNotes')(toolArgs.card_id);
+          const reply = notes.find(n => n.id === toolArgs.ack_note_id);
+          if (!reply || reply.author_type !== 'user' || (reply.edited_at ?? reply.created_at) !== toolArgs.ack_revision) {
+            throw errors.validation('Read the current operator reply with board_snapshot notes_card_id before acknowledging');
+          }
+          body = '[bates-ack:' + encodeURIComponent(reply.id) + ':' +
+            encodeURIComponent(reply.edited_at ?? reply.created_at) + ']\n' + body;
+        }
         const input: CreateTaskNoteInput = {
           card_id: toolArgs.card_id,
-          body: toolArgs.body,
+          body,
           ...(toolArgs.id !== undefined ? { id: toolArgs.id } : {}),
           ...(toolArgs.kind !== undefined ? { kind: toolArgs.kind } : {}),
           ...(toolArgs.attachment_ids !== undefined

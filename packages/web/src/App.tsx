@@ -1,3 +1,5 @@
+import { Appearance, resolveTheme, type ThemeName } from './components/Appearance.js';
+import { NeedsYou, collectAttention } from './components/NeedsYou.js';
 import { IDENTITY_CHANGED, resolveAgentNames } from './studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -15,7 +17,6 @@ import {
   GitFork,
   HelpCircle,
   KeyRound,
-  Moon,
   Plus,
   QrCode,
   Radio,
@@ -25,7 +26,6 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  Sun,
   Undo2,
   X,
 } from 'lucide-react';
@@ -130,7 +130,7 @@ function emptyBoard(): OpsBoardState {
 }
 
 export type ActiveView = 'graph' | 'board' | 'studio' | 'decisions' | 'releases';
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = ThemeName;
 
 /**
  * Cycles to the previous or next registered project ID (`Shift+ArrowLeft` / `Shift+ArrowRight`).
@@ -171,7 +171,7 @@ export function resolveInitialActiveView(raw: string | null | undefined): Active
 }
 
 export function resolveInitialTheme(raw: string | null | undefined): ThemeMode {
-  return raw === 'light' ? 'light' : 'dark';
+  return resolveTheme(raw);
 }
 
 function readStorage(key: string, fallback: string): string {
@@ -385,7 +385,10 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
   const [priorityFilter, setPriorityFilter] = useState<Priority | null>(null);
-  const [logCollapsed, setLogCollapsed] = useState<boolean>(false);
+  const [logCollapsed, setLogCollapsed] = useState(() => readStorage('bates.activityCollapsed', 'yes') === 'yes');
+  useEffect(() => {
+    writeStorage('bates.activityCollapsed', logCollapsed ? 'yes' : 'no');
+  }, [logCollapsed]);
 
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(() => new Set());
@@ -2601,12 +2604,11 @@ export function App() {
   const [alerts, setAlerts] = useState(() => readStorage('bates.desktopAlerts', 'off') === 'on');
   const attention = useMemo(() => {
     const active = boardState.cards.filter(c => c.column !== 'archived' && c.column !== 'done');
-    const needs = active.filter(c => c.waiting_for_human || c.column === 'review');
     const blocked = active.filter(c => c.column === 'blocked' || c.derived_blocked);
     const running = active.filter(c => c.column === 'in_progress' && !c.waiting_for_human && !c.derived_blocked);
     const done = boardState.cards.filter(c => c.column === 'done').length;
-    const keys = [...needs.map(c => 'task:' + c.id), ...pendingDecisions.map(d => 'decision:' + d.id)];
-    return { needs, blocked, running, done, total: active.length + done, keys };
+    const keys = collectAttention(boardState.cards, pendingDecisions).filter(item => item.kind !== 'Blocked' && item.kind !== 'Proposal').map(item => item.key);
+    return { blocked, running, done, total: active.length + done, keys };
   }, [boardState.cards, pendingDecisions]);
   const previousAttention = useRef<{ key: string; ids: Set<string> } | null>(null);
   useEffect(() => {
@@ -2651,14 +2653,14 @@ export function App() {
         : { label: loading ? 'Connecting…' : 'Offline', dot: '#a394e8', text: '#a394e8' };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
+    <div className="flex h-screen flex-col overflow-hidden xl:pl-48 bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
       <header className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]">
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 xl:fixed xl:inset-y-0 xl:left-0 xl:w-48 xl:flex-col xl:flex-nowrap xl:items-stretch xl:gap-6 xl:border-r xl:border-[var(--bh-border-hairline)] xl:bg-[var(--bh-bg-surface)] xl:px-3 xl:py-5">
+            <div className="flex items-center gap-2 xl:pl-1">
               <BatesLogo />
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 xl:flex-col xl:items-start xl:gap-1">
                   <span
                     className="text-sm font-bold tracking-tight text-[var(--bh-text-primary)]"
                     style={{ fontFamily: 'var(--bh-font-display)' }}
@@ -2677,51 +2679,53 @@ export function App() {
 
             <nav
               aria-label="Primary View Switcher"
-              className="flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="flex max-w-full items-center gap-1 overflow-x-auto xl:flex-col xl:items-stretch xl:overflow-y-auto"
             >
               <button
                 type="button"
+                aria-current={activeView === 'graph' ? 'page' : undefined}
                 onClick={() => setActiveView('graph')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
                   activeView === 'graph'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
                 }`}
               >
-                <GitFork className="h-3.5 w-3.5" />
+                <GitFork className="h-4 w-4" />
                 Graph
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   G
                 </kbd>
               </button>
 
               <button
                 type="button"
+                aria-current={activeView === 'board' ? 'page' : undefined}
                 onClick={() => setActiveView('board')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
                   activeView === 'board'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
                 }`}
               >
-                <Columns3 className="h-3.5 w-3.5" />
+                <Columns3 className="h-4 w-4" />
                 Kanban
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   B
                 </kbd>
               </button>
 
               <button
                 type="button"
+                aria-current={activeView === 'decisions' ? 'page' : undefined}
                 onClick={() => setActiveView('decisions')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
                   activeView === 'decisions'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
                 }`}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-4 w-4" />
                 Decisions
                 {pendingDecisionCounts.total > 0 && (
                   <span
@@ -2743,39 +2747,41 @@ export function App() {
                     {String(pendingDecisionCounts.total)}
                   </span>
                 )}
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   D
                 </kbd>
               </button>
 
               <button
                 type="button"
+                aria-current={activeView === 'releases' ? 'page' : undefined}
                 onClick={() => setActiveView('releases')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
                   activeView === 'releases'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
                 }`}
               >
-                <Rocket className="h-3.5 w-3.5" />
+                <Rocket className="h-4 w-4" />
                 Releases
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   R
                 </kbd>
               </button>
 
               <button
                 type="button"
+                aria-current={activeView === 'studio' ? 'page' : undefined}
                 onClick={() => setActiveView('studio')}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
                   activeView === 'studio'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                    : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-4 w-4" />
                 Studio
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   S
                 </kbd>
               </button>
@@ -2783,8 +2789,7 @@ export function App() {
           </div>
 
           <div
-            className="flex flex-wrap items-center gap-2 text-[11px]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
           >
             <UpdateBanner
               serverVersion={latestServerVersion ?? initialServerVersion}
@@ -2871,6 +2876,12 @@ export function App() {
               </span>
             )}
 
+            <NeedsYou
+              cards={boardState.cards}
+              decisions={pendingDecisions}
+              onSelectCard={handleSelectCard}
+              onOpenDecisions={() => setActiveView('decisions')}
+            />
             <InboxBell
               items={inboxItems}
               loading={inboxLoading}
@@ -2878,6 +2889,22 @@ export function App() {
               onRefresh={() => void refreshInbox()}
             />
 
+            <Appearance theme={theme} onChange={setTheme} />
+            <details
+              className="relative"
+              onBlur={e => {
+                if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  e.currentTarget.open = false;
+                  e.currentTarget.querySelector('summary')?.focus();
+                }
+              }}
+            >
+              <summary className="cursor-pointer rounded-md border border-[var(--bh-border-hairline)] px-3 py-1.5 text-xs">Settings</summary>
+              <div className="fixed right-3 z-50 mt-2 grid max-h-[55vh] w-56 gap-2 overflow-auto rounded-xl border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-xl"
+                onClick={e => { if ((e.target as Element).closest('button:not([aria-pressed])')) e.currentTarget.closest('details')?.removeAttribute('open'); }}>
             <button
               type="button"
               data-testid="mobile-qr-button"
@@ -2940,19 +2967,8 @@ export function App() {
               </button>
             </DitherTransition>
 
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" />
-              )}
-              {theme}
-            </button>
+              </div>
+            </details>
 
             <button
               type="button"
@@ -3179,7 +3195,7 @@ export function App() {
               <div className="flex items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-[var(--bh-border-hairline)] px-4 py-2 text-xs">
                 <progress aria-label="Project completion" className="w-20 shrink-0 accent-teal-500" value={attention.done} max={attention.total || 1} />
                 <span>{attention.done}/{attention.total} done</span>
-                {([['Running', attention.running], ['Blocked', attention.blocked], ['Needs you', attention.needs]] as const).map(([label, list]) => (
+                {([['Running', attention.running], ['Blocked', attention.blocked]] as const).map(([label, list]) => (
                   <details key={label} onBlur={e => {
                     if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
                   }}>
