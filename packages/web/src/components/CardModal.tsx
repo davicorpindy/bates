@@ -50,7 +50,6 @@ import {
   computeLeaseCountdown,
   extractCardReviewDecision,
   fetchCardComments,
-  getActorBadgeColor,
   getDepartmentHue,
   patchCardWithOcc,
   postCardComment,
@@ -151,6 +150,27 @@ function hasCardWorkMetricsOrSummary(card: WorkMetricsCardInput): boolean {
   return hasSummary || hasStartedAt || hasActiveWork || hasElapsed;
 }
 
+const COMMENT_ACTOR_BADGE_TOKENS: Record<
+  CardComment['author_type'],
+  { bg: string; text: string; border: string }
+> = {
+  user: {
+    bg: 'color-mix(in srgb, var(--bh-state-review) 14%, transparent)',
+    text: 'var(--bh-state-review)',
+    border: 'color-mix(in srgb, var(--bh-state-review) 40%, transparent)',
+  },
+  agent: {
+    bg: 'color-mix(in srgb, var(--bh-state-todo) 14%, transparent)',
+    text: 'var(--bh-state-todo)',
+    border: 'color-mix(in srgb, var(--bh-state-todo) 40%, transparent)',
+  },
+  system: {
+    bg: 'color-mix(in srgb, var(--bh-dept-sound) 14%, transparent)',
+    text: 'var(--bh-dept-sound)',
+    border: 'color-mix(in srgb, var(--bh-dept-sound) 40%, transparent)',
+  },
+};
+
 function CommentActorIcon({ actorType }: { actorType: CardComment['author_type'] }) {
   switch (actorType) {
     case 'user':
@@ -162,10 +182,43 @@ function CommentActorIcon({ actorType }: { actorType: CardComment['author_type']
   }
 }
 
+const DEPT_VAR_BY_ID: Readonly<Record<string, string>> = {
+  core: 'var(--bh-dept-core)',
+  qa: 'var(--bh-dept-qa)',
+  art: 'var(--bh-dept-art)',
+  sound: 'var(--bh-dept-sound)',
+  release: 'var(--bh-dept-release)',
+  ui: 'var(--bh-dept-core)',
+  policy: 'var(--bh-dept-sound)',
+  cli: 'var(--bh-dept-release)',
+};
+
+function resolveDepartmentColor(departmentId: string | null): string {
+  if (!departmentId) {
+    return 'var(--bh-dept-release)';
+  }
+  return DEPT_VAR_BY_ID[departmentId.toLowerCase()] ?? getDepartmentHue(departmentId);
+}
+
+function getPriorityBadgeStyle(priority: string): {
+  color: string;
+  backgroundColor: string;
+  borderColor: string;
+} {
+  const key = priority.toLowerCase();
+  const token =
+    key === 'p0' || key === 'p1' || key === 'p2' || key === 'p3' ? key : 'p3';
+  return {
+    color: `var(--bh-priority-${token})`,
+    backgroundColor: `var(--bh-priority-${token}-bg)`,
+    borderColor: `color-mix(in srgb, var(--bh-priority-${token}) 45%, transparent)`,
+  };
+}
+
 function ApprovalOption({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
   return (
     <label className="flex cursor-pointer items-start gap-2 text-xs text-[var(--bh-text-primary)]">
-      <input type="checkbox" className="mt-0.5 accent-[#2bb3a3]" checked={checked}
+      <input type="checkbox" className="mt-0.5 accent-[var(--bh-dept-core)]" checked={checked}
         onChange={event => onChange(event.target.checked)} />
       <span>Require human approval
         <span className="mt-1 block text-[11px] text-[var(--bh-text-secondary)]">
@@ -743,7 +796,8 @@ export function CardModal({
     }
   };
 
-  const deptHue = getDepartmentHue(card.department);
+  const deptColor = resolveDepartmentColor(card.department);
+  const priorityStyle = getPriorityBadgeStyle(card.priority);
   const leaseCountdown = card.lease
     ? computeLeaseCountdown(card.lease.lease_expires_at, nowMs)
     : null;
@@ -770,69 +824,55 @@ export function CardModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Card ${card.id}: ${card.title}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bh-scrim)] p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] shadow-2xl">
         <header className="flex items-start justify-between gap-4 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-4">
           <div className="min-w-0 space-y-2">
             <div
-              className="flex flex-wrap items-center gap-2 text-[11px]"
+              className="flex flex-wrap items-center gap-2 text-xs"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 font-medium text-[var(--bh-text-primary)]">
+              <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 font-medium text-[var(--bh-text-primary)] tabular-nums">
                 {card.id}
               </span>
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)] tabular-nums">
+              <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)] tabular-nums">
                 v{String(card.version)}
               </span>
               <span
-                className="rounded border px-2 py-0.5 font-medium"
-                style={{
-                  borderColor:
-                    card.priority === 'P0'
-                      ? 'rgba(224, 122, 99, 0.5)'
-                      : card.priority === 'P1'
-                        ? 'rgba(224, 166, 62, 0.45)'
-                        : 'var(--bh-border-hairline)',
-                  color:
-                    card.priority === 'P0'
-                      ? '#e07a63'
-                      : card.priority === 'P1'
-                        ? '#e0a63e'
-                        : 'var(--bh-text-secondary)',
-                  backgroundColor: 'var(--bh-bg-canvas)',
-                }}
+                className="whitespace-nowrap shrink-0 rounded border px-2 py-0.5 font-medium tabular-nums"
+                style={priorityStyle}
               >
                 {card.priority}
               </span>
               {card.department && (
                 <span
-                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 uppercase"
+                  className="inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 uppercase tabular-nums"
                   style={{
-                    borderColor: `${deptHue}55`,
-                    backgroundColor: `${deptHue}18`,
-                    color: deptHue,
+                    borderColor: `color-mix(in srgb, ${deptColor} 40%, transparent)`,
+                    backgroundColor: `color-mix(in srgb, ${deptColor} 14%, transparent)`,
+                    color: deptColor,
                   }}
                 >
                   <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: deptHue }}
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: deptColor }}
                   />
                   {card.department}
                 </span>
               )}
               {card.semver_bump !== 'none' && (
-                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
                   semver:{card.semver_bump}
                 </span>
               )}
               {card.target_release && (
-                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-dept-release)]">
+                <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-dept-release)] tabular-nums">
                   {card.target_release}
                 </span>
               )}
@@ -862,10 +902,10 @@ export function CardModal({
                   setIsEditing(true);
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs transition-colors ${
                 isEditing
-                  ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.14)] text-[#e0a63e]'
-                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                  ? 'border-[var(--bh-dept-qa)] bg-[color-mix(in_srgb,var(--bh-dept-qa)_14%,transparent)] text-[var(--bh-dept-qa)]'
+                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
               }`}
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
@@ -877,7 +917,7 @@ export function CardModal({
               type="button"
               onClick={onClose}
               aria-label="Close card modal"
-              className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+              className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -891,13 +931,13 @@ export function CardModal({
               className="space-y-4 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-4 text-xs"
             >
               <div
-                className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] pb-2 text-[11px]"
+                className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] pb-2 text-xs"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 <span className="font-medium uppercase tracking-wider text-[var(--bh-dept-core)]">
                   Editing {card.id} (OCC v{String(card.version)})
                 </span>
-                <span className="text-[var(--bh-text-muted)]">
+                <span className="text-[var(--bh-text-muted)] tabular-nums">
                   expected_version = {String(card.version)}
                 </span>
               </div>
@@ -905,7 +945,7 @@ export function CardModal({
               {editError && (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-3 py-2 text-[var(--bh-state-blocked)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <span>{editError}</span>
@@ -913,7 +953,7 @@ export function CardModal({
                     <button
                       type="button"
                       onClick={() => void handleRefreshAfterConflict()}
-                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-text-primary)]"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]"
                     >
                       <RefreshCw className="h-3 w-3" />
                       Refresh Latest
@@ -1105,14 +1145,14 @@ export function CardModal({
                     setEditConflict(false);
                     syncDraftFromCard(card);
                   }}
-                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit || draftTitle.trim().length === 0}
-                  className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {savingEdit ? 'Saving...' : 'Save Changes'}
@@ -1129,7 +1169,7 @@ export function CardModal({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3
-                      className="text-[11px] font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                      className="text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       Human Review
@@ -1137,23 +1177,23 @@ export function CardModal({
 
                     {effectiveReviewVerdict === 'approved' ? (
                       <span
-                        className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#2bb3a3]"
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[color-mix(in_srgb,var(--bh-state-todo)_14%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-todo)]"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
-                        <CheckCircle2 className="h-3 w-3" />
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
                         Approved — Surfaced to Agent
                       </span>
                     ) : effectiveReviewVerdict === 'denied' ? (
                       <span
-                        className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e07a63]"
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-blocked)]"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
-                        <XCircle className="h-3 w-3" />
+                        <XCircle className="h-3 w-3 shrink-0" />
                         Denied
                       </span>
                     ) : (
                       <span
-                        className="inline-flex items-center gap-1 rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e]"
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-review)] bg-[color-mix(in_srgb,var(--bh-state-review)_14%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-review)]"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
                         Awaiting Review
@@ -1163,7 +1203,7 @@ export function CardModal({
 
                   {reviewDecision && (
                     <div
-                      className="space-y-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-[11px]"
+                      className="space-y-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--bh-text-secondary)]">
@@ -1173,7 +1213,7 @@ export function CardModal({
                             {reviewDecision.reviewer_id}
                           </strong>
                         </span>
-                        <span className="text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                        <span className="text-xs text-[var(--bh-text-muted)] tabular-nums">
                           {formatCommentTimestamp(reviewDecision.decided_at)}
                         </span>
                       </div>
@@ -1188,7 +1228,7 @@ export function CardModal({
                   {reviewError && (
                     <div
                       role="alert"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-xs text-[#e07a63]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-3 py-2 text-xs text-[var(--bh-state-blocked)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       <span>{reviewError}</span>
@@ -1196,7 +1236,7 @@ export function CardModal({
                         <button
                           type="button"
                           onClick={() => void handleRefreshAfterConflict()}
-                          className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-text-primary)]"
+                          className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs font-medium text-[var(--bh-text-primary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]"
                         >
                           <RefreshCw className="h-3 w-3" />
                           Refresh Latest
@@ -1220,7 +1260,7 @@ export function CardModal({
                       type="button"
                       disabled={(isPreviewMode && !onPreviewReview) || submittingReview !== null}
                       onClick={() => void handleSubmitReview('deny')}
-                      className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-1.5 text-xs font-medium text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.24)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-3 py-1.5 text-xs font-medium text-[var(--bh-state-blocked)] transition-colors hover:bg-[color-mix(in_srgb,var(--bh-state-blocked)_24%,transparent)] disabled:opacity-50"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       <XCircle className="h-3.5 w-3.5" />
@@ -1231,7 +1271,7 @@ export function CardModal({
                       type="button"
                       disabled={(isPreviewMode && !onPreviewReview) || submittingReview !== null}
                       onClick={() => void handleSubmitReview('approve')}
-                      className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1245,21 +1285,21 @@ export function CardModal({
                 <section
                   aria-label="Review Denied Waiting for Agent Sync"
                   data-testid="card-review-denied-sync-banner"
-                  className="space-y-1 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.1)] px-3.5 py-2.5 text-xs"
+                  className="space-y-1 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_10%,transparent)] px-3.5 py-2.5 text-xs"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#e07a63]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--bh-state-blocked)]">
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <XCircle className="h-3.5 w-3.5 shrink-0" />
                       Review Denied — Waiting for Agent Sync
                     </span>
-                    <span className="text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                    <span className="text-xs text-[var(--bh-text-muted)] tabular-nums">
                       {reviewDecision.reviewer_id} ·{' '}
                       {formatCommentTimestamp(reviewDecision.decided_at)}
                     </span>
                   </div>
                   {reviewDecision.note && (
-                    <p className="text-[11px] text-[var(--bh-text-primary)]">
+                    <p className="text-xs text-[var(--bh-text-primary)]">
                       {reviewDecision.note}
                     </p>
                   )}
@@ -1270,7 +1310,7 @@ export function CardModal({
                 <div className="flex items-center gap-2">
                   <Layers className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
                   <span
-                    className="text-[11px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     Column
@@ -1285,10 +1325,10 @@ export function CardModal({
                         type="button"
                         disabled={active}
                         onClick={() => onMoveColumn(card, col)}
-                        className={`rounded border px-2.5 py-1 text-[11px] transition-colors ${
+                        className={`rounded border px-2.5 py-1 text-xs transition-colors ${
                           active
-                            ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] text-[var(--bh-text-primary)]'
-                            : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                            ? 'border-[var(--bh-dept-core)] bg-[color-mix(in_srgb,var(--bh-dept-core)_16%,transparent)] text-[var(--bh-text-primary)]'
+                            : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
                         }`}
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
@@ -1357,7 +1397,7 @@ export function CardModal({
                     data-testid="card-release-lease-btn"
                     disabled={releasingLease}
                     onClick={() => void handleReleaseLease()}
-                    className="inline-flex items-center gap-1 rounded border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.14)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e] transition-colors hover:bg-[rgba(224,166,62,0.24)] disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-review)] bg-[color-mix(in_srgb,var(--bh-state-review)_14%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-review)] transition-colors hover:bg-[color-mix(in_srgb,var(--bh-state-review)_24%,transparent)] disabled:opacity-50"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     <RotateCcw className="h-2.5 w-2.5" />
@@ -1376,15 +1416,17 @@ export function CardModal({
                         {agentNames?.get(card.lease.agent_id) ?? resolveDisplayName(card.lease.agent_id, card.lease.agent_id)}
                       </span>
                     </span>
-                    <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] tabular-nums">
+                    <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs tabular-nums">
                       fence #{String(card.lease.lease_token)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                  <div className="flex items-center gap-2 text-xs tabular-nums">
                     <Clock className="h-3 w-3 text-[var(--bh-text-muted)]" />
                     <span
                       style={{
-                        color: leaseCountdown.urgent ? '#e07a63' : '#2bb3a3',
+                        color: leaseCountdown.urgent
+                          ? 'var(--bh-state-blocked)'
+                          : 'var(--bh-state-todo)',
                       }}
                     >
                       {leaseCountdown.expired ? 'EXPIRED' : `TTL ${leaseCountdown.label}`}
@@ -1395,18 +1437,18 @@ export function CardModal({
                   </div>
                 </div>
               ) : (
-                <div className="text-[11px] text-[var(--bh-text-muted)]">
+                <div className="text-xs text-[var(--bh-text-muted)]">
                   {card.active_lease_agent_id
                     ? `Claimed by ${agentNames?.get(card.active_lease_agent_id) ?? resolveDisplayName(card.active_lease_agent_id, card.active_lease_agent_id)}`
                     : 'No active lease'}
                 </div>
               )}
 
-              <div className="flex items-center gap-2 text-[11px] tabular-nums text-[var(--bh-text-secondary)]">
+              <div className="flex items-center gap-2 text-xs tabular-nums text-[var(--bh-text-secondary)]">
                 <AlertOctagon className="h-3 w-3 text-[var(--bh-text-muted)]" />
                 reclaims {String(card.reclaim_count)}/{String(card.max_reclaims)}
                 {card.max_reclaims > 0 && card.reclaim_count >= card.max_reclaims && (
-                  <span className="rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.14)] px-1.5 py-0.5 text-[10px] text-[#e07a63]">
+                  <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-1.5 py-0.5 text-xs text-[var(--bh-state-blocked)]">
                     DEAD-LETTERED
                   </span>
                 )}
@@ -1414,7 +1456,7 @@ export function CardModal({
               {leaseError && (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-2.5 py-1.5 text-[11px] text-[#e07a63]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-2.5 py-1.5 text-xs text-[var(--bh-state-blocked)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <span>{leaseError}</span>
@@ -1422,7 +1464,7 @@ export function CardModal({
                     <button
                       type="button"
                       onClick={() => void handleRefreshAfterConflict()}
-                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-xs text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)]"
                     >
                       <RefreshCw className="h-2.5 w-2.5" />
                       Refresh
@@ -1453,14 +1495,14 @@ export function CardModal({
               >
                 <div className="flex items-center justify-between gap-2">
                   <h3
-                    className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
-                    <Activity className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                    <Activity className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                     <span>Progress Timeline</span>
                   </h3>
                   <span
-                    className="text-[10px] text-[var(--bh-text-muted)] tabular-nums"
+                    className="text-xs text-[var(--bh-text-muted)] tabular-nums"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     Last {String(progressHistory.length)}
@@ -1474,12 +1516,12 @@ export function CardModal({
                       className="flex flex-col gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
                     >
                       <div
-                        className="flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           {entry.source === 'system' ? (
-                            <span className="rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.12)] px-1.5 py-0.5 text-[10px] font-medium uppercase text-[#6fa8dc]">
+                            <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-doing)] bg-[color-mix(in_srgb,var(--bh-state-doing)_12%,transparent)] px-1.5 py-0.5 text-xs font-medium uppercase text-[var(--bh-state-doing)]">
                               system
                             </span>
                           ) : (
@@ -1493,7 +1535,7 @@ export function CardModal({
                             )
                           )}
                           {entry.percent !== null && (
-                            <span className="rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-1.5 py-0.5 font-medium text-[#2bb3a3] tabular-nums">
+                            <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-todo)] bg-[color-mix(in_srgb,var(--bh-state-todo)_12%,transparent)] px-1.5 py-0.5 font-medium text-[var(--bh-state-todo)] tabular-nums">
                               {String(entry.percent)}%
                             </span>
                           )}
@@ -1525,7 +1567,7 @@ export function CardModal({
               {card.blocked_by.length > 0 && (
                 <div className="space-y-1.5">
                   <div
-                    className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="inline-flex items-center gap-1 text-xs uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     <Lock className="h-3 w-3" /> Blocked By
@@ -1536,7 +1578,7 @@ export function CardModal({
                         key={depId}
                         type="button"
                         onClick={() => onSelectCardId?.(depId)}
-                        className="rounded border border-[rgba(224,122,99,0.4)] bg-[rgba(224,122,99,0.12)] px-2 py-0.5 text-[11px] text-[#e07a63] hover:bg-[rgba(224,122,99,0.2)]"
+                        className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_12%,transparent)] px-2 py-0.5 text-xs text-[var(--bh-state-blocked)] hover:bg-[color-mix(in_srgb,var(--bh-state-blocked)_20%,transparent)] tabular-nums"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
                         {depId}
@@ -1549,7 +1591,7 @@ export function CardModal({
               {card.tags.length > 0 && (
                 <div className="space-y-1.5">
                   <div
-                    className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="inline-flex items-center gap-1 text-xs uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     <Tag className="h-3 w-3" /> Tags
@@ -1558,7 +1600,7 @@ export function CardModal({
                     {card.tags.map((tag) => (
                       <span
                         key={tag}
-                        className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--bh-text-secondary)]"
+                        className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-xs text-[var(--bh-text-secondary)]"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
                         #{tag}
@@ -1573,7 +1615,7 @@ export function CardModal({
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h3
-                className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+                className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 <MessageSquare className="h-3.5 w-3.5" /> Comments &amp; Agent Feedback (
@@ -1584,7 +1626,7 @@ export function CardModal({
                   type="button"
                   onClick={() => void loadComments()}
                   disabled={commentsLoading}
-                  className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                  className="inline-flex items-center gap-1 text-xs text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <RefreshCw className={`h-3 w-3 ${commentsLoading ? 'animate-spin' : ''}`} />
@@ -1595,7 +1637,7 @@ export function CardModal({
 
             {commentsError && (
               <div
-                className="rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
+                className="rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_12%,transparent)] px-3 py-2 text-xs text-[var(--bh-state-blocked)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 {commentsError}
@@ -1619,7 +1661,7 @@ export function CardModal({
             ) : (
               <div className="space-y-2">
                 {comments.map((comment) => {
-                  const badge = getActorBadgeColor(comment.author_type);
+                  const badge = COMMENT_ACTOR_BADGE_TOKENS[comment.author_type];
                   return (
                     <article
                       key={comment.id}
@@ -1663,7 +1705,7 @@ export function CardModal({
               {commentActionError && (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-xs text-[#e07a63]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-3 py-2 text-xs text-[var(--bh-state-blocked)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <span>{commentActionError}</span>
@@ -1671,7 +1713,7 @@ export function CardModal({
                     <button
                       type="button"
                       onClick={() => void handleRefreshAfterConflict()}
-                      className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--bh-text-primary)]"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[var(--bh-surface-hover)]"
                     >
                       <RefreshCw className="h-3 w-3" />
                       Refresh Latest
@@ -1691,7 +1733,7 @@ export function CardModal({
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
-                  className="text-[10px] text-[var(--bh-text-muted)]"
+                  className="text-xs text-[var(--bh-text-muted)]"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   Markdown supported · two-way agent inbox sync
@@ -1707,7 +1749,7 @@ export function CardModal({
                         commentBody.trim().length === 0
                       }
                       onClick={() => void handleSendBackWithFeedback()}
-                      className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.14)] px-3 py-1.5 text-xs font-medium text-[#e0a63e] transition-colors hover:bg-[rgba(224,166,62,0.22)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-state-review)] bg-[color-mix(in_srgb,var(--bh-state-review)_14%,transparent)] px-3 py-1.5 text-xs font-medium text-[var(--bh-state-review)] transition-colors hover:bg-[color-mix(in_srgb,var(--bh-state-review)_22%,transparent)] disabled:opacity-50"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -1723,7 +1765,7 @@ export function CardModal({
                       commentBody.trim().length === 0
                     }
                     onClick={() => void handlePostComment()}
-                    className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     <Send className="h-3.5 w-3.5" />
@@ -1891,7 +1933,7 @@ export function NewCardModal({
       role="dialog"
       aria-modal="true"
       aria-label="Create New Card"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bh-scrim)] p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -1900,7 +1942,7 @@ export function NewCardModal({
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-lg overflow-hidden rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl"
+        className="w-full max-w-lg overflow-hidden rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-5 py-3.5">
           <div className="flex items-center gap-2">
@@ -1916,7 +1958,7 @@ export function NewCardModal({
             type="button"
             onClick={onClose}
             aria-label="Close new card modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1925,7 +1967,7 @@ export function NewCardModal({
         <div className="space-y-3.5 p-5 text-xs">
           {errorMessage && (
             <div
-              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
+              className="rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-3 py-2 text-[var(--bh-state-blocked)]"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
               {errorMessage}
@@ -2112,7 +2154,7 @@ export function NewCardModal({
           </div>
           <ApprovalOption checked={requiresApproval} onChange={setRequiresApproval} />
           {column === 'done' && requiresApproval && (
-            <p role="alert" className="text-xs text-[#e0a63e]">Choose an open state for a card requiring approval.</p>
+            <p role="alert" className="text-xs text-[var(--bh-state-review)]">Choose an open state for a card requiring approval.</p>
           )}
         </div>
 
@@ -2120,14 +2162,14 @@ export function NewCardModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={submitting || title.trim().length === 0 || (column === 'done' && requiresApproval)}
-            className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             {submitting ? 'Creating...' : 'Create Card'}

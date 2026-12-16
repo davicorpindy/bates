@@ -3,14 +3,14 @@ import type { ActorType, EventRecord } from '@bates/core';
 import {
   Activity,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
-  PanelRightClose,
-  PanelRightOpen,
   User,
+  X,
 } from 'lucide-react';
 import {
   type ConnectionMode,
-  getActorBadgeColor,
   summarizeEventTransition,
 } from '../api/client.js';
 import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
@@ -34,6 +34,27 @@ const ACTOR_FILTERS: ReadonlyArray<{ id: ActorFilter; label: string }> = [
   { id: 'system', label: 'System' },
 ];
 
+const ACTOR_BADGE_TOKENS: Record<
+  ActorType,
+  { bg: string; text: string; border: string }
+> = {
+  user: {
+    bg: 'color-mix(in srgb, var(--bh-state-review) 14%, transparent)',
+    text: 'var(--bh-state-review)',
+    border: 'color-mix(in srgb, var(--bh-state-review) 40%, transparent)',
+  },
+  agent: {
+    bg: 'color-mix(in srgb, var(--bh-state-todo) 14%, transparent)',
+    text: 'var(--bh-state-todo)',
+    border: 'color-mix(in srgb, var(--bh-state-todo) 40%, transparent)',
+  },
+  system: {
+    bg: 'color-mix(in srgb, var(--bh-dept-sound) 14%, transparent)',
+    text: 'var(--bh-dept-sound)',
+    border: 'color-mix(in srgb, var(--bh-dept-sound) 40%, transparent)',
+  },
+};
+
 function getReviewEventBadge(eventType: string): {
   label: string;
   bg: string;
@@ -43,17 +64,17 @@ function getReviewEventBadge(eventType: string): {
   if (eventType === 'card.review_approved') {
     return {
       label: 'REVIEW APPROVED',
-      bg: 'rgba(43, 179, 163, 0.14)',
-      text: '#2bb3a3',
-      border: 'rgba(43, 179, 163, 0.45)',
+      bg: 'color-mix(in srgb, var(--bh-state-todo) 14%, transparent)',
+      text: 'var(--bh-state-todo)',
+      border: 'color-mix(in srgb, var(--bh-state-todo) 45%, transparent)',
     };
   }
   if (eventType === 'card.review_denied') {
     return {
       label: 'REVIEW DENIED',
-      bg: 'rgba(224, 122, 99, 0.14)',
-      text: '#e07a63',
-      border: 'rgba(224, 122, 99, 0.5)',
+      bg: 'color-mix(in srgb, var(--bh-state-blocked) 14%, transparent)',
+      text: 'var(--bh-state-blocked)',
+      border: 'color-mix(in srgb, var(--bh-state-blocked) 50%, transparent)',
     };
   }
   return null;
@@ -155,21 +176,30 @@ export function ActivityLog({
     [filteredEvents],
   );
 
+  const connectionColor =
+    connectionMode === 'live'
+      ? 'var(--bh-state-todo)'
+      : connectionMode === 'reconnecting'
+        ? 'var(--bh-state-review)'
+        : 'var(--bh-dept-sound)';
+
   if (collapsed) {
     return (
       <aside
         aria-label="Activity Log (Collapsed)"
-        className="flex flex-col items-center border-l border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] py-3 px-1.5"
+        className="flex w-full shrink-0 items-center justify-between border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 lg:h-full lg:w-11 lg:flex-col lg:items-center lg:justify-start lg:border-t-0 lg:border-l lg:px-1.5 lg:py-3"
       >
         <button
           type="button"
           onClick={onToggleCollapse}
           title="Expand Activity Log"
-          className="flex flex-col items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-2 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+          aria-label="Expand Activity Log"
+          className="inline-flex w-full items-center justify-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] lg:w-auto lg:flex-col lg:p-2"
         >
-          <PanelRightOpen className="h-4 w-4" />
+          <ChevronLeft className="h-4 w-4 shrink-0" />
+          <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
           <span
-            className="text-[10px] font-medium uppercase tracking-widest [writing-mode:vertical-rl]"
+            className="whitespace-nowrap text-xs font-medium uppercase tracking-widest tabular-nums lg:[writing-mode:vertical-rl]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             Log · {String(events.length)}
@@ -180,233 +210,239 @@ export function ActivityLog({
   }
 
   return (
-    <aside
-      aria-label="Live Activity Log"
-      className="flex min-h-0 w-full shrink-0 flex-col max-lg:max-h-[28dvh] border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-t-0 lg:border-l"
-    >
-      <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
-        <div className="flex items-center gap-2">
-          <Activity className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
-          <h2
-            className="text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
-            style={{ fontFamily: 'var(--bh-font-display)' }}
-          >
-            Activity Log
-          </h2>
-          <span
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
-          >
-            seq #{String(latestEventSeq)}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] uppercase"
-            style={{
-              fontFamily: 'var(--bh-font-mono)',
-              color:
-                connectionMode === 'live'
-                  ? '#2bb3a3'
-                  : connectionMode === 'reconnecting'
-                    ? '#e0a63e'
-                    : '#a394e8',
-            }}
-          >
+    <>
+      {/* Mobile slide-over backdrop (<lg only) */}
+      <div
+        aria-hidden="true"
+        onClick={onToggleCollapse}
+        className="fixed inset-0 z-40 bg-[var(--bh-scrim)] backdrop-blur-xs lg:hidden"
+      />
+      <aside
+        aria-label="Live Activity Log"
+        className="fixed inset-y-0 right-0 z-50 flex h-full w-80 max-w-[90vw] shrink-0 flex-col border-l border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl lg:static lg:inset-auto lg:z-auto lg:h-full lg:w-80 lg:max-w-none lg:shadow-none"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
+            <h2
+              className="truncate text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+              style={{ fontFamily: 'var(--bh-font-display)' }}
+            >
+              Activity Log
+            </h2>
             <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{
-                backgroundColor:
-                  connectionMode === 'live'
-                    ? '#2bb3a3'
-                    : connectionMode === 'reconnecting'
-                      ? '#e0a63e'
-                      : '#a394e8',
-              }}
-            />
-            {connectionMode}
-          </span>
-
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title="Collapse Activity Log"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
-          >
-            <PanelRightClose className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1 border-b border-[var(--bh-border-hairline)] px-3 py-2">
-        {ACTOR_FILTERS.map((item) => {
-          const active = actorFilter === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActorFilter(item.id)}
-              className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
-                active
-                  ? 'border-[var(--bh-text-secondary)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                  : 'border-transparent text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
-              }`}
+              className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)] tabular-nums"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="flex-1 overflow-y-auto divide-y divide-[var(--bh-border-hairline)]">
-        {collapsedItems.length === 0 ? (
-          <div
-            className="px-4 py-8 text-center text-xs text-[var(--bh-text-muted)]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
-          >
-            No matching ledger events yet.
+              seq #{String(latestEventSeq)}
+            </span>
           </div>
-        ) : (
-          collapsedItems.map(({ event, heartbeatCount }) => {
-            const colors = getActorBadgeColor(event.actor_type);
-            const { summary, transition } = summarizeEventTransition(event);
-            const displaySummary =
-              heartbeatCount > 1
-                ? `heartbeat ×${String(heartbeatCount)} · ${event.entity_id}`
-                : summary;
-            const isCardEvent = event.entity_type === 'card' && onSelectCardId !== undefined;
 
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs uppercase tabular-nums"
+              style={{
+                fontFamily: 'var(--bh-font-mono)',
+                color: connectionColor,
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: connectionColor }}
+              />
+              {connectionMode}
+            </span>
+
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Collapse Activity Log"
+              aria-label="Collapse Activity Log"
+              className="hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] lg:inline-flex"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Close Activity Log"
+              aria-label="Close Activity Log"
+              className="inline-flex rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] lg:hidden"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 border-b border-[var(--bh-border-hairline)] px-3 py-2">
+          {ACTOR_FILTERS.map((item) => {
+            const active = actorFilter === item.id;
             return (
-              <div
-                key={event.id}
-                className="px-3 py-2.5 transition-colors hover:bg-[var(--bh-bg-elevated)]"
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActorFilter(item.id)}
+                className={`whitespace-nowrap shrink-0 rounded border px-2 py-0.5 text-xs transition-colors ${
+                  active
+                    ? 'border-[var(--bh-border-strong)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                    : 'border-transparent text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
+                }`}
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-[var(--bh-border-hairline)]">
+          {collapsedItems.length === 0 ? (
+            <div
+              className="px-4 py-8 text-center text-xs text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              No matching ledger events yet.
+            </div>
+          ) : (
+            collapsedItems.map(({ event, heartbeatCount }) => {
+              const colors = ACTOR_BADGE_TOKENS[event.actor_type];
+              const { summary, transition } = summarizeEventTransition(event);
+              const displaySummary =
+                heartbeatCount > 1
+                  ? `heartbeat ×${String(heartbeatCount)} · ${event.entity_id}`
+                  : summary;
+              const isCardEvent = event.entity_type === 'card' && onSelectCardId !== undefined;
+
+              return (
+                <div
+                  key={event.id}
+                  className="px-3 py-2.5 transition-colors hover:bg-[var(--bh-surface-hover)]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium uppercase tabular-nums"
+                        style={{
+                          fontFamily: 'var(--bh-font-mono)',
+                          backgroundColor: colors.bg,
+                          color: colors.text,
+                          borderColor: colors.border,
+                        }}
+                      >
+                        <ActorIcon actorType={event.actor_type} />
+                        {event.actor_type}
+                      </span>
+                      <span
+                        className="min-w-0 truncate text-xs font-medium text-[var(--bh-text-primary)]"
+                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                      >
+                        {event.actor_type === 'agent' ? (() => {
+                          const displayName =
+                            agentNames?.get(event.actor_id) ??
+                            resolveDisplayName(event.actor_id, event.actor_id);
+                          return (
+                            <span title={`${displayName} · ${resolveRoleLabel(event.actor_id)}`}>
+                              {displayName}
+                            </span>
+                          );
+                        })() : (
+                          <span title={event.actor_id}>{event.actor_id}</span>
+                        )}
+                      </span>
+                    </div>
+
                     <span
-                      className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase"
-                      style={{
-                        fontFamily: 'var(--bh-font-mono)',
-                        backgroundColor: colors.bg,
-                        color: colors.text,
-                        borderColor: colors.border,
-                      }}
-                    >
-                      <ActorIcon actorType={event.actor_type} />
-                      {event.actor_type}
-                    </span>
-                    <span
-                      className="truncate text-[11px] font-medium text-[var(--bh-text-primary)]"
+                      className="whitespace-nowrap shrink-0 text-xs text-[var(--bh-text-muted)] tabular-nums"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
-                      {event.actor_type === 'agent' ? (() => {
-                        const displayName =
-                          agentNames?.get(event.actor_id) ??
-                          resolveDisplayName(event.actor_id, event.actor_id);
-                        return (
-                          <span title={`${displayName} · ${resolveRoleLabel(event.actor_id)}`}>
-                            {displayName}
-                          </span>
-                        );
-                      })() : (
-                        <span title={event.actor_id}>{event.actor_id}</span>
-                      )}
+                      #{String(event.seq)}
                     </span>
                   </div>
 
-                  <span
-                    className="shrink-0 text-[10px] text-[var(--bh-text-muted)] tabular-nums"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
-                  >
-                    #{String(event.seq)}
-                  </span>
-                </div>
-
-                {(event.agent_model || event.session_id) && (
-                  <div
-                    className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-[var(--bh-text-muted)]"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
-                  >
-                    {event.agent_model && (
-                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5">
-                        {event.agent_model}
-                      </span>
-                    )}
-                    {event.session_id && (
-                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5">
-                        {event.session_id}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <p className="mt-1.5 text-xs leading-snug text-[var(--bh-text-secondary)]">
-                  {displaySummary}
-                </p>
-
-                <div
-                  className="mt-1.5 flex items-center justify-between gap-2 text-[10px]"
-                  style={{ fontFamily: 'var(--bh-font-mono)' }}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {(() => {
-                      const reviewBadge = getReviewEventBadge(event.event_type);
-                      if (reviewBadge) {
-                        return (
-                          <span
-                            title={event.event_type}
-                            className="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase"
-                            style={{
-                              backgroundColor: reviewBadge.bg,
-                              color: reviewBadge.text,
-                              borderColor: reviewBadge.border,
-                            }}
-                          >
-                            {reviewBadge.label}
-                          </span>
-                        );
-                      }
-                      return (
-                        <span className="text-[var(--bh-text-muted)]">{event.event_type}</span>
-                      );
-                    })()}
-                    {transition && (
-                      <span className="truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
-                        {transition}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <time
-                      dateTime={event.created_at}
-                      title={event.created_at}
-                      className="text-[var(--bh-text-muted)] tabular-nums"
+                  {(event.agent_model || event.session_id) && (
+                    <div
+                      className="mt-1 flex flex-wrap items-center gap-1 text-xs text-[var(--bh-text-muted)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
-                      {new Date(event.created_at).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                      })}
-                    </time>
-                    {isCardEvent && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectCardId?.(event.entity_id)}
-                        className="text-[var(--bh-dept-core)] hover:underline"
+                      {event.agent_model && (
+                        <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5">
+                          {event.agent_model}
+                        </span>
+                      )}
+                      {event.session_id && (
+                        <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5">
+                          {event.session_id}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <p className="mt-1.5 text-xs leading-snug text-[var(--bh-text-secondary)]">
+                    {displaySummary}
+                  </p>
+
+                  <div
+                    className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      {(() => {
+                        const reviewBadge = getReviewEventBadge(event.event_type);
+                        if (reviewBadge) {
+                          return (
+                            <span
+                              title={event.event_type}
+                              className="inline-flex whitespace-nowrap shrink-0 items-center rounded border px-1.5 py-0.5 text-xs font-medium uppercase tabular-nums"
+                              style={{
+                                backgroundColor: reviewBadge.bg,
+                                color: reviewBadge.text,
+                                borderColor: reviewBadge.border,
+                              }}
+                            >
+                              {reviewBadge.label}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="text-[var(--bh-text-muted)]">{event.event_type}</span>
+                        );
+                      })()}
+                      {transition && (
+                        <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]">
+                          {transition}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <time
+                        dateTime={event.created_at}
+                        title={event.created_at}
+                        className="whitespace-nowrap text-[var(--bh-text-muted)] tabular-nums"
                       >
-                        {event.entity_id}
-                      </button>
-                    )}
+                        {new Date(event.created_at).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </time>
+                      {isCardEvent && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectCardId?.(event.entity_id)}
+                          className="whitespace-nowrap shrink-0 text-[var(--bh-dept-core)] hover:underline"
+                        >
+                          {event.entity_id}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </aside>
+              );
+            })
+          )}
+        </div>
+      </aside>
+    </>
   );
 }

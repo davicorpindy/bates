@@ -30,6 +30,7 @@ import {
   Lock,
   MessageSquare,
   OctagonAlert,
+  Pause,
   Pencil,
   Play,
   Plus,
@@ -58,8 +59,6 @@ import {
   fetchCardArtifacts,
   fetchCardComments,
   fetchCardNotes,
-  getActorBadgeColor,
-  getDepartmentHue,
   patchCardWithOcc,
   postCardComment,
   releaseCardLease,
@@ -68,6 +67,7 @@ import {
   updateCardNote,
   uploadCardArtifact,
 } from '../api/client.js';
+import type { ActorType } from '@bates/core';
 import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
@@ -136,6 +136,116 @@ const NOTE_KIND_LABELS: Record<TaskNoteKind, string> = {
   summary: 'Summary',
   system: 'System',
 };
+
+interface TokenBadgeStyle {
+  color: string;
+  bg: string;
+  border: string;
+}
+
+const DEPARTMENT_ACCENT_TOKENS: Readonly<Record<string, string>> = {
+  core: 'var(--bh-dept-core)',
+  qa: 'var(--bh-dept-qa)',
+  art: 'var(--bh-dept-art)',
+  sound: 'var(--bh-dept-sound)',
+  release: 'var(--bh-dept-release)',
+};
+
+function resolveDepartmentAccent(department: string | null | undefined): string {
+  if (!department) return 'var(--bh-state-doing)';
+  return DEPARTMENT_ACCENT_TOKENS[department.toLowerCase()] ?? 'var(--bh-dept-release)';
+}
+
+function resolvePriorityBadgeStyle(priority: Priority): TokenBadgeStyle {
+  switch (priority) {
+    case 'P0':
+      return {
+        color: 'var(--bh-priority-p0)',
+        bg: 'var(--bh-priority-p0-bg)',
+        border: 'color-mix(in srgb, var(--bh-priority-p0) 45%, var(--bh-border-hairline))',
+      };
+    case 'P1':
+      return {
+        color: 'var(--bh-priority-p1)',
+        bg: 'var(--bh-priority-p1-bg)',
+        border: 'color-mix(in srgb, var(--bh-priority-p1) 45%, var(--bh-border-hairline))',
+      };
+    case 'P2':
+      return {
+        color: 'var(--bh-priority-p2)',
+        bg: 'var(--bh-priority-p2-bg)',
+        border: 'color-mix(in srgb, var(--bh-priority-p2) 45%, var(--bh-border-hairline))',
+      };
+    default:
+      return {
+        color: 'var(--bh-priority-p3)',
+        bg: 'var(--bh-priority-p3-bg)',
+        border: 'color-mix(in srgb, var(--bh-priority-p3) 45%, var(--bh-border-hairline))',
+      };
+  }
+}
+
+function resolveStateBadgeStyle(
+  column: CardColumn,
+  isBlocked: boolean,
+): TokenBadgeStyle & { label: string } {
+  const label = isBlocked ? 'Blocked (To do)' : STATE_LABELS[column];
+  let accent = 'var(--bh-state-done)';
+  if (isBlocked || column === 'blocked') {
+    accent = 'var(--bh-state-blocked)';
+  } else if (column === 'backlog') {
+    accent = 'var(--bh-state-proposed)';
+  } else if (column === 'ready') {
+    accent = 'var(--bh-state-todo)';
+  } else if (column === 'in_progress') {
+    accent = 'var(--bh-state-doing)';
+  } else if (column === 'review') {
+    accent = 'var(--bh-state-review)';
+  }
+  return {
+    label,
+    color: accent,
+    bg: `color-mix(in srgb, ${accent} 14%, var(--bh-bg-surface))`,
+    border: `color-mix(in srgb, ${accent} 45%, var(--bh-border-hairline))`,
+  };
+}
+
+function resolveActorBadgeStyle(actorType: ActorType): TokenBadgeStyle {
+  const accent =
+    actorType === 'user'
+      ? 'var(--bh-state-review)'
+      : actorType === 'agent'
+        ? 'var(--bh-dept-core)'
+        : 'var(--bh-dept-sound)';
+  return {
+    color: accent,
+    bg: `color-mix(in srgb, ${accent} 14%, var(--bh-bg-surface))`,
+    border: `color-mix(in srgb, ${accent} 42%, var(--bh-border-hairline))`,
+  };
+}
+
+function countChecklistProgress(markdown: string): { done: number; total: number } {
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  let done = 0;
+  let total = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^\s*(?:[-*+]|\d+\.)\s+\[([ xX])\]\s+/.exec(line);
+    if (!match) continue;
+    total += 1;
+    if (match[1]?.toLowerCase() === 'x') {
+      done += 1;
+    }
+  }
+  return { done, total };
+}
 
 /**
  * Toggles the Nth Markdown checklist item (`- [ ]` / `- [x]`) in-place, preserving surrounding text.
@@ -684,7 +794,7 @@ export function TaskDrawer({
     [card.group_id, groups],
   );
 
-  const deptHue = getDepartmentHue(card.department);
+  const badgeAccent = groupObj?.color ?? resolveDepartmentAccent(card.department);
   const displayLabel = card.display_id ?? card.id;
   const cliPrompt = formatCliPrompt(card);
   const countdown = card.lease
@@ -696,6 +806,12 @@ export function TaskDrawer({
     (card.column !== 'done' &&
       card.column !== 'backlog' &&
       (card.derived_blocked === true || card.blocked_by.length > 0));
+  const priorityStyle = resolvePriorityBadgeStyle(card.priority);
+  const stateStyle = resolveStateBadgeStyle(card.column, isBlocked);
+  const checklistProgress = useMemo(
+    () => countChecklistProgress(card.description),
+    [card.description],
+  );
   const agentName = card.active_lease_agent_id
     ? agentNames?.get(card.active_lease_agent_id) ??
       resolveDisplayName(card.active_lease_agent_id, card.active_lease_agent_id)
@@ -1229,67 +1345,111 @@ export function TaskDrawer({
 
   const metricsCard: WorkMetricsCardInput = workMetrics ? { ...card, ...workMetrics } : card;
 
+  const hasPrimaryOrSecondaryAction =
+    (card.column === 'backlog' && Boolean(onApproveProposal || onWithdrawProposal)) ||
+    card.column === 'ready' ||
+    card.column === 'in_progress' ||
+    card.column === 'blocked' ||
+    card.column === 'review' ||
+    card.column === 'done';
+  const showYoloStrip = Boolean(onSetYoloMode && card.column !== 'done');
+  const showActionStrip = hasPrimaryOrSecondaryAction || showYoloStrip;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Task drawer for ${displayLabel}`}
       data-testid="task-drawer"
-      className="fixed inset-0 z-40 flex justify-start bg-black/55 backdrop-blur-xs"
+      className="fixed inset-0 z-40 flex justify-end bg-[var(--bh-scrim)] backdrop-blur-[1px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <aside className="flex h-full w-full flex-col border-r border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl sm:w-[500px] lg:w-[560px]">
-        {/* Header */}
-        <div className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
+      <aside className="fixed right-0 inset-y-0 flex h-full w-full flex-col border-l border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] shadow-2xl sm:w-[480px] lg:w-[540px]">
+        {/* Sticky Header */}
+        <header className="sticky top-0 z-10 shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <div
-                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                className="flex flex-wrap items-center gap-1.5 text-[length:var(--bh-text-meta)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 <span
-                  className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold"
+                  data-testid="drawer-display-id"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold"
                   style={{
-                    borderColor: groupObj?.color ?? deptHue,
-                    backgroundColor: `${groupObj?.color ?? deptHue}20`,
-                    color: groupObj?.color ?? deptHue,
+                    borderColor: `color-mix(in srgb, ${badgeAccent} 50%, var(--bh-border-hairline))`,
+                    backgroundColor: `color-mix(in srgb, ${badgeAccent} 16%, var(--bh-bg-surface))`,
+                    color: badgeAccent,
                   }}
                 >
                   {displayLabel}
                 </span>
-                {card.display_id && card.display_id !== card.id && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyText(card.id, 'id')}
-                    title="Copy underlying UUID"
-                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
-                  >
-                    {card.id}
-                    {copiedId ? <Check className="h-2.5 w-2.5 text-[#2bb3a3]" /> : <ClipboardCopy className="h-2.5 w-2.5" />}
-                  </button>
-                )}
-                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]">
-                  {isBlocked ? 'Blocked (To do)' : STATE_LABELS[card.column]}
+                <span
+                  data-testid="drawer-priority-badge"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold"
+                  style={{
+                    borderColor: priorityStyle.border,
+                    backgroundColor: priorityStyle.bg,
+                    color: priorityStyle.color,
+                  }}
+                >
+                  {card.priority}
                 </span>
-                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]">
-                  {card.priority} · v{String(card.version)}
+                <span
+                  data-testid="drawer-state-badge"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-medium"
+                  style={{
+                    borderColor: stateStyle.border,
+                    backgroundColor: stateStyle.bg,
+                    color: stateStyle.color,
+                  }}
+                >
+                  {stateStyle.label}
+                </span>
+                <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-muted)]">
+                  v{String(card.version)}
                 </span>
                 {card.yolo_mode && card.yolo_mode !== 'off' && (
-                  <span className="inline-flex items-center gap-1 rounded border border-[rgba(245,185,66,0.5)] bg-[rgba(245,185,66,0.16)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--bh-state-yolo)]">
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold"
+                    style={{
+                      borderColor:
+                        'color-mix(in srgb, var(--bh-state-yolo) 50%, var(--bh-border-hairline))',
+                      backgroundColor:
+                        'color-mix(in srgb, var(--bh-state-yolo) 16%, var(--bh-bg-surface))',
+                      color: 'var(--bh-state-yolo)',
+                    }}
+                  >
                     {card.yolo_mode === 'yolo_before' ? (
                       <>
-                        <OctagonAlert className="h-2.5 w-2.5" />
+                        <OctagonAlert className="h-3 w-3 shrink-0" />
                         STOP BEFORE
                       </>
                     ) : (
                       <>
-                        <Flame className="h-2.5 w-2.5" />
+                        <Flame className="h-3 w-3 shrink-0" />
                         YOLO TARGET
                       </>
                     )}
                   </span>
+                )}
+                {card.display_id && card.display_id !== card.id && (
+                  <button
+                    type="button"
+                    data-testid="drawer-uuid-pill"
+                    onClick={() => void handleCopyText(card.id, 'id')}
+                    title="Copy underlying UUID"
+                    className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-muted)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                  >
+                    <span className="break-all">{card.id}</span>
+                    {copiedId ? (
+                      <Check className="h-3 w-3 shrink-0 text-[var(--bh-dept-core)]" />
+                    ) : (
+                      <ClipboardCopy className="h-3 w-3 shrink-0" />
+                    )}
+                  </button>
                 )}
               </div>
 
@@ -1306,42 +1466,180 @@ export function TaskDrawer({
                 type="button"
                 onClick={() => setIsEditing((v) => !v)}
                 aria-label="Edit task"
-                className="bh-touch-target inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
-                <Pencil className="h-3.5 w-3.5" />
-                {isEditing ? 'Cancel' : 'Edit'}
+                <Pencil className="h-3.5 w-3.5 shrink-0" />
+                <span>{isEditing ? 'Cancel' : 'Edit'}</span>
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close task drawer"
-                className="bh-touch-target rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                className="bh-touch-target inline-flex shrink-0 items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
-                <X className="h-4 w-4" />
+                <X aria-hidden="true" className="h-4 w-4" />
               </button>
             </div>
           </div>
 
           {/* Copyable CLI Agent Prompt */}
           <div
-            className="mt-2.5 flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-[11px]"
+            className="mt-2.5 flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-[length:var(--bh-text-meta)]"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
-            <code className="truncate text-[var(--bh-text-secondary)]">{cliPrompt}</code>
+            <code className="min-w-0 truncate text-[var(--bh-text-secondary)]">{cliPrompt}</code>
             <button
               type="button"
               onClick={() => void handleCopyText(cliPrompt, 'prompt')}
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]"
             >
-              {copiedPrompt ? <Check className="h-3 w-3 text-[#2bb3a3]" /> : <ClipboardCopy className="h-3 w-3" />}
-              {copiedPrompt ? 'Copied' : 'Copy prompt'}
+              {copiedPrompt ? (
+                <Check className="h-3 w-3 shrink-0 text-[var(--bh-dept-core)]" />
+              ) : (
+                <ClipboardCopy className="h-3 w-3 shrink-0" />
+              )}
+              <span>{copiedPrompt ? 'Copied' : 'Copy prompt'}</span>
             </button>
           </div>
-        </div>
+        </header>
+
+        {/* Compact Cohesive Action Strip */}
+        {showActionStrip && (
+          <div
+            data-testid="drawer-action-strip"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-2"
+          >
+            {card.column === 'backlog' && onApproveProposal && (
+              <button
+                type="button"
+                onClick={() => void onApproveProposal(card)}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Approve Proposal
+              </button>
+            )}
+
+            {card.column === 'backlog' && onWithdrawProposal && (
+              <button
+                type="button"
+                onClick={() => void onWithdrawProposal(card)}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-priority-p0)] bg-[var(--bh-priority-p0-bg)] px-2.5 py-1 text-xs font-medium text-[var(--bh-priority-p0)] transition-colors hover:bg-[var(--bh-surface-hover)]"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                Withdraw
+              </button>
+            )}
+
+            {card.column === 'ready' && onStartTask && (
+              <button
+                type="button"
+                onClick={() => void onStartTask(card)}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0" />
+                Start Task
+              </button>
+            )}
+
+            {card.column === 'in_progress' && onFinishCard && (
+              <button
+                type="button"
+                onClick={() => setShowFinishForm((v) => !v)}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Finish &amp; Submit
+              </button>
+            )}
+
+            {card.column === 'in_progress' && (
+              <button
+                type="button"
+                onClick={() => onMoveColumn(card, 'ready')}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                <Pause className="h-3.5 w-3.5 shrink-0" />
+                Pause
+              </button>
+            )}
+
+            {card.column === 'in_progress' && onAskHuman && (
+              <button
+                type="button"
+                onClick={() => setShowAskForm((v) => !v)}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                Ask Human
+              </button>
+            )}
+
+            {(card.column === 'done' || card.column === 'blocked' || card.column === 'review') && (
+              <button
+                type="button"
+                onClick={() => onMoveColumn(card, 'ready')}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                Reopen to To do
+              </button>
+            )}
+
+            {card.column !== 'done' && card.column !== 'backlog' && card.column !== 'review' && (
+              <button
+                type="button"
+                onClick={() => onMoveColumn(card, 'done')}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                Mark Done
+              </button>
+            )}
+
+            {showYoloStrip && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onSetYoloMode!(card, card.yolo_mode === 'yolo' ? 'off' : 'yolo')
+                  }
+                  aria-pressed={card.yolo_mode === 'yolo'}
+                  className={`bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-[length:var(--bh-text-meta)] transition-colors ${
+                    card.yolo_mode === 'yolo'
+                      ? 'border-[var(--bh-state-yolo)] bg-[var(--bh-priority-p1-bg)] font-semibold text-[var(--bh-state-yolo)]'
+                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                  }`}
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <Flame className="h-3 w-3 shrink-0" />
+                  YOLO up to here
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onSetYoloMode!(
+                      card,
+                      card.yolo_mode === 'yolo_before' ? 'off' : 'yolo_before',
+                    )
+                  }
+                  aria-pressed={card.yolo_mode === 'yolo_before'}
+                  className={`bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-[length:var(--bh-text-meta)] transition-colors ${
+                    card.yolo_mode === 'yolo_before'
+                      ? 'border-[var(--bh-state-yolo)] bg-[var(--bh-priority-p1-bg)] font-semibold text-[var(--bh-state-yolo)]'
+                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                  }`}
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <OctagonAlert className="h-3 w-3 shrink-0" />
+                  Stop before (yolo_before)
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Navigation tabs */}
         <div
-          className="flex shrink-0 items-center gap-1 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-4 py-1.5 text-[11px]"
+          className="flex shrink-0 items-center gap-1 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-4 py-1.5 text-[length:var(--bh-text-meta)]"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
           {(
@@ -1357,8 +1655,8 @@ export function TaskDrawer({
               onClick={() => setActiveTab(tabKey)}
               className={`rounded px-2.5 py-1 transition-colors ${
                 activeTab === tabKey
-                  ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                  : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                  ? 'bg-[var(--bh-bg-elevated)] font-medium text-[var(--bh-text-primary)]'
+                  : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
               }`}
             >
               {label}
@@ -1371,29 +1669,108 @@ export function TaskDrawer({
           {actionError && (
             <div
               role="alert"
-              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="rounded border px-3 py-2 text-xs"
+              style={{
+                fontFamily: 'var(--bh-font-mono)',
+                borderColor:
+                  'color-mix(in srgb, var(--bh-priority-p0) 50%, var(--bh-border-hairline))',
+                backgroundColor: 'var(--bh-priority-p0-bg)',
+                color: 'var(--bh-priority-p0)',
+              }}
             >
               {actionError}
             </div>
+          )}
+
+          {showFinishForm && onFinishCard && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const s = finishSummary.trim() || 'Completed by operator';
+                setSubmittingFinish(true);
+                void Promise.resolve(onFinishCard(card, s)).finally(() => {
+                  setSubmittingFinish(false);
+                  setShowFinishForm(false);
+                  setFinishSummary('');
+                });
+              }}
+              className="space-y-2 rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-elevated)] p-3"
+            >
+              <textarea
+                rows={2}
+                value={finishSummary}
+                onChange={(e) => setFinishSummary(e.target.value)}
+                placeholder="Summary of what changed or what to check..."
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-border-active)]"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFinishForm(false)}
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[length:var(--bh-text-meta)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingFinish}
+                  className="rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2.5 py-1 text-[length:var(--bh-text-meta)] font-semibold text-[var(--bh-on-accent)] hover:opacity-90 disabled:opacity-50"
+                >
+                  {submittingFinish ? 'Submitting...' : 'Confirm Finish'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {showAskForm && onAskHuman && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const q = askQuestion.trim();
+                if (!q) return;
+                void Promise.resolve(onAskHuman(card, q)).then(() => {
+                  setShowAskForm(false);
+                  setAskQuestion('');
+                });
+              }}
+              className="flex gap-2 rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-elevated)] p-2.5"
+            >
+              <input
+                type="text"
+                value={askQuestion}
+                onChange={(e) => setAskQuestion(e.target.value)}
+                placeholder="Question to flag as Waiting for you..."
+                className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-border-active)]"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded border border-[var(--bh-state-ask)] bg-[var(--bh-priority-p0-bg)] px-2.5 py-1 text-[length:var(--bh-text-meta)] font-medium text-[var(--bh-state-ask)] hover:bg-[var(--bh-surface-hover)]"
+              >
+                Flag Question
+              </button>
+            </form>
           )}
 
           {/* Waiting for you question callout */}
           {card.waiting_for_human && (
             <section
               data-testid="waiting-for-you-callout"
-              className="space-y-2.5 rounded-md border border-[var(--bh-state-ask)] bg-[rgba(240,98,93,0.12)] p-3"
+              className="space-y-2.5 rounded-md border border-[var(--bh-state-ask)] p-3"
+              style={{
+                backgroundColor:
+                  'color-mix(in srgb, var(--bh-state-ask) 12%, var(--bh-bg-surface))',
+              }}
             >
               <div
-                className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--bh-state-ask)]"
+                className="flex items-center justify-between gap-2 text-[length:var(--bh-text-meta)] font-semibold text-[var(--bh-state-ask)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <AlertOctagon className="h-3.5 w-3.5" />
+                  <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
                   Waiting for you
                 </span>
                 {card.asked_by && (
-                  <span className="text-[10px] font-normal">
+                  <span className="font-normal">
                     asked by {card.asked_by}
                     {card.asked_at ? ` · ${formatTimestamp(card.asked_at)}` : ''}
                   </span>
@@ -1409,256 +1786,72 @@ export function TaskDrawer({
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder="Type your answer to unblock agent..."
                   aria-label="Reply to agent question"
-                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-border-active)]"
                 />
                 <button
                   type="submit"
                   disabled={sendingReply || replyText.trim().length === 0}
-                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
-                  <Send className="h-3.5 w-3.5" />
+                  <Send className="h-3.5 w-3.5 shrink-0" />
                   {sendingReply ? 'Sending...' : 'Reply & Resume'}
                 </button>
               </form>
             </section>
           )}
 
-          {/* Context-aware primary CTA & YOLO Controls */}
-          <section className="space-y-2.5 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)]/60 p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {card.column === 'backlog' && onApproveProposal && (
-                <button
-                  type="button"
-                  onClick={() => void onApproveProposal(card)}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.3)]"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[#2bb3a3]" />
-                  Approve Proposal
-                </button>
-              )}
-
-              {card.column === 'backlog' && onWithdrawProposal && (
-                <button
-                  type="button"
-                  onClick={() => void onWithdrawProposal(card)}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-1.5 text-xs text-[#e07a63] hover:bg-[rgba(224,122,99,0.22)]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Withdraw
-                </button>
-              )}
-
-              {card.column === 'ready' && onStartTask && (
-                <button
-                  type="button"
-                  onClick={() => void onStartTask(card)}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(111,168,220,0.28)]"
-                >
-                  <Play className="h-3.5 w-3.5 text-[var(--bh-dept-release)]" />
-                  Start Task
-                </button>
-              )}
-
-              {card.column === 'in_progress' && onFinishCard && (
-                <button
-                  type="button"
-                  onClick={() => setShowFinishForm((v) => !v)}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.28)]"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[#2bb3a3]" />
-                  Finish &amp; Submit
-                </button>
-              )}
-
-              {card.column === 'in_progress' && onAskHuman && (
-                <button
-                  type="button"
-                  onClick={() => setShowAskForm((v) => !v)}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  Ask Human
-                </button>
-              )}
-
-              {card.column === 'done' && (
-                <button
-                  type="button"
-                  onClick={() => onMoveColumn(card, 'ready')}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                >
-                  Reopen to To do
-                </button>
-              )}
-
-              {card.column !== 'done' && card.column !== 'backlog' && card.column !== 'review' && (
-                <button
-                  type="button"
-                  onClick={() => onMoveColumn(card, 'done')}
-                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
-                >
-                  Mark Done
-                </button>
-              )}
-            </div>
-
-            {showFinishForm && onFinishCard && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const s = finishSummary.trim() || 'Completed by operator';
-                  setSubmittingFinish(true);
-                  void Promise.resolve(onFinishCard(card, s)).finally(() => {
-                    setSubmittingFinish(false);
-                    setShowFinishForm(false);
-                    setFinishSummary('');
-                  });
-                }}
-                className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5"
-              >
-                <textarea
-                  rows={2}
-                  value={finishSummary}
-                  onChange={(e) => setFinishSummary(e.target.value)}
-                  placeholder="Summary of what changed or what to check..."
-                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowFinishForm(false)}
-                    className="rounded border border-[var(--bh-border-hairline)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submittingFinish}
-                    className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.2)] px-2.5 py-1 text-[11px] font-medium text-[var(--bh-text-primary)]"
-                  >
-                    {submittingFinish ? 'Submitting...' : 'Confirm Finish'}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {showAskForm && onAskHuman && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const q = askQuestion.trim();
-                  if (!q) return;
-                  void Promise.resolve(onAskHuman(card, q)).then(() => {
-                    setShowAskForm(false);
-                    setAskQuestion('');
-                  });
-                }}
-                className="flex gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2"
-              >
-                <input
-                  type="text"
-                  value={askQuestion}
-                  onChange={(e) => setAskQuestion(e.target.value)}
-                  placeholder="Question to flag as Waiting for you..."
-                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded border border-[var(--bh-state-ask)] bg-[rgba(240,98,93,0.16)] px-2.5 py-1 text-[11px] text-[var(--bh-state-ask)]"
-                >
-                  Flag Question
-                </button>
-              </form>
-            )}
-
-            {/* YOLO Controls */}
-            {onSetYoloMode && card.column !== 'done' && (
-              <div
-                className="flex flex-wrap items-center gap-1.5 border-t border-[var(--bh-border-hairline)]/70 pt-2 text-[11px]"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
-              >
-                <span className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
-                  YOLO:
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onSetYoloMode(card, card.yolo_mode === 'yolo' ? 'off' : 'yolo')
-                  }
-                  aria-pressed={card.yolo_mode === 'yolo'}
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
-                    card.yolo_mode === 'yolo'
-                      ? 'border-[var(--bh-state-yolo)] bg-[rgba(245,185,66,0.2)] font-semibold text-[var(--bh-state-yolo)]'
-                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-state-yolo)]'
-                  }`}
-                >
-                  <Flame className="h-3 w-3" />
-                  YOLO up to here
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onSetYoloMode(
-                      card,
-                      card.yolo_mode === 'yolo_before' ? 'off' : 'yolo_before',
-                    )
-                  }
-                  aria-pressed={card.yolo_mode === 'yolo_before'}
-                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
-                    card.yolo_mode === 'yolo_before'
-                      ? 'border-[var(--bh-state-yolo)] bg-[rgba(245,185,66,0.2)] font-semibold text-[var(--bh-state-yolo)]'
-                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-state-yolo)]'
-                  }`}
-                >
-                  <OctagonAlert className="h-3 w-3" />
-                  Stop before (yolo_before)
-                </button>
-              </div>
-            )}
-          </section>
-
           {/* Review gate panel when card is in review */}
           {card.column === 'review' && (
             <section
               data-testid="drawer-review-panel"
-              className="space-y-2.5 rounded-md border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.08)] p-3"
+              className="space-y-2.5 rounded-md border p-3"
+              style={{
+                borderColor:
+                  'color-mix(in srgb, var(--bh-state-review) 50%, var(--bh-border-hairline))',
+                backgroundColor:
+                  'color-mix(in srgb, var(--bh-state-review) 10%, var(--bh-bg-surface))',
+              }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--bh-dept-qa)]">
-                  <ShieldCheck className="h-4 w-4" />
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--bh-state-review)]">
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
                   Human Review Gate
                 </span>
                 {reviewDecision && (
-                  <span className="text-[10px] text-[var(--bh-text-secondary)]">
+                  <span className="text-[length:var(--bh-text-meta)] text-[var(--bh-text-secondary)]">
                     Last: {reviewDecision.verdict.toUpperCase()} by {reviewDecision.reviewer_id}
                   </span>
                 )}
               </div>
-              {reviewError && <p className="text-[11px] text-[#e07a63]">{reviewError}</p>}
+              {reviewError && (
+                <p className="text-[length:var(--bh-text-meta)] text-[var(--bh-priority-p0)]">
+                  {reviewError}
+                </p>
+              )}
               <textarea
                 rows={2}
                 value={reviewNote}
                 onChange={(e) => setReviewNote(e.target.value)}
                 placeholder="Approval note or requested changes..."
-                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-border-active)]"
               />
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={submittingReview !== null}
                   onClick={() => void handleSubmitReview('approve')}
-                  className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.16)] px-3 py-1.5 text-xs font-medium text-[#2bb3a3] hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                   Approve &amp; Mark Done
                 </button>
                 <button
                   type="button"
                   disabled={submittingReview !== null}
                   onClick={() => void handleRequestChanges()}
-                  className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-1.5 text-xs font-medium text-[#e07a63] hover:bg-[rgba(224,122,99,0.24)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-priority-p0)] bg-[var(--bh-priority-p0-bg)] px-3 py-1.5 text-xs font-medium text-[var(--bh-priority-p0)] transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-50"
                 >
-                  <XCircle className="h-3.5 w-3.5" />
+                  <XCircle className="h-3.5 w-3.5 shrink-0" />
                   Request Changes
                 </button>
               </div>
@@ -1673,7 +1866,11 @@ export function TaskDrawer({
                   onSubmit={(e) => void handleSaveEdit(e)}
                   className="space-y-3 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
                 >
-                  {editError && <p className="text-[11px] text-[#e07a63]">{editError}</p>}
+                  {editError && (
+                    <p className="text-[length:var(--bh-text-meta)] text-[var(--bh-priority-p0)]">
+                      {editError}
+                    </p>
+                  )}
                   <p className="text-[10px] text-[var(--bh-text-muted)]">
                     {card.column === 'backlog'
                       ? 'Proposed task: freely editable before approval.'
@@ -1792,7 +1989,7 @@ export function TaskDrawer({
                               type="button"
                               aria-label={`Remove staged image ${img.name}`}
                               onClick={() => removeStagedImage(img.id, 'desc')}
-                              className="absolute right-0.5 top-0.5 rounded p-0.5 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                              className="absolute right-0.5 top-0.5 rounded p-0.5 text-[var(--bh-text-muted)] hover:text-[var(--bh-priority-p0)]"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -1887,7 +2084,7 @@ export function TaskDrawer({
                       type="checkbox"
                       checked={requiresApproval}
                       onChange={(e) => setRequiresApproval(e.target.checked)}
-                      className="accent-[#2bb3a3]"
+                      className="accent-[var(--bh-state-doing)]"
                     />
                     Require human approval before Done
                   </label>
@@ -1896,14 +2093,14 @@ export function TaskDrawer({
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
-                      className="rounded border border-[var(--bh-border-hairline)] px-3 py-1 text-xs text-[var(--bh-text-secondary)]"
+                      className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1 text-xs text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)]"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={savingEdit}
-                      className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1 text-xs font-medium text-[var(--bh-text-primary)]"
+                      className="rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-3 py-1 text-xs font-semibold text-[var(--bh-on-accent)] hover:opacity-90 disabled:opacity-50"
                     >
                       {savingEdit ? 'Saving...' : 'Save Changes'}
                     </button>
@@ -1911,8 +2108,19 @@ export function TaskDrawer({
                 </form>
               ) : (
                 <section className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
-                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
-                    <span>Description &amp; Checklist</span>
+                  <div className="flex items-center justify-between gap-2 text-[length:var(--bh-text-meta)] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                    <span className="inline-flex items-center gap-2">
+                      <span>Description &amp; Checklist</span>
+                      {checklistProgress.total > 0 && (
+                        <span
+                          data-testid="checklist-progress"
+                          className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 normal-case tracking-normal text-[var(--bh-state-todo)] tabular-nums"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {String(checklistProgress.done)}/{String(checklistProgress.total)}
+                        </span>
+                      )}
+                    </span>
                     {card.started_by && (
                       <span className="inline-flex items-center gap-1 normal-case text-[var(--bh-text-secondary)]">
                         {card.started_by === 'human' ? (
@@ -1941,7 +2149,7 @@ export function TaskDrawer({
                   {agentName && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[var(--bh-text-primary)]">
-                        <Bot className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                        <Bot className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                         {agentName} · {agentRoleLabel}
                       </span>
                       <div className="flex items-center gap-2">
@@ -1967,7 +2175,7 @@ export function TaskDrawer({
                                 'Bearer token required to release lease.',
                               )
                             }
-                            className="rounded border border-[var(--bh-border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                            className="rounded border border-[var(--bh-border-hairline)] px-1.5 py-0.5 text-[length:var(--bh-text-meta)] text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-priority-p0)]"
                           >
                             Release
                           </button>
@@ -2011,7 +2219,11 @@ export function TaskDrawer({
                   </span>
                 </div>
 
-                {depError && <p className="text-[11px] text-[#e07a63]">{depError}</p>}
+                {depError && (
+                  <p className="text-[length:var(--bh-text-meta)] text-[var(--bh-priority-p0)]">
+                    {depError}
+                  </p>
+                )}
 
                 {upstreamDeps.length > 0 && (
                   <div className="space-y-1">
@@ -2029,7 +2241,7 @@ export function TaskDrawer({
                           className="flex min-w-0 items-center gap-2 text-left hover:underline"
                         >
                           {depCard?.column !== 'done' && (
-                            <Lock className="h-3 w-3 shrink-0 text-[#e07a63]" />
+                            <Lock className="h-3 w-3 shrink-0 text-[var(--bh-state-blocked)]" />
                           )}
                           <span
                             className="shrink-0 font-semibold text-[var(--bh-text-secondary)]"
@@ -2051,7 +2263,7 @@ export function TaskDrawer({
                               });
                             }}
                             aria-label={`Remove dependency ${id}`}
-                            className="shrink-0 rounded p-1 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                            className="shrink-0 rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-priority-p0)]"
                           >
                             <Unlink className="h-3 w-3" />
                           </button>
@@ -2111,7 +2323,7 @@ export function TaskDrawer({
                           );
                         });
                       }}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] hover:opacity-90 disabled:opacity-50"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add
@@ -2205,7 +2417,7 @@ export function TaskDrawer({
                           type="button"
                           aria-label={`Remove staged image ${img.name}`}
                           onClick={() => removeStagedImage(img.id, 'note')}
-                          className="absolute right-0.5 top-0.5 rounded p-0.5 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                          className="absolute right-0.5 top-0.5 rounded p-0.5 text-[var(--bh-text-muted)] hover:text-[var(--bh-priority-p0)]"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -2217,7 +2429,7 @@ export function TaskDrawer({
                   <button
                     type="submit"
                     disabled={postingNote || (noteBody.trim().length === 0 && stagedNoteImages.length === 0)}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1 text-xs font-medium text-[var(--bh-text-primary)] disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-3 py-1 text-xs font-semibold text-[var(--bh-on-accent)] hover:opacity-90 disabled:opacity-50"
                   >
                     <Send className="h-3 w-3" />
                     {postingNote ? 'Posting...' : 'Post Note'}
@@ -2234,7 +2446,7 @@ export function TaskDrawer({
               ) : (
                 <div className="space-y-2">
                   {notes.map((note) => {
-                    const badgeColor = getActorBadgeColor(note.author_type);
+                    const badgeColor = resolveActorBadgeStyle(note.author_type);
                     const isEditingThis = editingNoteId === note.id;
                     return (
                       <article
@@ -2242,7 +2454,7 @@ export function TaskDrawer({
                         className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
                       >
                         <div
-                          className="flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                          className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--bh-text-meta)]"
                           style={{ fontFamily: 'var(--bh-font-mono)' }}
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -2250,7 +2462,7 @@ export function TaskDrawer({
                               className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium"
                               style={{
                                 backgroundColor: badgeColor.bg,
-                                color: badgeColor.text,
+                                color: badgeColor.color,
                                 borderColor: badgeColor.border,
                               }}
                             >
@@ -2295,7 +2507,7 @@ export function TaskDrawer({
                               type="button"
                               onClick={() => void handleDeleteNote(note.id)}
                               aria-label={`Delete note ${note.id}`}
-                              className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                              className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-priority-p0)]"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -2314,14 +2526,14 @@ export function TaskDrawer({
                               <button
                                 type="button"
                                 onClick={() => setEditingNoteId(null)}
-                                className="rounded border border-[var(--bh-border-hairline)] px-2 py-0.5 text-[10px]"
+                                className="rounded border border-[var(--bh-border-hairline)] px-2 py-0.5 text-[length:var(--bh-text-meta)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)]"
                               >
                                 Cancel
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleSaveEditedNote(note.id)}
-                                className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2 py-0.5 text-[10px]"
+                                className="rounded border border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] px-2 py-0.5 text-[length:var(--bh-text-meta)] font-semibold text-[var(--bh-on-accent)] hover:opacity-90"
                               >
                                 Save
                               </button>
@@ -2405,7 +2617,7 @@ export function TaskDrawer({
                     className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--bh-text-secondary)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
-                    <Activity className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                    <Activity className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
                     Live Agent Progress ({String(Math.min(progress.history.length, PROGRESS_HISTORY_LIMIT))})
                   </div>
                   <div className="space-y-1.5">
@@ -2554,12 +2766,12 @@ export function TaskDrawer({
           aria-modal="true"
           aria-label={`Image preview: ${lightboxImage.alt}`}
           data-testid="image-lightbox-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bh-scrim)] p-6 backdrop-blur-[1px]"
           onClick={(e) => {
             if (e.target === e.currentTarget) setLightboxImage(null);
           }}
         >
-          <div className="relative max-h-[90vh] max-w-[90vw] rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-2xl">
+          <div className="relative max-h-[90vh] max-w-[90vw] rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-3 shadow-2xl">
             <div className="mb-2 flex items-center justify-between gap-4 border-b border-[var(--bh-border-hairline)] pb-1.5 text-xs">
               <span className="truncate font-medium text-[var(--bh-text-primary)]">
                 {lightboxImage.alt}

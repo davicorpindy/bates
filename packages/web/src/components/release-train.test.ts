@@ -168,22 +168,22 @@ describe('ReleaseTrain pure helpers', () => {
     expect(formatBumpBadge('major')).toMatchObject({
       bump: 'major',
       label: 'major',
-      accent: '#e07a63',
+      accent: 'var(--bh-state-blocked)',
     });
     expect(formatBumpBadge('minor')).toMatchObject({
       bump: 'minor',
       label: 'minor',
-      accent: '#2bb3a3',
+      accent: 'var(--bh-state-todo)',
     });
     expect(formatBumpBadge('patch')).toMatchObject({
       bump: 'patch',
       label: 'patch',
-      accent: '#e0a63e',
+      accent: 'var(--bh-state-review)',
     });
     expect(formatBumpBadge('none')).toMatchObject({
       bump: 'none',
       label: 'none',
-      accent: '#9aa3b2',
+      accent: 'var(--bh-text-muted)',
     });
   });
 
