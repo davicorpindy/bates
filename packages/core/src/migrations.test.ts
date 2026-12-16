@@ -447,4 +447,116 @@ describe('@bates/core pre-migration SQLite auto-backup', () => {
       db.close();
     }
   });
+
+  it('006_bates_kanvas_workflow upgrades existing cards with defaults and enforces STRICT/CHECK/FK constraints', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const pre006 = MIGRATIONS.filter((m) => m.id !== '006_bates_kanvas_workflow');
+      applyMigrations(db, { migrations: pre006 });
+
+      db.prepare(
+        `INSERT INTO cards (id, title, "column", rank, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'c_pre6',
+        'Pre-006 card',
+        'ready',
+        'a0',
+        '2026-12-16T01:00:00.000Z',
+        '2026-12-16T01:00:00.000Z',
+      );
+
+      applyMigrations(db);
+
+      const migratedCard = db
+        .prepare(
+          `SELECT group_id, display_seq, display_id, waiting_for_human,
+                  question_text, asked_at, asked_by, started_by, manual_order, yolo_mode
+           FROM cards WHERE id = ?`,
+        )
+        .get('c_pre6') as Record<string, unknown>;
+      expect(migratedCard).toEqual({
+        group_id: null,
+        display_seq: null,
+        display_id: null,
+        waiting_for_human: 0,
+        question_text: null,
+        asked_at: null,
+        asked_by: null,
+        started_by: null,
+        manual_order: 0,
+        yolo_mode: 'off',
+      });
+
+      // groups STRICT & CHECK constraints
+      db.prepare(
+        `INSERT INTO groups (id, name, prefix, color, position, next_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'grp_1',
+        'State Machine',
+        'SM',
+        '#2bb3a3',
+        0,
+        1,
+        '2026-12-16T01:00:00.000Z',
+        '2026-12-16T01:00:00.000Z',
+      );
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO groups (id, name, prefix, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            'grp_bad_prefix',
+            'Too Long',
+            'TOOLONG7',
+            '2026-12-16T01:00:00.000Z',
+            '2026-12-16T01:00:00.000Z',
+          ),
+      ).toThrow();
+
+      // yolo_mode CHECK & partial unique display_id index
+      expect(() =>
+        db
+          .prepare(`UPDATE cards SET yolo_mode = 'invalid' WHERE id = 'c_pre6'`)
+          .run(),
+      ).toThrow();
+
+      db.prepare(
+        `UPDATE cards SET group_id = 'grp_1', display_seq = 1, display_id = 'SM-01' WHERE id = 'c_pre6'`,
+      ).run();
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO cards (id, title, "column", rank, display_id, created_at, updated_at)
+             VALUES ('c_dup_did', 'Dup', 'ready', 'a1', 'SM-01', '2026-12-16T01:00:00.000Z', '2026-12-16T01:00:00.000Z')`,
+          )
+          .run(),
+      ).toThrow();
+
+      // task_notes CHECK & ON DELETE CASCADE
+      db.prepare(
+        `INSERT INTO task_notes (id, card_id, author_type, author_id, kind, body, created_at)
+         VALUES ('n_1', 'c_pre6', 'agent', 'core-engineer', 'plan', 'Step 1', '2026-12-16T01:05:00.000Z')`,
+      ).run();
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO task_notes (id, card_id, author_type, author_id, kind, body, created_at)
+             VALUES ('n_bad', 'c_pre6', 'agent', 'core-engineer', 'bogus_kind', 'x', '2026-12-16T01:05:00.000Z')`,
+          )
+          .run(),
+      ).toThrow();
+
+      db.prepare('DELETE FROM cards WHERE id = ?').run('c_pre6');
+      const remainingNotes = db
+        .prepare('SELECT COUNT(*) AS count FROM task_notes')
+        .get() as { count: number };
+      expect(remainingNotes.count).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });

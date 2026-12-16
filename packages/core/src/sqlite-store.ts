@@ -25,13 +25,19 @@ import {
   AgentDisplayNameSchema,
   CommentKindSchema,
   EVENT_TYPES,
+  GroupPrefixSchema,
   RECOMMENDED_PROGRESS_INTERVAL_SECONDS,
   ReceiptSubmissionSchema,
   ReceiptTrustPolicySchema,
   RemoteGitBoardConfigSchema,
   ReviewDecisionSchema,
+  TaskNoteKindSchema,
   VERIFICATION_MODES,
+  YoloModeSchema,
+  computeDerivedBlocked,
+  formatDisplayId,
   isInvalidAgentDisplayNameForAgentId,
+  kanvasStateToColumn,
 } from './schemas.js';
 import type { RemoteGitConfig } from './remote-git-verifier.js';
 import type {
@@ -39,19 +45,31 @@ import type {
   AdmissionAction,
   AdmissionContext,
   AppendEventInput,
+  ApproveAllProposalsInput,
+  ApproveProposalInput,
+  AskHumanInput,
+  AskHumanResult,
+  BatchProposeInput,
+  BatchProposeResult,
   CommentCardInput,
   ComputeReadyOptions,
   CreateArtifactInput,
   CreateCardInput,
   CreateCardResult,
+  CreateGroupInput,
   CreateReleaseInput,
+  CreateTaskNoteInput,
+  CreateTaskNoteResult,
+  DeleteTaskNoteResult,
   ListAgentsOptions,
   ListCardsFilter,
   ListDecisionsFilter,
   ListEventsFilter,
   ListLeasesFilter,
   ProposeDecisionRecordInput,
+  ProposeTaskInput,
   ReceiptVerificationResult,
+  ReorderGroupCardsInput,
   RetireAgentResult,
   RetireIdleAgentsResult,
   ReviewCardInput,
@@ -67,10 +85,14 @@ import type {
   UpdateCardInput,
   UpdateCardResult,
   UpdateDecisionInput,
+  UpdateGroupInput,
   UpdateReleaseInput,
+  UpdateTaskNoteInput,
+  UpdateTaskNoteResult,
   UpsertAgentInput,
   UpsertBoardMetaInput,
   UpsertDepartmentInput,
+  WithdrawProposalInput,
 } from './store.js';
 import type {
   ActorContext,
@@ -103,6 +125,7 @@ import type {
   ExportHashRecord,
   GetPolicyInput,
   GetPolicyOutput,
+  Group,
   HeartbeatInput,
   HeartbeatOutput,
   IdempotencyRecord,
@@ -129,10 +152,13 @@ import type {
   RequestReviewOutput,
   ReviewDecision,
   ReviewVerdict,
+  TaskNote,
+  TaskNoteKind,
   VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
   WorkState,
+  YoloMode,
 } from './types.js';
 
 const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
@@ -311,8 +337,41 @@ interface CardRow {
   completion_summary: string;
   started_at: string | null;
   completed_at: string | null;
+  group_id: string | null;
+  display_seq: number | null;
+  display_id: string | null;
+  waiting_for_human: number;
+  question_text: string | null;
+  asked_at: string | null;
+  asked_by: string | null;
+  started_by: string | null;
+  manual_order: number;
+  yolo_mode: YoloMode;
   created_at: string;
   updated_at: string;
+}
+
+interface GroupRow {
+  id: string;
+  name: string;
+  prefix: string;
+  color: string | null;
+  position: number;
+  next_seq: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface TaskNoteRow {
+  id: string;
+  card_id: string;
+  author_type: ActorContext['actor_type'];
+  author_id: string;
+  kind: TaskNoteKind;
+  body: string;
+  attachment_ids_json: string;
+  created_at: string;
+  edited_at: string | null;
 }
 
 interface CardWorkSegmentRow {
@@ -412,8 +471,45 @@ function mapCardRow(row: CardRow): Card {
     completion_summary: row.completion_summary ?? '',
     started_at: row.started_at ?? null,
     completed_at: row.completed_at ?? null,
+    group_id: row.group_id ?? null,
+    display_seq: row.display_seq ?? null,
+    display_id: row.display_id ?? null,
+    waiting_for_human: row.waiting_for_human === 1,
+    question_text: row.question_text ?? null,
+    asked_at: row.asked_at ?? null,
+    asked_by: row.asked_by ?? null,
+    started_by: row.started_by ?? null,
+    manual_order: row.manual_order ?? 0,
+    yolo_mode: row.yolo_mode ?? 'off',
     created_at: row.created_at,
     updated_at: row.updated_at,
+  };
+}
+
+function mapGroupRow(row: GroupRow): Group {
+  return {
+    id: row.id,
+    name: row.name,
+    prefix: row.prefix,
+    color: row.color,
+    position: row.position,
+    next_seq: row.next_seq,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function mapTaskNoteRow(row: TaskNoteRow): TaskNote {
+  return {
+    id: row.id,
+    card_id: row.card_id,
+    author_type: row.author_type,
+    author_id: row.author_id,
+    kind: row.kind,
+    body: row.body,
+    attachment_ids: JSON.parse(row.attachment_ids_json) as string[],
+    created_at: row.created_at,
+    edited_at: row.edited_at,
   };
 }
 
@@ -928,6 +1024,7 @@ export class SqliteStore implements Store {
     card: Card,
     segments?: readonly CardWorkSegment[],
     nowMs: number = this.now().getTime(),
+    unresolvedDeps?: readonly string[],
   ): Card {
     const segs = segments ?? this.listCardWorkSegmentsSync(card.id);
     const timing = this.computeTimingBreakdownSync(
@@ -938,11 +1035,13 @@ export class SqliteStore implements Store {
       segs,
       nowMs,
     );
+    const blockedBy = unresolvedDeps ?? this.getBlockedBySync(card.id);
     return {
       ...card,
       elapsed_ms: timing.elapsed_ms,
       active_work_ms: timing.active_work_ms,
       waiting_ms: timing.waiting_ms,
+      derived_blocked: computeDerivedBlocked(card.column, blockedBy),
     };
   }
 
@@ -960,8 +1059,34 @@ export class SqliteStore implements Store {
         byCard.set(seg.card_id, [seg]);
       }
     }
+    const allDeps = this.listAllDependenciesSync();
+    const cardColumns = new Map<string, CardColumn>(
+      (
+        this.db.prepare('SELECT id, "column" FROM cards').all() as Array<{
+          id: string;
+          column: CardColumn;
+        }>
+      ).map((r) => [r.id, r.column]),
+    );
+    const unresolvedByCard = new Map<string, string[]>();
+    for (const dep of allDeps) {
+      const upstreamCol = cardColumns.get(dep.depends_on_id);
+      if (!upstreamCol || !isResolvedColumn(upstreamCol)) {
+        const list = unresolvedByCard.get(dep.card_id);
+        if (list) {
+          list.push(dep.depends_on_id);
+        } else {
+          unresolvedByCard.set(dep.card_id, [dep.depends_on_id]);
+        }
+      }
+    }
     return cards.map((card) =>
-      this.enrichCardSync(card, byCard.get(card.id) ?? [], nowMs),
+      this.enrichCardSync(
+        card,
+        byCard.get(card.id) ?? [],
+        nowMs,
+        unresolvedByCard.get(card.id) ?? [],
+      ),
     );
   }
 
@@ -2137,6 +2262,7 @@ export class SqliteStore implements Store {
           ((card.column === 'in_progress' || card.column === 'ready') &&
             needsSyncCardIds.has(card.id) &&
             reviewDecision.verdict === 'denied'));
+      const blockedBy = this.getBlockedBySync(card.id);
       return {
         id: card.id,
         title: card.title,
@@ -2149,9 +2275,16 @@ export class SqliteStore implements Store {
         semver_bump: card.semver_bump,
         version: card.version,
         ...(card.requires_approval ? { requires_approval: true } : {}),
-        blocked_by: this.getBlockedBySync(card.id),
+        blocked_by: blockedBy,
         active_lease_agent_id: activeLeaseAgentByCard.get(card.id) ?? null,
         ...(showVerdict ? { review_verdict: reviewDecision.verdict } : {}),
+        group_id: card.group_id ?? null,
+        display_id: card.display_id ?? null,
+        waiting_for_human: card.waiting_for_human ?? false,
+        started_by: card.started_by ?? null,
+        manual_order: card.manual_order ?? 0,
+        yolo_mode: card.yolo_mode ?? 'off',
+        derived_blocked: computeDerivedBlocked(card.column, blockedBy),
       };
     });
 
@@ -2215,6 +2348,283 @@ export class SqliteStore implements Store {
   // Cards, Dependencies & DAG Frontier
   // ==========================================================================
 
+  private resolveGroupRowSync(idOrPrefix: string): GroupRow | null {
+    const byId = this.db
+      .prepare('SELECT * FROM groups WHERE id = ?')
+      .get(idOrPrefix) as GroupRow | undefined;
+    if (byId) {
+      return byId;
+    }
+    const byPrefix = this.db
+      .prepare('SELECT * FROM groups WHERE UPPER(prefix) = UPPER(?)')
+      .get(idOrPrefix) as GroupRow | undefined;
+    return byPrefix ?? null;
+  }
+
+  private allocateGroupDisplayIdInTx(
+    groupRef: string,
+    nowIso: string,
+    explicitSeq?: number,
+    explicitDisplayId?: string,
+  ): { group_id: string; display_seq: number; display_id: string } {
+    const groupRow = this.resolveGroupRowSync(groupRef);
+    if (!groupRow) {
+      throw notFoundError(`Group not found: ${groupRef}`, { group: groupRef });
+    }
+    if (explicitSeq !== undefined) {
+      if (!Number.isInteger(explicitSeq) || explicitSeq < 1) {
+        throw validationError('display_seq must be an integer >= 1', {
+          display_seq: explicitSeq,
+        });
+      }
+      if (explicitSeq >= groupRow.next_seq) {
+        this.db
+          .prepare('UPDATE groups SET next_seq = ?, updated_at = ? WHERE id = ?')
+          .run(explicitSeq + 1, nowIso, groupRow.id);
+      }
+      return {
+        group_id: groupRow.id,
+        display_seq: explicitSeq,
+        display_id: explicitDisplayId ?? formatDisplayId(groupRow.prefix, explicitSeq),
+      };
+    }
+
+    const allocated = this.db
+      .prepare(
+        `UPDATE groups
+         SET next_seq = next_seq + 1,
+             updated_at = ?
+         WHERE id = ?
+         RETURNING (next_seq - 1) AS allocated_seq, prefix`,
+      )
+      .get(nowIso, groupRow.id) as { allocated_seq: number; prefix: string } | undefined;
+
+    if (!allocated) {
+      throw notFoundError(`Group not found: ${groupRef}`, { group: groupRef });
+    }
+
+    return {
+      group_id: groupRow.id,
+      display_seq: allocated.allocated_seq,
+      display_id:
+        explicitDisplayId ?? formatDisplayId(allocated.prefix, allocated.allocated_seq),
+    };
+  }
+
+  private createGroupInTx(
+    input: CreateGroupInput,
+    actor: ActorContext,
+    nowIso: string,
+  ): { group: Group; event: EventRecord } {
+    const trimmedName = input.name.trim();
+    if (trimmedName.length === 0) {
+      throw validationError('Group name must be non-empty');
+    }
+    const parsedPrefix = GroupPrefixSchema.safeParse(input.prefix);
+    if (!parsedPrefix.success) {
+      throw validationError(
+        parsedPrefix.error.issues[0]?.message ?? 'Invalid group prefix',
+        { prefix: input.prefix },
+      );
+    }
+    const prefix = parsedPrefix.data;
+    const existingByPrefix = this.db
+      .prepare('SELECT id FROM groups WHERE UPPER(prefix) = UPPER(?)')
+      .get(prefix) as { id: string } | undefined;
+    if (existingByPrefix) {
+      throw validationError(`Group prefix '${prefix}' already exists`, {
+        prefix,
+        existing_group_id: existingByPrefix.id,
+      });
+    }
+
+    let position = input.position;
+    if (position === undefined) {
+      const maxRow = this.db
+        .prepare('SELECT COALESCE(MAX(position), -1) AS max_pos FROM groups')
+        .get() as { max_pos: number };
+      position = maxRow.max_pos + 1;
+    } else if (!Number.isInteger(position) || position < 0) {
+      throw validationError('Group position must be an integer >= 0', { position });
+    }
+
+    const nextSeq = input.next_seq ?? 1;
+    if (!Number.isInteger(nextSeq) || nextSeq < 1) {
+      throw validationError('Group next_seq must be an integer >= 1', { next_seq: nextSeq });
+    }
+
+    const id = input.id ?? createId('grp');
+    const row = this.db
+      .prepare(
+        `INSERT INTO groups (id, name, prefix, color, position, next_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+      )
+      .get(
+        id,
+        trimmedName,
+        prefix,
+        input.color ?? null,
+        position,
+        nextSeq,
+        nowIso,
+        nowIso,
+      ) as unknown as GroupRow;
+
+    const group = mapGroupRow(row);
+    const event = this.appendEventInTx({
+      event_type: EVENT_TYPES.GROUP_CREATED,
+      entity_type: 'group',
+      entity_id: group.id,
+      actor,
+      idempotency_key: input.idempotency_key ?? null,
+      before_json: null,
+      after_json: JSON.stringify(group),
+      payload_json: JSON.stringify({ group }),
+      created_at: nowIso,
+    });
+
+    return { group, event };
+  }
+
+  private createCardInTx(
+    input: CreateCardInput,
+    actor: ActorContext,
+    nowIso: string,
+    idempotencyKey?: string,
+  ): CreateCardResult {
+    const id = input.id ?? createId('card');
+    const column: CardColumn =
+      input.column ?? (input.state ? kanvasStateToColumn(input.state) : 'backlog');
+    const priority = input.priority ?? 'P1';
+    const lastRankRow = this.db
+      .prepare('SELECT rank FROM cards ORDER BY rank DESC LIMIT 1')
+      .get() as { rank?: string } | undefined;
+    const rank = input.rank ?? nextLexRank(lastRankRow?.rank ?? null);
+    const tags = input.tags ?? [];
+    if (column === 'done' && input.requires_approval) {
+      throw policyDeniedError('A card requiring human approval cannot start in Done');
+    }
+    const yoloMode: YoloMode = input.yolo_mode ?? 'off';
+    const parsedYolo = YoloModeSchema.safeParse(yoloMode);
+    if (!parsedYolo.success) {
+      throw validationError(`Invalid yolo_mode: ${String(yoloMode)}`, {
+        yolo_mode: yoloMode,
+      });
+    }
+    const manualOrder = input.manual_order ?? 0;
+    if (!Number.isInteger(manualOrder)) {
+      throw validationError('manual_order must be an integer', {
+        manual_order: manualOrder,
+      });
+    }
+
+    const groupRef = input.group_id ?? input.group ?? null;
+    let resolvedGroupId: string | null = null;
+    let resolvedDisplaySeq: number | null = input.display_seq ?? null;
+    let resolvedDisplayId: string | null = input.display_id ?? null;
+
+    if (groupRef !== null && groupRef !== undefined) {
+      const alloc = this.allocateGroupDisplayIdInTx(
+        groupRef,
+        nowIso,
+        input.display_seq,
+        input.display_id,
+      );
+      resolvedGroupId = alloc.group_id;
+      resolvedDisplaySeq = alloc.display_seq;
+      resolvedDisplayId = alloc.display_id;
+    }
+
+    const metadataJson = cardMetadata(input);
+    const initialStartedAt = column === 'in_progress' ? nowIso : null;
+    const initialCompletedAt = column === 'done' ? nowIso : null;
+    const initialStartedBy =
+      input.started_by !== undefined
+        ? input.started_by
+        : column === 'in_progress'
+          ? actor.actor_type === 'user'
+            ? 'human'
+            : actor.actor_id
+          : null;
+
+    const inserted = this.db
+      .prepare(
+        `INSERT INTO cards (
+           id, title, description, "column", priority, rank,
+           department, repo, branch, worktree_path, pr_url, target_release,
+           semver_bump, version, reclaim_count, max_reclaims,
+           tags_json, metadata_json, started_at, completed_at,
+           group_id, display_seq, display_id, started_by, manual_order, yolo_mode,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+      )
+      .get(
+        id,
+        input.title,
+        input.description ?? '',
+        column,
+        priority,
+        rank,
+        input.department ?? null,
+        input.repo ?? null,
+        input.branch ?? null,
+        input.worktree_path ?? null,
+        input.pr_url ?? null,
+        input.target_release ?? null,
+        input.semver_bump ?? 'none',
+        input.max_reclaims ?? 3,
+        JSON.stringify(tags),
+        metadataJson,
+        initialStartedAt,
+        initialCompletedAt,
+        resolvedGroupId,
+        resolvedDisplaySeq,
+        resolvedDisplayId,
+        initialStartedBy,
+        manualOrder,
+        parsedYolo.data,
+        nowIso,
+        nowIso,
+      ) as unknown as CardRow;
+
+    const dependsOn = Array.from(new Set(input.depends_on ?? []));
+    const insertDepStmt = this.db.prepare(
+      'INSERT INTO card_dependencies (card_id, depends_on_id, created_at) VALUES (?, ?, ?)',
+    );
+    for (const depId of dependsOn) {
+      if (!this.getCardSync(depId)) {
+        throw notFoundError(`Dependency card not found: ${depId}`, {
+          card_id: id,
+          depends_on_id: depId,
+        });
+      }
+      this.assertAcyclicSync(id, depId);
+      insertDepStmt.run(id, depId, nowIso);
+    }
+
+    const card = this.enrichCardSync(mapCardRow(inserted), []);
+    this.upsertAgentActivitySync(actor, {
+      department_id: card.department,
+      nowIso,
+    });
+
+    const event = this.appendEventInTx({
+      event_type: EVENT_TYPES.CARD_CREATED,
+      entity_type: 'card',
+      entity_id: card.id,
+      actor,
+      idempotency_key: idempotencyKey ?? null,
+      before_json: null,
+      after_json: JSON.stringify(card),
+      payload_json: JSON.stringify({ depends_on: dependsOn }),
+      created_at: nowIso,
+    });
+
+    return { card, depends_on: dependsOn, event };
+  }
+
   async createCard(
     input: CreateCardInput,
     actor: ActorContext,
@@ -2227,7 +2637,7 @@ export class SqliteStore implements Store {
       return cached;
     }
 
-    const result = this.runInWriteTx(() => {
+    return this.runInWriteTx(() => {
       const txCached = this.getIdempotencyHit<CreateCardResult>(
         input.idempotency_key,
         'create_task',
@@ -2237,88 +2647,12 @@ export class SqliteStore implements Store {
       }
 
       const nowIso = this.nowIso();
-      const id = input.id ?? createId('card');
-      const column = input.column ?? 'backlog';
-      const priority = input.priority ?? 'P1';
-      const lastRankRow = this.db
-        .prepare('SELECT rank FROM cards ORDER BY rank DESC LIMIT 1')
-        .get() as { rank?: string } | undefined;
-      const rank = input.rank ?? nextLexRank(lastRankRow?.rank ?? null);
-      const tags = input.tags ?? [];
-      if (column === 'done' && input.requires_approval) {
-        throw policyDeniedError('A card requiring human approval cannot start in Done');
-      }
-      const metadataJson = cardMetadata(input);
-      const initialStartedAt = column === 'in_progress' ? nowIso : null;
-      const initialCompletedAt = column === 'done' ? nowIso : null;
-
-      const inserted = this.db
-        .prepare(
-          `INSERT INTO cards (
-             id, title, description, "column", priority, rank,
-             department, repo, branch, worktree_path, pr_url, target_release,
-             semver_bump, version, reclaim_count, max_reclaims,
-             tags_json, metadata_json, started_at, completed_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?)
-           RETURNING *`,
-        )
-        .get(
-          id,
-          input.title,
-          input.description ?? '',
-          column,
-          priority,
-          rank,
-          input.department ?? null,
-          input.repo ?? null,
-          input.branch ?? null,
-          input.worktree_path ?? null,
-          input.pr_url ?? null,
-          input.target_release ?? null,
-          input.semver_bump ?? 'none',
-          input.max_reclaims ?? 3,
-          JSON.stringify(tags),
-          metadataJson,
-          initialStartedAt,
-          initialCompletedAt,
-          nowIso,
-          nowIso,
-        ) as unknown as CardRow;
-
-      const dependsOn = Array.from(new Set(input.depends_on ?? []));
-      const insertDepStmt = this.db.prepare(
-        'INSERT INTO card_dependencies (card_id, depends_on_id, created_at) VALUES (?, ?, ?)',
-      );
-      for (const depId of dependsOn) {
-        if (!this.getCardSync(depId)) {
-          throw notFoundError(`Dependency card not found: ${depId}`, {
-            card_id: id,
-            depends_on_id: depId,
-          });
-        }
-        this.assertAcyclicSync(id, depId);
-        insertDepStmt.run(id, depId, nowIso);
-      }
-
-      const card = this.enrichCardSync(mapCardRow(inserted), []);
-      this.upsertAgentActivitySync(actor, {
-        department_id: card.department,
-        nowIso,
-      });
-
-      const event = this.appendEventInTx({
-        event_type: EVENT_TYPES.CARD_CREATED,
-        entity_type: 'card',
-        entity_id: card.id,
+      const createdResult = this.createCardInTx(
+        input,
         actor,
-        idempotency_key: input.idempotency_key ?? null,
-        before_json: null,
-        after_json: JSON.stringify(card),
-        payload_json: JSON.stringify({ depends_on: dependsOn }),
-        created_at: nowIso,
-      });
-
-      const createdResult: CreateCardResult = { card, depends_on: dependsOn, event };
+        nowIso,
+        input.idempotency_key,
+      );
       this.saveIdempotencyInTx(
         input.idempotency_key,
         'create_task',
@@ -2328,8 +2662,6 @@ export class SqliteStore implements Store {
       );
       return createdResult;
     });
-
-    return result;
   }
 
   async getCard(id: string): Promise<Card | null> {
@@ -2348,9 +2680,11 @@ export class SqliteStore implements Store {
     const clauses: string[] = [];
     const params: SQLInputValue[] = [];
 
-    if (filter.column !== undefined) {
+    const effectiveColumn =
+      filter.column ?? (filter.state ? kanvasStateToColumn(filter.state) : undefined);
+    if (effectiveColumn !== undefined) {
       clauses.push('"column" = ?');
-      params.push(filter.column);
+      params.push(effectiveColumn);
     }
     if (filter.columns !== undefined) {
       const placeholders = filter.columns.map(() => '?').join(', ');
@@ -2372,6 +2706,18 @@ export class SqliteStore implements Store {
     if (filter.priority !== undefined) {
       clauses.push('priority = ?');
       params.push(filter.priority);
+    }
+    if (filter.group_id !== undefined) {
+      if (filter.group_id === null) {
+        clauses.push('group_id IS NULL');
+      } else {
+        clauses.push('group_id = ?');
+        params.push(filter.group_id);
+      }
+    }
+    if (filter.waiting_for_human !== undefined) {
+      clauses.push('waiting_for_human = ?');
+      params.push(filter.waiting_for_human ? 1 : 0);
     }
 
     const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -2422,13 +2768,60 @@ export class SqliteStore implements Store {
         );
       }
 
+      if (actor.actor_type === 'agent' && existing.column !== 'backlog') {
+        const editsTitle = input.title !== undefined && input.title !== existing.title;
+        const editsDescription =
+          input.description !== undefined && input.description !== existing.description;
+        if (editsTitle || editsDescription) {
+          throw policyDeniedError(
+            `Agent '${actor.actor_id}' cannot edit title or description of card '${existing.id}' after approval (column '${existing.column}')`,
+            {
+              card_id: existing.id,
+              column: existing.column,
+              actor_id: actor.actor_id,
+            },
+          );
+        }
+      }
+
       const nowIso = this.nowIso();
-      const nextColumn = input.column ?? existing.column;
+      const nextColumn =
+        input.column ??
+        (input.state ? kanvasStateToColumn(input.state) : existing.column);
       const nextTags = input.tags ?? existing.tags;
       const columnChanged = nextColumn !== existing.column;
       if (existing.requires_approval && input.requires_approval === false && actor.actor_type !== 'user') {
         throw policyDeniedError('Only a user can remove the approval requirement');
       }
+      const nextYoloMode = input.yolo_mode ?? existing.yolo_mode ?? 'off';
+      if (!YoloModeSchema.safeParse(nextYoloMode).success) {
+        throw validationError(`Invalid yolo_mode: ${String(nextYoloMode)}`, {
+          yolo_mode: nextYoloMode,
+        });
+      }
+      const nextManualOrder = input.manual_order ?? existing.manual_order ?? 0;
+      if (!Number.isInteger(nextManualOrder)) {
+        throw validationError('manual_order must be an integer', {
+          manual_order: nextManualOrder,
+        });
+      }
+
+      let nextGroupId = existing.group_id ?? null;
+      let nextDisplaySeq = existing.display_seq ?? null;
+      let nextDisplayId = existing.display_id ?? null;
+      if (input.group_id !== undefined && input.group_id !== nextGroupId) {
+        if (input.group_id === null) {
+          nextGroupId = null;
+          nextDisplaySeq = null;
+          nextDisplayId = null;
+        } else {
+          const alloc = this.allocateGroupDisplayIdInTx(input.group_id, nowIso);
+          nextGroupId = alloc.group_id;
+          nextDisplaySeq = alloc.display_seq;
+          nextDisplayId = alloc.display_id;
+        }
+      }
+
       const addingApproval = input.requires_approval && !existing.requires_approval;
       const activeLease = this.getActiveLeaseSync(existing.id);
       const invalidate = existing.column === 'review' && changesReviewedWork(input, existing);
@@ -2442,10 +2835,15 @@ export class SqliteStore implements Store {
 
       let nextStartedAt = existing.started_at ?? null;
       let nextCompletedAt = existing.completed_at ?? null;
+      let nextStartedBy =
+        input.started_by !== undefined ? input.started_by : (existing.started_by ?? null);
       if (columnChanged) {
         this.closeOpenWorkSegmentsInTx(existing.id, nowIso);
         if (nextColumn === 'in_progress') {
           nextStartedAt = existing.started_at ?? nowIso;
+          if (input.started_by === undefined && !nextStartedBy) {
+            nextStartedBy = actor.actor_type === 'user' ? 'human' : actor.actor_id;
+          }
           if (activeLease) {
             this.openWorkSegmentInTx({
               card_id: existing.id,
@@ -2455,6 +2853,10 @@ export class SqliteStore implements Store {
               kind: 'working',
               started_at: nowIso,
             });
+          }
+        } else if (nextColumn === 'backlog' || nextColumn === 'ready') {
+          if (input.started_by === undefined) {
+            nextStartedBy = null;
           }
         } else if (nextColumn === 'blocked') {
           this.openWorkSegmentInTx({
@@ -2503,6 +2905,12 @@ export class SqliteStore implements Store {
                metadata_json = ?,
                started_at = ?,
                completed_at = ?,
+               group_id = ?,
+               display_seq = ?,
+               display_id = ?,
+               started_by = ?,
+               manual_order = ?,
+               yolo_mode = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -2526,6 +2934,12 @@ export class SqliteStore implements Store {
           metadataJson,
           nextStartedAt,
           nextCompletedAt,
+          nextGroupId,
+          nextDisplaySeq,
+          nextDisplayId,
+          nextStartedBy,
+          nextManualOrder,
+          nextYoloMode,
           nowIso,
           input.id,
           input.expected_version,
@@ -2878,14 +3292,27 @@ export class SqliteStore implements Store {
     }
 
     const activeLease = this.getActiveLeaseSync(card.id);
-    if (activeLease || card.column === 'in_progress') {
+    if (activeLease) {
       throw alreadyClaimedError(
-        `Card '${card.id}' is already claimed${activeLease ? ` by agent '${activeLease.agent_id}'` : ''}`,
+        `Card '${card.id}' is already claimed by agent '${activeLease.agent_id}'`,
         {
           card_id: card.id,
-          active_lease_id: activeLease?.id,
-          active_agent_id: activeLease?.agent_id,
-          lease_token: activeLease?.lease_token,
+          active_lease_id: activeLease.id,
+          active_agent_id: activeLease.agent_id,
+          lease_token: activeLease.lease_token,
+        },
+      );
+    }
+    if (card.column === 'in_progress' && input.takeover !== true) {
+      const startedBy = card.started_by ?? null;
+      throw alreadyClaimedError(
+        startedBy === 'human'
+          ? `Card '${card.id}' is currently in progress by 'human'; pass takeover: true to take over`
+          : `Card '${card.id}' is already claimed`,
+        {
+          card_id: card.id,
+          ...(startedBy ? { started_by: startedBy } : {}),
+          ...(startedBy === 'human' ? { takeover_required: true } : {}),
         },
       );
     }
@@ -3050,12 +3477,15 @@ export class SqliteStore implements Store {
            SET "column" = 'in_progress',
                needs_agent_sync = 0,
                started_at = COALESCE(started_at, ?),
+               started_by = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
            RETURNING *`,
         )
-        .get(nowIso, nowIso, card.id, card.version) as unknown as CardRow | undefined;
+        .get(nowIso, input.agent_id, nowIso, card.id, card.version) as unknown as
+        | CardRow
+        | undefined;
 
       if (!updatedCardRow) {
         throw alreadyClaimedError(`Card '${card.id}' was modified concurrently`, {
@@ -3103,6 +3533,7 @@ export class SqliteStore implements Store {
           lease_expires_at: leaseExpiresAt,
           agent_id: input.agent_id,
           session_id: input.session_id,
+          ...(input.takeover === true ? { takeover: true, previous_started_by: card.started_by ?? null } : {}),
         }),
         created_at: nowIso,
       });
@@ -3446,11 +3877,15 @@ export class SqliteStore implements Store {
         return txCached;
       }
 
-      this.getCardOrThrowSync(input.card_id);
+      const card = this.getCardOrThrowSync(input.card_id);
       const nowIso = this.nowIso();
       const artifactIds = input.artifact_ids ?? [];
       for (const artifactId of artifactIds) {
         this.ensureArtifactExistsSync(artifactId);
+      }
+
+      if (actor.actor_type === 'user' && card.waiting_for_human) {
+        this.clearWaitingForHumanInTx(card.id, nowIso);
       }
 
       this.upsertAgentActivitySync(actor, { nowIso });
@@ -3581,12 +4016,27 @@ export class SqliteStore implements Store {
            SET "column" = 'ready',
                needs_agent_sync = 1,
                last_human_edit_version = version + 1,
+               waiting_for_human = 0,
+               question_text = NULL,
+               asked_at = NULL,
+               asked_by = NULL,
+               started_by = NULL,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
            RETURNING *`,
         )
         .get(nowIso, card.id, card.version) as unknown as CardRow | undefined;
+
+      this.insertTaskNoteRowInTx({
+        card_id: card.id,
+        author_type: actor.actor_type,
+        author_id: actor.actor_id,
+        kind: 'change_request',
+        body: input.body,
+        attachment_ids: [],
+        created_at: nowIso,
+      });
 
       if (!updatedRow) {
         throw versionConflictError(`Card '${card.id}' updated concurrently`, {
@@ -3765,6 +4215,9 @@ export class SqliteStore implements Store {
         initialReviewDecision,
       );
 
+      const nextStartedBy =
+        targetColumn === 'ready' ? null : (card.started_by ?? null);
+
       let updatedRow = this.db
         .prepare(
           `UPDATE cards
@@ -3772,18 +4225,42 @@ export class SqliteStore implements Store {
                metadata_json = ?,
                needs_agent_sync = 1,
                last_human_edit_version = version + 1,
+               waiting_for_human = 0,
+               question_text = NULL,
+               asked_at = NULL,
+               asked_by = NULL,
+               started_by = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
            RETURNING *`,
         )
-        .get(targetColumn, initialMetadataJson, nowIso, card.id, card.version) as
+        .get(
+          targetColumn,
+          initialMetadataJson,
+          nextStartedBy,
+          nowIso,
+          card.id,
+          card.version,
+        ) as
         | CardRow
         | undefined;
 
       if (!updatedRow) {
         throw versionConflictError(`Card '${card.id}' updated concurrently`, {
           card_id: card.id,
+        });
+      }
+
+      if (verdict === 'denied') {
+        this.insertTaskNoteRowInTx({
+          card_id: card.id,
+          author_type: actor.actor_type,
+          author_id: actor.actor_id,
+          kind: 'change_request',
+          body: trimmedNote ?? 'Changes requested by reviewer',
+          attachment_ids: [],
+          created_at: nowIso,
         });
       }
 
@@ -4067,6 +4544,10 @@ export class SqliteStore implements Store {
                completion_summary = ?,
                metadata_json = ?,
                needs_agent_sync = 0,
+               waiting_for_human = 0,
+               question_text = NULL,
+               asked_at = NULL,
+               asked_by = NULL,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
@@ -4080,6 +4561,18 @@ export class SqliteStore implements Store {
           card.id,
           card.version,
         ) as unknown as CardRow | undefined;
+
+      if (input.summary !== undefined && input.summary.trim().length > 0) {
+        this.insertTaskNoteRowInTx({
+          card_id: card.id,
+          author_type: actor.actor_type,
+          author_id: actor.actor_id,
+          kind: 'summary',
+          body: input.summary.trim(),
+          attachment_ids: artifactIds,
+          created_at: nowIso,
+        });
+      }
 
       if (!updatedRow) {
         throw versionConflictError(`Card '${card.id}' updated concurrently`, {
@@ -4389,6 +4882,10 @@ export class SqliteStore implements Store {
                pr_url = ?,
                completion_summary = ?,
                needs_agent_sync = 0,
+               waiting_for_human = 0,
+               question_text = NULL,
+               asked_at = NULL,
+               asked_by = NULL,
                started_at = COALESCE(started_at, ?),
                completed_at = ?,
                version = version + 1,
@@ -4405,6 +4902,18 @@ export class SqliteStore implements Store {
           card.id,
           card.version,
         ) as unknown as CardRow | undefined;
+
+      if (input.summary !== undefined && input.summary.trim().length > 0) {
+        this.insertTaskNoteRowInTx({
+          card_id: card.id,
+          author_type: actor.actor_type,
+          author_id: actor.actor_id,
+          kind: 'summary',
+          body: input.summary.trim(),
+          attachment_ids: submission.artifact_ids ?? [],
+          created_at: nowIso,
+        });
+      }
 
       if (!updatedCardRow) {
         throw versionConflictError(`Card '${card.id}' updated concurrently`, {
@@ -4647,16 +5156,24 @@ export class SqliteStore implements Store {
         };
       }
 
+      const nextStartedBy =
+        targetColumn === 'ready' || targetColumn === 'backlog'
+          ? null
+          : (card.started_by ?? null);
+
       const updatedRow = this.db
         .prepare(
           `UPDATE cards
            SET "column" = ?,
+               started_by = ?,
                version = version + 1,
                updated_at = ?
            WHERE id = ? AND version = ?
            RETURNING *`,
         )
-        .get(targetColumn, nowIso, card.id, card.version) as unknown as CardRow | undefined;
+        .get(targetColumn, nextStartedBy, nowIso, card.id, card.version) as unknown as
+        | CardRow
+        | undefined;
 
       if (!updatedRow) {
         throw versionConflictError(`Card '${card.id}' updated concurrently`, {
@@ -6246,5 +6763,1153 @@ export class SqliteStore implements Store {
     this.runInWriteTx(() => {
       this.db.prepare('DELETE FROM export_hashes WHERE rel_path = ?').run(relPath);
     });
+  }
+
+  // ==========================================================================
+  // Kanvas Groups, Proposals, Ask Interrupts & Task Notes (Migration 006)
+  // ==========================================================================
+
+  private insertTaskNoteRowInTx(params: {
+    id?: string | undefined;
+    card_id: string;
+    author_type: ActorContext['actor_type'];
+    author_id: string;
+    kind: TaskNoteKind;
+    body: string;
+    attachment_ids: readonly string[];
+    created_at: string;
+  }): TaskNote {
+    const noteId = params.id ?? createId('note');
+    const row = this.db
+      .prepare(
+        `INSERT INTO task_notes (
+           id, card_id, author_type, author_id, kind, body, attachment_ids_json, created_at, edited_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+         RETURNING *`,
+      )
+      .get(
+        noteId,
+        params.card_id,
+        params.author_type,
+        params.author_id,
+        params.kind,
+        params.body,
+        JSON.stringify(params.attachment_ids),
+        params.created_at,
+      ) as unknown as TaskNoteRow;
+    return mapTaskNoteRow(row);
+  }
+
+  private clearWaitingForHumanInTx(cardId: string, nowIso: string): void {
+    this.db
+      .prepare(
+        `UPDATE cards
+         SET waiting_for_human = 0,
+             question_text = NULL,
+             asked_at = NULL,
+             asked_by = NULL,
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ? AND waiting_for_human = 1`,
+      )
+      .run(nowIso, cardId);
+
+    const activeLease = this.getActiveLeaseSync(cardId);
+    const openSeg = this.getOpenWorkSegmentSync(cardId);
+    if (activeLease && openSeg?.kind === 'waiting_input') {
+      this.applyWorkStateTransitionInTx({
+        cardId,
+        agentId: activeLease.agent_id,
+        sessionId: activeLease.session_id,
+        leaseToken: activeLease.lease_token,
+        workState: 'working',
+        nowIso,
+        note: 'Human reply received',
+      });
+    }
+  }
+
+  async createGroup(
+    input: CreateGroupInput,
+    actor: ActorContext,
+  ): Promise<{ group: Group; event: EventRecord }> {
+    const cached = this.getIdempotencyHit<{ group: Group; event: EventRecord }>(
+      input.idempotency_key,
+      'create_group',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<{ group: Group; event: EventRecord }>(
+        input.idempotency_key,
+        'create_group',
+      );
+      if (txCached) {
+        return txCached;
+      }
+      const nowIso = this.nowIso();
+      const result = this.createGroupInTx(input, actor, nowIso);
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'create_group',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async getGroup(idOrPrefix: string): Promise<Group | null> {
+    const row = this.resolveGroupRowSync(idOrPrefix);
+    return row ? mapGroupRow(row) : null;
+  }
+
+  async listGroups(): Promise<Group[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM groups ORDER BY position ASC, id ASC')
+      .all() as unknown as GroupRow[];
+    return rows.map(mapGroupRow);
+  }
+
+  async updateGroup(
+    input: UpdateGroupInput,
+    actor: ActorContext,
+  ): Promise<{ group: Group; event: EventRecord }> {
+    const cached = this.getIdempotencyHit<{ group: Group; event: EventRecord }>(
+      input.idempotency_key,
+      'update_group',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<{ group: Group; event: EventRecord }>(
+        input.idempotency_key,
+        'update_group',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existingRow = this.db
+        .prepare('SELECT * FROM groups WHERE id = ?')
+        .get(input.id) as GroupRow | undefined;
+      if (!existingRow) {
+        throw notFoundError(`Group not found: ${input.id}`, { group_id: input.id });
+      }
+      const beforeGroup = mapGroupRow(existingRow);
+
+      let nextName = beforeGroup.name;
+      if (input.name !== undefined) {
+        const trimmed = input.name.trim();
+        if (trimmed.length === 0) {
+          throw validationError('Group name must be non-empty');
+        }
+        nextName = trimmed;
+      }
+
+      let nextPrefix = beforeGroup.prefix;
+      if (input.prefix !== undefined) {
+        const parsedPrefix = GroupPrefixSchema.safeParse(input.prefix);
+        if (!parsedPrefix.success) {
+          throw validationError(
+            parsedPrefix.error.issues[0]?.message ?? 'Invalid group prefix',
+            { prefix: input.prefix },
+          );
+        }
+        nextPrefix = parsedPrefix.data;
+        if (nextPrefix !== beforeGroup.prefix) {
+          const conflict = this.db
+            .prepare('SELECT id FROM groups WHERE UPPER(prefix) = UPPER(?) AND id <> ?')
+            .get(nextPrefix, beforeGroup.id) as { id: string } | undefined;
+          if (conflict) {
+            throw validationError(`Group prefix '${nextPrefix}' already exists`, {
+              prefix: nextPrefix,
+              existing_group_id: conflict.id,
+            });
+          }
+        }
+      }
+
+      const nextColor = input.color !== undefined ? input.color : beforeGroup.color;
+      const nextPosition = input.position ?? beforeGroup.position;
+      if (!Number.isInteger(nextPosition) || nextPosition < 0) {
+        throw validationError('Group position must be an integer >= 0', {
+          position: nextPosition,
+        });
+      }
+
+      const nowIso = this.nowIso();
+      const updatedRow = this.db
+        .prepare(
+          `UPDATE groups
+           SET name = ?, prefix = ?, color = ?, position = ?, updated_at = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(
+          nextName,
+          nextPrefix,
+          nextColor,
+          nextPosition,
+          nowIso,
+          beforeGroup.id,
+        ) as unknown as GroupRow;
+
+      if (nextPrefix !== beforeGroup.prefix) {
+        const groupCards = this.db
+          .prepare(
+            'SELECT id, display_seq FROM cards WHERE group_id = ? AND display_seq IS NOT NULL',
+          )
+          .all(beforeGroup.id) as Array<{ id: string; display_seq: number }>;
+        const updateDisplayIdStmt = this.db.prepare(
+          'UPDATE cards SET display_id = ?, updated_at = ? WHERE id = ?',
+        );
+        for (const c of groupCards) {
+          updateDisplayIdStmt.run(
+            formatDisplayId(nextPrefix, c.display_seq),
+            nowIso,
+            c.id,
+          );
+        }
+      }
+
+      const afterGroup = mapGroupRow(updatedRow);
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.GROUP_UPDATED,
+        entity_type: 'group',
+        entity_id: afterGroup.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(beforeGroup),
+        after_json: JSON.stringify(afterGroup),
+        payload_json: JSON.stringify({ group: afterGroup }),
+        created_at: nowIso,
+      });
+
+      const result = { group: afterGroup, event };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'update_group',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async reorderGroupCards(
+    input: ReorderGroupCardsInput,
+    actor: ActorContext,
+  ): Promise<{ cards: Card[]; event: EventRecord }> {
+    const cached = this.getIdempotencyHit<{ cards: Card[]; event: EventRecord }>(
+      input.idempotency_key,
+      'reorder_group_cards',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<{ cards: Card[]; event: EventRecord }>(
+        input.idempotency_key,
+        'reorder_group_cards',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      if (new Set(input.card_ids).size !== input.card_ids.length) {
+        throw validationError('card_ids must not contain duplicates');
+      }
+      if (input.group_id !== null) {
+        const groupRow = this.resolveGroupRowSync(input.group_id);
+        if (!groupRow) {
+          throw notFoundError(`Group not found: ${input.group_id}`, {
+            group_id: input.group_id,
+          });
+        }
+      }
+
+      const targetGroupId =
+        input.group_id === null
+          ? null
+          : this.resolveGroupRowSync(input.group_id)!.id;
+
+      for (const cardId of input.card_ids) {
+        const row = this.getCardRowOrThrowSync(cardId);
+        if (row.group_id !== targetGroupId) {
+          throw validationError(
+            `Card '${cardId}' belongs to group '${row.group_id ?? 'none'}', expected '${targetGroupId ?? 'none'}'`,
+            {
+              card_id: cardId,
+              actual_group_id: row.group_id,
+              expected_group_id: targetGroupId,
+            },
+          );
+        }
+      }
+
+      const allGroupRows = (
+        targetGroupId === null
+          ? this.db
+              .prepare(
+                'SELECT * FROM cards WHERE group_id IS NULL ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all()
+          : this.db
+              .prepare(
+                'SELECT * FROM cards WHERE group_id = ? ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all(targetGroupId)
+      ) as unknown as CardRow[];
+
+      const explicitSet = new Set(input.card_ids);
+      const remainingIds = allGroupRows
+        .map((r) => r.id)
+        .filter((id) => !explicitSet.has(id));
+      const finalOrder = [...input.card_ids, ...remainingIds];
+
+      const nowIso = this.nowIso();
+      const updateOrderStmt = this.db.prepare(
+        `UPDATE cards
+         SET manual_order = ?,
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ?`,
+      );
+      const byId = new Map(allGroupRows.map((r) => [r.id, r]));
+      for (let i = 0; i < finalOrder.length; i += 1) {
+        const id = finalOrder[i]!;
+        const existing = byId.get(id);
+        if (existing && existing.manual_order !== i) {
+          updateOrderStmt.run(i, nowIso, id);
+        }
+      }
+
+      const reorderedRows = (
+        targetGroupId === null
+          ? this.db
+              .prepare(
+                'SELECT * FROM cards WHERE group_id IS NULL ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all()
+          : this.db
+              .prepare(
+                'SELECT * FROM cards WHERE group_id = ? ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all(targetGroupId)
+      ) as unknown as CardRow[];
+      const cards = this.enrichCardsSync(reorderedRows.map(mapCardRow));
+
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.GROUP_UPDATED,
+        entity_type: targetGroupId !== null ? 'group' : 'board',
+        entity_id: targetGroupId ?? 'default',
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: null,
+        after_json: null,
+        payload_json: JSON.stringify({
+          action: 'reorder_group_cards',
+          group_id: targetGroupId,
+          card_ids: finalOrder,
+        }),
+        created_at: nowIso,
+      });
+
+      const result = { cards, event };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'reorder_group_cards',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async proposeTask(
+    input: ProposeTaskInput,
+    actor: ActorContext,
+  ): Promise<CreateCardResult> {
+    return this.createCard({ ...input, column: 'backlog' }, actor);
+  }
+
+  async batchPropose(
+    input: BatchProposeInput,
+    actor: ActorContext,
+  ): Promise<BatchProposeResult> {
+    const cached = this.getIdempotencyHit<BatchProposeResult>(
+      input.idempotency_key,
+      'batch_propose',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<BatchProposeResult>(
+        input.idempotency_key,
+        'batch_propose',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const nowIso = this.nowIso();
+      const createdGroups: Group[] = [];
+      const createdCards: Card[] = [];
+      const events: EventRecord[] = [];
+
+      for (const groupInput of input.groups ?? []) {
+        const res = this.createGroupInTx(groupInput, actor, nowIso);
+        createdGroups.push(res.group);
+        events.push(res.event);
+      }
+
+      for (const taskInput of input.tasks) {
+        const res = this.createCardInTx(
+          { ...taskInput, column: 'backlog' },
+          actor,
+          nowIso,
+        );
+        createdCards.push(res.card);
+        events.push(res.event);
+      }
+
+      const result: BatchProposeResult = {
+        groups: createdGroups,
+        cards: createdCards,
+        events,
+      };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'batch_propose',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  private approveProposalRowInTx(
+    existing: Card,
+    clearRequiresApproval: boolean,
+    actor: ActorContext,
+    nowIso: string,
+    idempotencyKey?: string,
+  ): UpdateCardResult {
+    if (existing.column !== 'backlog') {
+      throw policyDeniedError(
+        `Card '${existing.id}' in column '${existing.column}' is not a pending proposal ('backlog')`,
+        { card_id: existing.id, column: existing.column },
+      );
+    }
+
+    let nextMetadataJson = existing.metadata_json;
+    if (clearRequiresApproval) {
+      const meta = parseCardMetadataObject(existing.metadata_json);
+      if ('requires_approval' in meta) {
+        delete meta.requires_approval;
+        nextMetadataJson = JSON.stringify(meta);
+      }
+    }
+
+    const updatedRow = this.db
+      .prepare(
+        `UPDATE cards
+         SET "column" = 'ready',
+             metadata_json = ?,
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ? AND version = ?
+         RETURNING *`,
+      )
+      .get(nextMetadataJson, nowIso, existing.id, existing.version) as
+      | CardRow
+      | undefined;
+
+    if (!updatedRow) {
+      throw versionConflictError(`Card '${existing.id}' updated concurrently`, {
+        card_id: existing.id,
+      });
+    }
+
+    const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
+    const event = this.appendEventInTx({
+      event_type: EVENT_TYPES.PROPOSAL_APPROVED,
+      entity_type: 'card',
+      entity_id: afterCard.id,
+      actor,
+      idempotency_key: idempotencyKey ?? null,
+      before_json: JSON.stringify(existing),
+      after_json: JSON.stringify(afterCard),
+      payload_json: JSON.stringify({
+        from_column: 'backlog',
+        to_column: 'ready',
+        cleared_requires_approval: clearRequiresApproval,
+      }),
+      created_at: nowIso,
+    });
+
+    return { card: afterCard, event };
+  }
+
+  async approveProposal(
+    input: ApproveProposalInput,
+    actor: ActorContext,
+  ): Promise<UpdateCardResult> {
+    if (actor.actor_type !== 'user') {
+      throw policyDeniedError('Only a human user can approve proposed tasks', {
+        actor_type: actor.actor_type,
+        actor_id: actor.actor_id,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<UpdateCardResult>(
+      input.idempotency_key,
+      'approve_proposal',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<UpdateCardResult>(
+        input.idempotency_key,
+        'approve_proposal',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existing = this.getCardOrThrowSync(input.card_id);
+      if (
+        input.expected_version !== undefined &&
+        existing.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${existing.id}' version mismatch: expected ${input.expected_version}, actual ${existing.version}`,
+          {
+            card_id: existing.id,
+            expected_version: input.expected_version,
+            actual_version: existing.version,
+          },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      const result = this.approveProposalRowInTx(
+        existing,
+        input.clear_requires_approval === true,
+        actor,
+        nowIso,
+        input.idempotency_key,
+      );
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'approve_proposal',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async approveAllProposals(
+    input: ApproveAllProposalsInput | undefined,
+    actor: ActorContext,
+  ): Promise<{ cards: Card[]; count: number; events: EventRecord[] }> {
+    if (actor.actor_type !== 'user') {
+      throw policyDeniedError('Only a human user can approve proposed tasks', {
+        actor_type: actor.actor_type,
+        actor_id: actor.actor_id,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<{
+      cards: Card[];
+      count: number;
+      events: EventRecord[];
+    }>(input?.idempotency_key, 'approve_all_proposals');
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<{
+        cards: Card[];
+        count: number;
+        events: EventRecord[];
+      }>(input?.idempotency_key, 'approve_all_proposals');
+      if (txCached) {
+        return txCached;
+      }
+
+      let resolvedGroupId: string | undefined;
+      if (input?.group_id !== undefined) {
+        const groupRow = this.resolveGroupRowSync(input.group_id);
+        if (!groupRow) {
+          throw notFoundError(`Group not found: ${input.group_id}`, {
+            group_id: input.group_id,
+          });
+        }
+        resolvedGroupId = groupRow.id;
+      }
+
+      const proposalRows = (
+        resolvedGroupId !== undefined
+          ? this.db
+              .prepare(
+                'SELECT * FROM cards WHERE "column" = \'backlog\' AND group_id = ? ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all(resolvedGroupId)
+          : this.db
+              .prepare(
+                'SELECT * FROM cards WHERE "column" = \'backlog\' ORDER BY manual_order ASC, rank ASC, created_at ASC, id ASC',
+              )
+              .all()
+      ) as unknown as CardRow[];
+
+      const nowIso = this.nowIso();
+      const cards: Card[] = [];
+      const events: EventRecord[] = [];
+      const clearRequiresApproval = input?.clear_requires_approval === true;
+
+      for (const row of proposalRows) {
+        const existing = this.enrichCardSync(mapCardRow(row));
+        const res = this.approveProposalRowInTx(
+          existing,
+          clearRequiresApproval,
+          actor,
+          nowIso,
+        );
+        cards.push(res.card);
+        events.push(res.event);
+      }
+
+      const result = { cards, count: cards.length, events };
+      this.saveIdempotencyInTx(
+        input?.idempotency_key,
+        'approve_all_proposals',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async withdrawProposal(
+    input: WithdrawProposalInput,
+    actor: ActorContext,
+  ): Promise<{ withdrawn: true; card_id: string; event: EventRecord }> {
+    const cached = this.getIdempotencyHit<{
+      withdrawn: true;
+      card_id: string;
+      event: EventRecord;
+    }>(input.idempotency_key, 'withdraw_proposal');
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<{
+        withdrawn: true;
+        card_id: string;
+        event: EventRecord;
+      }>(input.idempotency_key, 'withdraw_proposal');
+      if (txCached) {
+        return txCached;
+      }
+
+      const existing = this.getCardOrThrowSync(input.card_id);
+      if (
+        input.expected_version !== undefined &&
+        existing.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${existing.id}' version mismatch: expected ${input.expected_version}, actual ${existing.version}`,
+          {
+            card_id: existing.id,
+            expected_version: input.expected_version,
+            actual_version: existing.version,
+          },
+        );
+      }
+
+      if (existing.column !== 'backlog') {
+        throw policyDeniedError(
+          `Card '${existing.id}' cannot be withdrawn after approval (column '${existing.column}')`,
+          { card_id: existing.id, column: existing.column },
+        );
+      }
+
+      const activeLease = this.getActiveLeaseSync(existing.id);
+      if (
+        (activeLease !== null || (existing.started_by !== null && existing.started_by !== undefined)) &&
+        actor.actor_type !== 'user'
+      ) {
+        throw policyDeniedError(
+          `Proposal '${existing.id}' has already been started or claimed and can only be withdrawn by a user`,
+          {
+            card_id: existing.id,
+            started_by: existing.started_by ?? null,
+            active_agent_id: activeLease?.agent_id ?? null,
+          },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      this.db
+        .prepare(
+          `UPDATE agents
+           SET status = 'idle', current_card_id = NULL, last_seen_at = ?
+           WHERE current_card_id = ?`,
+        )
+        .run(nowIso, existing.id);
+
+      const info = this.db
+        .prepare('DELETE FROM cards WHERE id = ? AND version = ?')
+        .run(existing.id, existing.version);
+      if (info.changes === 0) {
+        throw versionConflictError(
+          `Card '${existing.id}' updated or withdrawn concurrently`,
+          { card_id: existing.id },
+        );
+      }
+
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.PROPOSAL_WITHDRAWN,
+        entity_type: 'card',
+        entity_id: existing.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(existing),
+        after_json: null,
+        payload_json: JSON.stringify({ id: existing.id }),
+        created_at: nowIso,
+      });
+
+      const result: { withdrawn: true; card_id: string; event: EventRecord } = {
+        withdrawn: true,
+        card_id: existing.id,
+        event,
+      };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'withdraw_proposal',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async askHuman(
+    input: AskHumanInput,
+    actor: ActorContext,
+  ): Promise<AskHumanResult> {
+    const trimmedQuestion = input.question.trim();
+    if (trimmedQuestion.length === 0) {
+      throw validationError('Question must be non-empty', { card_id: input.card_id });
+    }
+
+    const cached = this.getIdempotencyHit<AskHumanResult>(
+      input.idempotency_key,
+      'ask_human',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<AskHumanResult>(
+        input.idempotency_key,
+        'ask_human',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existing = this.getCardOrThrowSync(input.card_id);
+      if (
+        input.expected_version !== undefined &&
+        existing.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${existing.id}' version mismatch: expected ${input.expected_version}, actual ${existing.version}`,
+          {
+            card_id: existing.id,
+            expected_version: input.expected_version,
+            actual_version: existing.version,
+          },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      if (input.lease_token !== undefined) {
+        this.validateActiveLeaseRowTokenSync(
+          existing.id,
+          input.lease_token,
+          actor.actor_id,
+          nowIso,
+        );
+      }
+
+      const attachmentIds = input.attachment_ids ?? [];
+      for (const artifactId of attachmentIds) {
+        this.ensureArtifactExistsSync(artifactId);
+      }
+
+      const askedBy = input.asked_by ?? actor.actor_id;
+      const updatedRow = this.db
+        .prepare(
+          `UPDATE cards
+           SET waiting_for_human = 1,
+               question_text = ?,
+               asked_at = ?,
+               asked_by = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND version = ?
+           RETURNING *`,
+        )
+        .get(
+          trimmedQuestion,
+          nowIso,
+          askedBy,
+          nowIso,
+          existing.id,
+          existing.version,
+        ) as unknown as CardRow | undefined;
+
+      if (!updatedRow) {
+        throw versionConflictError(`Card '${existing.id}' updated concurrently`, {
+          card_id: existing.id,
+        });
+      }
+
+      const note = this.insertTaskNoteRowInTx({
+        card_id: existing.id,
+        author_type: actor.actor_type,
+        author_id: askedBy,
+        kind: 'question',
+        body: trimmedQuestion,
+        attachment_ids: attachmentIds,
+        created_at: nowIso,
+      });
+
+      const activeLease = this.getActiveLeaseSync(existing.id);
+      if (activeLease) {
+        this.applyWorkStateTransitionInTx({
+          cardId: existing.id,
+          agentId: activeLease.agent_id,
+          sessionId: activeLease.session_id,
+          leaseToken: activeLease.lease_token,
+          workState: 'waiting_for_input',
+          nowIso,
+          note: trimmedQuestion,
+        });
+      }
+
+      const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
+      this.upsertAgentActivitySync(actor, { nowIso });
+
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.TASK_ASKED,
+        entity_type: 'card',
+        entity_id: existing.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(existing),
+        after_json: JSON.stringify(afterCard),
+        payload_json: JSON.stringify({
+          question: trimmedQuestion,
+          asked_by: askedBy,
+          asked_at: nowIso,
+          note_id: note.id,
+        }),
+        created_at: nowIso,
+      });
+
+      const result: AskHumanResult = { card: afterCard, note, event };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'ask_human',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async createTaskNote(
+    input: CreateTaskNoteInput,
+    actor: ActorContext,
+  ): Promise<CreateTaskNoteResult> {
+    const trimmedBody = input.body.trim();
+    if (trimmedBody.length === 0) {
+      throw validationError('Task note body must be non-empty', {
+        card_id: input.card_id,
+      });
+    }
+    const kind: TaskNoteKind = input.kind ?? 'note';
+    if (!TaskNoteKindSchema.safeParse(kind).success) {
+      throw validationError(`Invalid task note kind: ${String(kind)}`, { kind });
+    }
+
+    const cached = this.getIdempotencyHit<CreateTaskNoteResult>(
+      input.idempotency_key,
+      'create_task_note',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<CreateTaskNoteResult>(
+        input.idempotency_key,
+        'create_task_note',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existing = this.getCardOrThrowSync(input.card_id);
+      const nowIso = this.nowIso();
+      const attachmentIds = input.attachment_ids ?? [];
+      for (const artifactId of attachmentIds) {
+        this.ensureArtifactExistsSync(artifactId);
+      }
+
+      const note = this.insertTaskNoteRowInTx({
+        id: input.id,
+        card_id: existing.id,
+        author_type: actor.actor_type,
+        author_id: actor.actor_id,
+        kind,
+        body: trimmedBody,
+        attachment_ids: attachmentIds,
+        created_at: nowIso,
+      });
+
+      if (kind !== 'question' && existing.waiting_for_human) {
+        this.clearWaitingForHumanInTx(existing.id, nowIso);
+      }
+
+      const updatedCard = this.getCardOrThrowSync(existing.id);
+      this.upsertAgentActivitySync(actor, { nowIso });
+
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.TASK_NOTE_CREATED,
+        entity_type: 'task_note',
+        entity_id: note.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: null,
+        after_json: JSON.stringify(note),
+        payload_json: JSON.stringify({
+          card_id: existing.id,
+          kind: note.kind,
+          note,
+          cleared_waiting_for_human:
+            kind !== 'question' && existing.waiting_for_human === true,
+        }),
+        created_at: nowIso,
+      });
+
+      const result: CreateTaskNoteResult = {
+        note,
+        card: updatedCard,
+        event,
+      };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'create_task_note',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async updateTaskNote(
+    input: UpdateTaskNoteInput,
+    actor: ActorContext,
+  ): Promise<UpdateTaskNoteResult> {
+    const trimmedBody = input.body.trim();
+    if (trimmedBody.length === 0) {
+      throw validationError('Task note body must be non-empty', {
+        note_id: input.id,
+      });
+    }
+    if (input.kind !== undefined && !TaskNoteKindSchema.safeParse(input.kind).success) {
+      throw validationError(`Invalid task note kind: ${String(input.kind)}`, {
+        kind: input.kind,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<UpdateTaskNoteResult>(
+      input.idempotency_key,
+      'update_task_note',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<UpdateTaskNoteResult>(
+        input.idempotency_key,
+        'update_task_note',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existingRow = this.db
+        .prepare('SELECT * FROM task_notes WHERE id = ?')
+        .get(input.id) as TaskNoteRow | undefined;
+      if (!existingRow) {
+        throw notFoundError(`Task note not found: ${input.id}`, {
+          note_id: input.id,
+        });
+      }
+      const beforeNote = mapTaskNoteRow(existingRow);
+
+      if (actor.actor_type === 'agent' && beforeNote.author_type === 'user') {
+        throw policyDeniedError(
+          `Agent '${actor.actor_id}' cannot edit a human-authored task note`,
+          { note_id: beforeNote.id },
+        );
+      }
+
+      const attachmentIds = input.attachment_ids ?? beforeNote.attachment_ids;
+      for (const artifactId of attachmentIds) {
+        this.ensureArtifactExistsSync(artifactId);
+      }
+
+      const nowIso = this.nowIso();
+      const nextKind = input.kind ?? beforeNote.kind;
+      const updatedRow = this.db
+        .prepare(
+          `UPDATE task_notes
+           SET body = ?,
+               kind = ?,
+               attachment_ids_json = ?,
+               edited_at = ?
+           WHERE id = ?
+           RETURNING *`,
+        )
+        .get(
+          trimmedBody,
+          nextKind,
+          JSON.stringify(attachmentIds),
+          nowIso,
+          beforeNote.id,
+        ) as unknown as TaskNoteRow;
+
+      const afterNote = mapTaskNoteRow(updatedRow);
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.TASK_NOTE_UPDATED,
+        entity_type: 'task_note',
+        entity_id: afterNote.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(beforeNote),
+        after_json: JSON.stringify(afterNote),
+        payload_json: JSON.stringify({
+          card_id: afterNote.card_id,
+          note: afterNote,
+        }),
+        created_at: nowIso,
+      });
+
+      const result: UpdateTaskNoteResult = { note: afterNote, event };
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'update_task_note',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  async deleteTaskNote(
+    id: string,
+    actor: ActorContext,
+  ): Promise<DeleteTaskNoteResult> {
+    return this.runInWriteTx(() => {
+      const existingRow = this.db
+        .prepare('SELECT * FROM task_notes WHERE id = ?')
+        .get(id) as TaskNoteRow | undefined;
+      if (!existingRow) {
+        throw notFoundError(`Task note not found: ${id}`, { note_id: id });
+      }
+      const beforeNote = mapTaskNoteRow(existingRow);
+
+      if (actor.actor_type === 'agent' && beforeNote.author_type === 'user') {
+        throw policyDeniedError(
+          `Agent '${actor.actor_id}' cannot delete a human-authored task note`,
+          { note_id: beforeNote.id },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      this.db.prepare('DELETE FROM task_notes WHERE id = ?').run(beforeNote.id);
+
+      const event = this.appendEventInTx({
+        event_type: EVENT_TYPES.TASK_NOTE_DELETED,
+        entity_type: 'task_note',
+        entity_id: beforeNote.id,
+        actor,
+        before_json: JSON.stringify(beforeNote),
+        after_json: null,
+        payload_json: JSON.stringify({
+          id: beforeNote.id,
+          card_id: beforeNote.card_id,
+        }),
+        created_at: nowIso,
+      });
+
+      return {
+        deleted: true,
+        id: beforeNote.id,
+        card_id: beforeNote.card_id,
+        event,
+      };
+    });
+  }
+
+  async listTaskNotes(cardId: string, kind?: TaskNoteKind): Promise<TaskNote[]> {
+    this.getCardOrThrowSync(cardId);
+    const rows = (
+      kind !== undefined
+        ? this.db
+            .prepare(
+              'SELECT * FROM task_notes WHERE card_id = ? AND kind = ? ORDER BY created_at ASC, id ASC',
+            )
+            .all(cardId, kind)
+        : this.db
+            .prepare(
+              'SELECT * FROM task_notes WHERE card_id = ? ORDER BY created_at ASC, id ASC',
+            )
+            .all(cardId)
+    ) as unknown as TaskNoteRow[];
+    return rows.map(mapTaskNoteRow);
   }
 }

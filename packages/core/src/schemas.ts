@@ -14,6 +14,29 @@ export const CARD_COLUMNS = [
   'archived',
 ] as const;
 
+export const KANVAS_STATES = ['proposed', 'todo', 'doing', 'review', 'done'] as const;
+
+export const WORKFLOW_STATES = [
+  'proposed',
+  'todo',
+  'blocked',
+  'doing',
+  'review',
+  'done',
+  'archived',
+] as const;
+
+export const TASK_NOTE_KINDS = [
+  'note',
+  'question',
+  'change_request',
+  'plan',
+  'summary',
+  'system',
+] as const;
+
+export const YOLO_MODES = ['off', 'yolo', 'yolo_before'] as const;
+
 export const PRIORITIES = ['P0', 'P1', 'P2'] as const;
 
 export const SEMVER_BUMPS = ['none', 'patch', 'minor', 'major'] as const;
@@ -62,6 +85,8 @@ export const ENTITY_TYPES = [
   'agent',
   'board',
   'policy',
+  'group',
+  'task_note',
 ] as const;
 
 export const COMMENT_KINDS = ['note', 'question', 'blocker', 'review_note'] as const;
@@ -112,9 +137,21 @@ export const EVENT_TYPES = {
   BOARD_IMPORTED: 'board.imported',
   POLICY_COMPILED: 'policy.compiled',
   POLICY_DRIFT_DETECTED: 'policy.drift_detected',
+  GROUP_CREATED: 'group.created',
+  GROUP_UPDATED: 'group.updated',
+  TASK_ASKED: 'card.asked',
+  TASK_NOTE_CREATED: 'task_note.created',
+  TASK_NOTE_UPDATED: 'task_note.updated',
+  TASK_NOTE_DELETED: 'task_note.deleted',
+  PROPOSAL_APPROVED: 'card.proposal_approved',
+  PROPOSAL_WITHDRAWN: 'card.proposal_withdrawn',
 } as const;
 
 export const CardColumnSchema = z.enum(CARD_COLUMNS);
+export const KanvasStateSchema = z.enum(KANVAS_STATES);
+export const WorkflowStateSchema = z.enum(WORKFLOW_STATES);
+export const TaskNoteKindSchema = z.enum(TASK_NOTE_KINDS);
+export const YoloModeSchema = z.enum(YOLO_MODES);
 export const PrioritySchema = z.enum(PRIORITIES);
 export const SemverBumpSchema = z.enum(SEMVER_BUMPS);
 export const ActorTypeSchema = z.enum(ACTOR_TYPES);
@@ -204,6 +241,97 @@ export const JsonStringSchema = z.string().refine(
 
 export const NullableJsonStringSchema = JsonStringSchema.nullable();
 
+export const GroupPrefixSchema = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase())
+  .refine((value) => /^[A-Z0-9]{1,6}$/.test(value), {
+    message: 'Group prefix must be 1 to 6 uppercase alphanumeric characters',
+  });
+
+export const COLUMN_TO_KANVAS_STATE: Readonly<
+  Record<z.infer<typeof CardColumnSchema>, z.infer<typeof WorkflowStateSchema>>
+> = {
+  backlog: 'proposed',
+  ready: 'todo',
+  in_progress: 'doing',
+  review: 'review',
+  blocked: 'blocked',
+  done: 'done',
+  archived: 'archived',
+};
+
+export const KANVAS_STATE_TO_COLUMN: Readonly<
+  Record<z.infer<typeof WorkflowStateSchema>, z.infer<typeof CardColumnSchema>>
+> = {
+  proposed: 'backlog',
+  todo: 'ready',
+  blocked: 'blocked',
+  doing: 'in_progress',
+  review: 'review',
+  done: 'done',
+  archived: 'archived',
+};
+
+/**
+ * Map a Bates card column to its canonical Kanvas workflow state.
+ * When `derivedBlocked` is true for an active non-done/non-proposed column,
+ * returns `'blocked'`.
+ */
+export function columnToKanvasState(
+  column: z.infer<typeof CardColumnSchema>,
+  derivedBlocked = false,
+): z.infer<typeof WorkflowStateSchema> {
+  if (derivedBlocked && column === 'ready') {
+    return 'blocked';
+  }
+  return COLUMN_TO_KANVAS_STATE[column];
+}
+
+/**
+ * Map a canonical Kanvas state or Bates column alias back to a Bates CardColumn.
+ */
+export function kanvasStateToColumn(
+  state: z.infer<typeof WorkflowStateSchema> | z.infer<typeof CardColumnSchema>,
+): z.infer<typeof CardColumnSchema> {
+  if (state in KANVAS_STATE_TO_COLUMN) {
+    return KANVAS_STATE_TO_COLUMN[state as z.infer<typeof WorkflowStateSchema>];
+  }
+  return state as z.infer<typeof CardColumnSchema>;
+}
+
+/**
+ * Normalize either a Bates column name or a Kanvas workflow state string to a Bates CardColumn.
+ */
+export function normalizeCardColumn(value: string): z.infer<typeof CardColumnSchema> | null {
+  const colParsed = CardColumnSchema.safeParse(value);
+  if (colParsed.success) {
+    return colParsed.data;
+  }
+  const stateParsed = WorkflowStateSchema.safeParse(value);
+  if (stateParsed.success) {
+    return KANVAS_STATE_TO_COLUMN[stateParsed.data];
+  }
+  return null;
+}
+
+/**
+ * Format a deterministic Kanvas display ID from a group prefix and 1-based sequence number.
+ */
+export function formatDisplayId(prefix: string, seq: number): string {
+  return `${prefix.toUpperCase()}-${String(seq).padStart(2, '0')}`;
+}
+
+/**
+ * Compute whether a card is derived-blocked from its column or unresolved dependencies.
+ */
+export function computeDerivedBlocked(
+  column: z.infer<typeof CardColumnSchema>,
+  unresolvedDependencies: readonly string[],
+): boolean {
+  return column === 'blocked' || unresolvedDependencies.length > 0;
+}
+
 // ============================================================================
 // Actor & Core Domain Entity Schemas
 // ============================================================================
@@ -244,8 +372,42 @@ export const CardSchema = z.object({
   elapsed_ms: z.number().int().min(0).nullable().optional(),
   active_work_ms: z.number().int().min(0).optional(),
   waiting_ms: z.number().int().min(0).optional(),
+  group_id: NonEmptyStringSchema.nullable().optional(),
+  display_seq: z.number().int().min(1).nullable().optional(),
+  display_id: NonEmptyStringSchema.nullable().optional(),
+  waiting_for_human: z.boolean().optional(),
+  question_text: z.string().nullable().optional(),
+  asked_at: IsoTimestampSchema.nullable().optional(),
+  asked_by: NonEmptyStringSchema.nullable().optional(),
+  started_by: NonEmptyStringSchema.nullable().optional(),
+  manual_order: z.number().int().optional(),
+  yolo_mode: YoloModeSchema.optional(),
+  derived_blocked: z.boolean().optional(),
   created_at: IsoTimestampSchema,
   updated_at: IsoTimestampSchema,
+});
+
+export const GroupSchema = z.object({
+  id: NonEmptyStringSchema,
+  name: NonEmptyStringSchema,
+  prefix: GroupPrefixSchema,
+  color: NonEmptyStringSchema.nullable(),
+  position: z.number().int().min(0),
+  next_seq: z.number().int().min(1),
+  created_at: IsoTimestampSchema,
+  updated_at: IsoTimestampSchema,
+});
+
+export const TaskNoteSchema = z.object({
+  id: NonEmptyStringSchema,
+  card_id: NonEmptyStringSchema,
+  author_type: ActorTypeSchema,
+  author_id: NonEmptyStringSchema,
+  kind: TaskNoteKindSchema,
+  body: NonEmptyStringSchema,
+  attachment_ids: z.array(NonEmptyStringSchema),
+  created_at: IsoTimestampSchema,
+  edited_at: IsoTimestampSchema.nullable(),
 });
 
 export const CardWorkSegmentSchema = z.object({
@@ -579,6 +741,13 @@ export const BoardSnapshotCardSummarySchema = z.object({
   blocked_by: z.array(NonEmptyStringSchema),
   active_lease_agent_id: NonEmptyStringSchema.nullable(),
   review_verdict: ReviewVerdictSchema.optional(),
+  group_id: NonEmptyStringSchema.nullable().optional(),
+  display_id: NonEmptyStringSchema.nullable().optional(),
+  waiting_for_human: z.boolean().optional(),
+  started_by: NonEmptyStringSchema.nullable().optional(),
+  manual_order: z.number().int().optional(),
+  yolo_mode: YoloModeSchema.optional(),
+  derived_blocked: z.boolean().optional(),
 });
 
 export const ReviewDecisionSchema = z.object({
@@ -720,6 +889,7 @@ export const ClaimTaskInputBaseSchema = z.object({
   department: NonEmptyStringSchema.optional(),
   lease_ttl_seconds: z.number().int().min(30).max(86400).optional(),
   expected_version: z.number().int().min(1).optional(),
+  takeover: z.boolean().optional(),
   idempotency_key: NonEmptyStringSchema.optional(),
 });
 

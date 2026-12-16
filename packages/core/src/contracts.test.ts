@@ -146,6 +146,7 @@ describe('@bates/core migrations & SQLite STRICT WAL invariants', () => {
       expect(MIGRATIONS.map((m) => m.id)).toContain('003_agent_role_harness');
       expect(MIGRATIONS.map((m) => m.id)).toContain('004_timing_summary_gate');
       expect(MIGRATIONS.map((m) => m.id)).toContain('005_receipt_verification_tiers');
+      expect(MIGRATIONS.map((m) => m.id)).toContain('006_bates_kanvas_workflow');
       expect(VERIFICATION_MODES).toEqual([
         'verified',
         'verified_remote',
@@ -183,6 +184,7 @@ describe('@bates/core migrations & SQLite STRICT WAL invariants', () => {
         '003_agent_role_harness',
         '004_timing_summary_gate',
         '005_receipt_verification_tiers',
+        '006_bates_kanvas_workflow',
       ]);
 
       const fkRow = db.prepare('PRAGMA foreign_keys').get() as {

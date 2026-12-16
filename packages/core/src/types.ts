@@ -39,9 +39,11 @@ import type {
   ExportHashRecordSchema,
   GetPolicyInputSchema,
   GetPolicyOutputSchema,
+  GroupSchema,
   HeartbeatInputSchema,
   HeartbeatOutputSchema,
   IdempotencyRecordSchema,
+  KanvasStateSchema,
   LeaseSchema,
   LeaseStatusSchema,
   MCP_TOOL_NAMES,
@@ -74,13 +76,21 @@ import type {
   ReviewVerdictSchema,
   RoomZoneSchema,
   SemverBumpSchema,
+  TaskNoteKindSchema,
+  TaskNoteSchema,
   VerificationModeSchema,
   WorkMetricsFilterSchema,
   WorkMetricsOutputSchema,
   WorkStateSchema,
+  WorkflowStateSchema,
+  YoloModeSchema,
 } from './schemas.js';
 
 export type CardColumn = z.infer<typeof CardColumnSchema>;
+export type KanvasState = z.infer<typeof KanvasStateSchema>;
+export type WorkflowState = z.infer<typeof WorkflowStateSchema>;
+export type TaskNoteKind = z.infer<typeof TaskNoteKindSchema>;
+export type YoloMode = z.infer<typeof YoloModeSchema>;
 export type Priority = z.infer<typeof PrioritySchema>;
 export type SemverBump = z.infer<typeof SemverBumpSchema>;
 export type ActorType = z.infer<typeof ActorTypeSchema>;
@@ -101,6 +111,8 @@ export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
 export type ReviewDecision = z.infer<typeof ReviewDecisionSchema>;
 
 export type Card = z.infer<typeof CardSchema>;
+export type Group = z.infer<typeof GroupSchema>;
+export type TaskNote = z.infer<typeof TaskNoteSchema>;
 export type CardWorkSegment = z.infer<typeof CardWorkSegmentSchema>;
 export type CardWorkMetrics = z.infer<typeof CardWorkMetricsSchema>;
 export type WorkMetricsFilter = z.infer<typeof WorkMetricsFilterSchema>;
