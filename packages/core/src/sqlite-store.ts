@@ -195,6 +195,105 @@ const DEFAULT_IDLE_AGENT_SWEEPER_ACTOR: ActorContext = {
   actor_id: 'idle-agent-sweeper',
 };
 
+export interface DepartmentCapacity extends Department {
+  active_count: number;
+  at_capacity: boolean;
+}
+
+const DEFAULT_DEPARTMENT_HUES: Readonly<Record<string, string>> = {
+  core: '#2bb3a3',
+  qa: '#e0a63e',
+  art: '#e07a63',
+  sound: '#a394e8',
+  release: '#6fa8dc',
+};
+
+const FALLBACK_DEPARTMENT_HUE = '#6fa8dc';
+
+export function defaultDepartmentName(departmentId: string): string {
+  const cleaned = departmentId.trim();
+  if (!cleaned) return 'Department';
+  return cleaned
+    .split(/[-_\s]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ');
+}
+
+export function defaultDepartmentHue(departmentId: string): string {
+  return DEFAULT_DEPARTMENT_HUES[departmentId.trim().toLowerCase()] ?? FALLBACK_DEPARTMENT_HUE;
+}
+
+export function toDepartmentCapacity(
+  department: Department,
+  activeCount: number,
+): DepartmentCapacity {
+  return {
+    ...department,
+    active_count: activeCount,
+    at_capacity: department.wip_limit > 0 && activeCount >= department.wip_limit,
+  };
+}
+
+export async function computeDepartmentCapacities(
+  store: Store,
+): Promise<DepartmentCapacity[]> {
+  const maybeSqlite = store as Store & {
+    listDepartmentCapacities?: () => Promise<DepartmentCapacity[]>;
+  };
+  if (typeof maybeSqlite.listDepartmentCapacities === 'function') {
+    return maybeSqlite.listDepartmentCapacities();
+  }
+  const [departments, activeLeases, cards] = await Promise.all([
+    store.listDepartments(),
+    store.listLeases({ status: 'active' }),
+    store.listCards(),
+  ]);
+  const activeLeaseCardIds = new Set(activeLeases.map((lease) => lease.card_id));
+  const activeCardIdsByDept = new Map<string, Set<string>>();
+  for (const card of cards) {
+    if (!card.department) continue;
+    if (card.column !== 'in_progress' && !activeLeaseCardIds.has(card.id)) {
+      continue;
+    }
+    let deptCards = activeCardIdsByDept.get(card.department);
+    if (!deptCards) {
+      deptCards = new Set<string>();
+      activeCardIdsByDept.set(card.department, deptCards);
+    }
+    deptCards.add(card.id);
+  }
+  return departments.map((dept) =>
+    toDepartmentCapacity(dept, activeCardIdsByDept.get(dept.id)?.size ?? 0),
+  );
+}
+
+export async function upsertDepartmentLimit(
+  store: Store,
+  departmentId: string,
+  wipLimit: number,
+  actor: ActorContext,
+  overrides?: { name?: string | undefined; hue?: string | undefined },
+): Promise<{ department: Department; event: EventRecord }> {
+  const existing = await store.getDepartment(departmentId);
+  return store.upsertDepartment(
+    {
+      id: departmentId,
+      name: overrides?.name ?? existing?.name ?? defaultDepartmentName(departmentId),
+      hue: overrides?.hue ?? existing?.hue ?? defaultDepartmentHue(departmentId),
+      wip_limit: wipLimit,
+      ...(existing !== null
+        ? {
+            model_policy_json: existing.model_policy_json,
+            budget_cap_usd: existing.budget_cap_usd,
+            room_zone_json: existing.room_zone_json,
+          }
+        : {}),
+    },
+    actor,
+  );
+}
+
 function resolveIdleTtlSeconds(
   explicit: number | undefined,
   envVarName: string,
@@ -1905,6 +2004,20 @@ export class SqliteStore implements Store {
     return row.count;
   }
 
+  private countActiveWorkersByDepartmentSync(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT c.department AS department_id, COUNT(DISTINCT c.id) AS active_count
+         FROM cards c
+         LEFT JOIN leases l ON l.card_id = c.id AND l.status = 'active'
+         WHERE c.department IS NOT NULL
+           AND (l.id IS NOT NULL OR c."column" = 'in_progress')
+         GROUP BY c.department`,
+      )
+      .all() as Array<{ department_id: string; active_count: number }>;
+    return new Map(rows.map((row) => [row.department_id, row.active_count]));
+  }
+
   // Track display_name provenance in avatar_config_json.display_name_source ('agent' | 'operator').
   // Agent-supplied names persist only when unclaimed by an operator (source !== 'operator',
   // and existing display_name is either agent-sourced or still the raw agent_id default).
@@ -3308,8 +3421,8 @@ export class SqliteStore implements Store {
     if (input.department) {
       const dept = this.getDepartmentSync(input.department);
       if (dept) {
-        deptExceeded =
-          this.countActiveLeasesForDepartmentSync(dept.id) >= dept.wip_limit;
+        const deptActiveCount = this.countActiveLeasesForDepartmentSync(dept.id);
+        deptExceeded = dept.wip_limit > 0 && deptActiveCount >= dept.wip_limit;
       }
     }
 
@@ -3508,7 +3621,7 @@ export class SqliteStore implements Store {
             },
           );
         }
-        if (department && deptActiveCount >= department.wip_limit) {
+        if (department && department.wip_limit > 0 && deptActiveCount >= department.wip_limit) {
           throw wipLimitExceededError(
             `Department '${department.id}' reached WIP limit (${deptActiveCount}/${department.wip_limit})`,
             {
@@ -6397,7 +6510,7 @@ export class SqliteStore implements Store {
           input.id,
           input.name,
           input.hue,
-          input.wip_limit ?? existing?.wip_limit ?? 1,
+          input.wip_limit ?? existing?.wip_limit ?? 0,
           input.model_policy_json ?? existing?.model_policy_json ?? '{}',
           input.budget_cap_usd !== undefined
             ? input.budget_cap_usd
@@ -6431,6 +6544,15 @@ export class SqliteStore implements Store {
       .prepare('SELECT * FROM departments ORDER BY created_at ASC, id ASC')
       .all() as unknown as Department[];
     return rows.map(mapPlainObject);
+  }
+
+  async listDepartmentCapacities(): Promise<DepartmentCapacity[]> {
+    this.sweepExpiredLeasesIfNeededSync();
+    const departments = await this.listDepartments();
+    const activeCounts = this.countActiveWorkersByDepartmentSync();
+    return departments.map((dept) =>
+      toDepartmentCapacity(dept, activeCounts.get(dept.id) ?? 0),
+    );
   }
 
   async upsertAgent(

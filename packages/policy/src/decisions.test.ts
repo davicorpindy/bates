@@ -775,4 +775,130 @@ describe('conflict detector, decision lifecycle & admission engine', () => {
     });
     expect(completeResult.allowed).toBe(true);
   });
+
+  it('treats wip_limit=0 (department and agent-wip-limit) as unlimited while enforcing wip_limit >= 1', async () => {
+    await store.upsertDepartment(
+      {
+        id: 'core',
+        name: 'Core',
+        hue: '#2bb3a3',
+        wip_limit: 0,
+      },
+      USER_ACTOR,
+    );
+
+    await store.createCard(
+      { id: 'c_unlim_1', title: 'Unlimited 1', column: 'ready', department: 'core' },
+      USER_ACTOR,
+    );
+    await store.createCard(
+      { id: 'c_unlim_2', title: 'Unlimited 2', column: 'ready', department: 'core' },
+      USER_ACTOR,
+    );
+    await store.createCard(
+      { id: 'c_unlim_3', title: 'Unlimited 3', column: 'ready', department: 'core' },
+      USER_ACTOR,
+    );
+
+    // Unlimited department permits concurrent claims across distinct agents
+    await store.claimCard(
+      { card_id: 'c_unlim_1', agent_id: 'agent_1', session_id: 'sess_1' },
+      agentActor('agent_1', 'sess_1'),
+    );
+    await store.claimCard(
+      { card_id: 'c_unlim_2', agent_id: 'agent_2', session_id: 'sess_2' },
+      agentActor('agent_2', 'sess_2'),
+    );
+    await store.claimCard(
+      { card_id: 'c_unlim_3', agent_id: 'agent_3', session_id: 'sess_3' },
+      agentActor('agent_3', 'sess_3'),
+    );
+
+    // Direct evaluator check: agent_active_count=10 with agent-wip-limit=0 and dept wip_limit=0 is allowed
+    const card = await store.getCardOrThrow('c_unlim_1');
+    const dept = await store.getDepartment('core');
+    const nowIso = new Date().toISOString();
+    const makeActiveLimitDecision = (
+      id: string,
+      scope: 'global' | 'department',
+      scopeTarget: string | null,
+      ruleKey: string,
+      ruleValue: string,
+    ) => ({
+      id,
+      title: `Limit ${ruleKey}=${ruleValue}`,
+      rationale: 'Test WIP limit decision',
+      scope,
+      scope_target: scopeTarget,
+      status: 'active' as const,
+      rule_kind: 'limit',
+      rule_key: ruleKey,
+      rule_value: ruleValue,
+      conflicts_with_id: null,
+      review_after: null,
+      source_hash: null,
+      proposed_by_actor_type: 'user' as const,
+      proposed_by_actor_id: 'operator',
+      approved_by: 'operator',
+      approved_at: nowIso,
+      version: 1,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+
+    const unlimitedRes = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_1'),
+      card,
+      department: dept,
+      department_active_count: 100,
+      agent_active_count: 10,
+      active_decisions: [
+        makeActiveLimitDecision('dec_agent_unlim', 'global', null, 'agent-wip-limit', '0'),
+      ],
+    });
+    expect(unlimitedRes.allowed).toBe(true);
+
+    // Finite wip_limit >= 1 still enforces exact cap
+    const cappedDept = { ...dept!, wip_limit: 2 };
+    const underCap = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_new'),
+      card,
+      department: cappedDept,
+      department_active_count: 1,
+      agent_active_count: 0,
+      active_decisions: [],
+    });
+    expect(underCap.allowed).toBe(true);
+
+    const atCap = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_new'),
+      card,
+      department: cappedDept,
+      department_active_count: 2,
+      agent_active_count: 0,
+      active_decisions: [],
+    });
+    expect(atCap).toMatchObject({ allowed: false, code: 'WIP_LIMIT_EXCEEDED' });
+
+    // Positive wip-limit decision rule still caps an unlimited (0) department
+    const ruleCapped = await evaluator.evaluate({
+      action: 'claim_task',
+      actor: agentActor('agent_new'),
+      card,
+      department: dept,
+      department_active_count: 2,
+      agent_active_count: 0,
+      active_decisions: [
+        makeActiveLimitDecision('dec_dept_cap_2', 'department', 'core', 'wip-limit', '2'),
+      ],
+    });
+    expect(ruleCapped).toMatchObject({
+      allowed: false,
+      code: 'WIP_LIMIT_EXCEEDED',
+      violated_decision_ids: ['dec_dept_cap_2'],
+    });
+  });
 });

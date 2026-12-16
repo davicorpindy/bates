@@ -710,6 +710,7 @@ export class DefaultPolicyEvaluator implements PolicyEvaluator {
 
     if (
       ctx.agent_active_count !== undefined &&
+      effectiveAgentLimit > 0 &&
       ctx.agent_active_count >= effectiveAgentLimit
     ) {
       return {
@@ -735,7 +736,11 @@ export class DefaultPolicyEvaluator implements PolicyEvaluator {
     const deptRuleViolatedIds: string[] = [];
 
     if (parsedDeptRuleLimit !== null && deptWipRule) {
-      if (effectiveDeptLimit === null || parsedDeptRuleLimit <= effectiveDeptLimit) {
+      const ruleIsStricter =
+        effectiveDeptLimit === null ||
+        effectiveDeptLimit === 0 ||
+        (parsedDeptRuleLimit > 0 && parsedDeptRuleLimit <= effectiveDeptLimit);
+      if (ruleIsStricter) {
         effectiveDeptLimit = parsedDeptRuleLimit;
         deptRuleViolatedIds.push(deptWipRule.decision.id);
       }
@@ -744,6 +749,7 @@ export class DefaultPolicyEvaluator implements PolicyEvaluator {
     if (
       ctx.department_active_count !== undefined &&
       effectiveDeptLimit !== null &&
+      effectiveDeptLimit > 0 &&
       ctx.department_active_count >= effectiveDeptLimit
     ) {
       const deptLabel = ctx.department?.id ?? ctx.card.department ?? 'board';

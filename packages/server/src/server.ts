@@ -27,8 +27,10 @@ import {
   WorkMetricsFilterSchema,
   WorkflowStateSchema,
   YoloModeSchema,
+  computeDepartmentCapacities,
   errors,
   isBatesError,
+  upsertDepartmentLimit,
   type ActorContext,
   type BatchProposeInput,
   type BoardSnapshotInput,
@@ -38,6 +40,7 @@ import {
   type CreateGroupInput,
   type Decision,
   type DecisionStatus,
+  type DepartmentCapacity,
   type EntityType,
   type EventRecord,
   type FinishTaskInput,
@@ -471,6 +474,19 @@ const RenameProjectBodySchema = z.object({
 });
 
 const RetireAgentBodySchema = z.object({
+  actor: ActorContextSchema.optional(),
+});
+
+const UpdateDepartmentBodySchema = z.object({
+  wip_limit: z.number().int().min(0),
+  name: z.string().trim().min(1).max(120).optional(),
+  hue: z.string().trim().min(1).max(64).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const BulkUpdateDepartmentsBodySchema = z.object({
+  wip_limit: z.number().int().min(0),
+  department_ids: z.array(z.string().trim().min(1)).optional(),
   actor: ActorContextSchema.optional(),
 });
 
@@ -1809,13 +1825,89 @@ export function createBatesServer(
         requestUrl.searchParams.get('events_limit'),
         'events_limit',
       );
-      const recent = await fetchRecentEvents(ctx.store, { limit: eventsLimit });
+      const [recent, departments] = await Promise.all([
+        fetchRecentEvents(ctx.store, { limit: eventsLimit }),
+        computeDepartmentCapacities(ctx.store),
+      ]);
       sendJson(res, 200, {
         ...snapshot,
         groups,
         dependencies,
+        departments,
         recent_events: recent.events,
       });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/departments') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const departments = await computeDepartmentCapacities(ctx.store);
+      sendJson(res, 200, { departments });
+      return;
+    }
+
+    if (method === 'PATCH' && pathname === '/api/departments') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = BulkUpdateDepartmentsBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid bulk update departments payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const targetIds =
+        parsed.data.department_ids !== undefined
+          ? Array.from(new Set(parsed.data.department_ids))
+          : (await ctx.store.listDepartments()).map((d) => d.id);
+      const effectiveActor = parsed.data.actor ?? defaultActor;
+      const events: EventRecord[] = [];
+      for (const deptId of targetIds) {
+        const updated = await upsertDepartmentLimit(
+          ctx.store,
+          deptId,
+          parsed.data.wip_limit,
+          effectiveActor,
+        );
+        events.push(updated.event);
+      }
+      broadcastEventList(ctx, events);
+      const departments: DepartmentCapacity[] = await computeDepartmentCapacities(ctx.store);
+      sendJson(res, 200, { departments });
+      return;
+    }
+
+    const departmentByIdMatch = /^\/api\/departments\/([^/]+)$/.exec(pathname);
+    if (method === 'PATCH' && departmentByIdMatch && departmentByIdMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const departmentId = decodePathParam(departmentByIdMatch[1]).trim();
+      if (departmentId.length === 0) {
+        throw errors.validation('Department ID must be a non-empty string');
+      }
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = UpdateDepartmentBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid update department payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const { event } = await upsertDepartmentLimit(
+        ctx.store,
+        departmentId,
+        parsed.data.wip_limit,
+        parsed.data.actor ?? defaultActor,
+        {
+          name: parsed.data.name,
+          hue: parsed.data.hue,
+        },
+      );
+      ctx.sseHub.broadcast(event);
+      const departments: DepartmentCapacity[] = await computeDepartmentCapacities(ctx.store);
+      const department =
+        departments.find((d) => d.id === departmentId) ??
+        (await ctx.store.getDepartment(departmentId));
+      sendJson(res, 200, { department, departments });
       return;
     }
 

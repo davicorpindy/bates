@@ -16,7 +16,7 @@ import {
   kanvasStateToColumn,
   normalizeCardColumn,
 } from './schemas.js';
-import { SqliteStore } from './sqlite-store.js';
+import { SqliteStore, computeDepartmentCapacities } from './sqlite-store.js';
 import type { PolicyEvaluator, ReceiptVerifier } from './store.js';
 import type { ActorContext, ReceiptSubmission } from './types.js';
 
@@ -616,6 +616,104 @@ describe('SqliteStore', () => {
           agentActor('agent_y'),
         ),
       ).rejects.toMatchObject({ code: 'WIP_LIMIT_EXCEEDED' });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('treats wip_limit=0 as unlimited across agents, defaults upsertDepartment to 0, and computes DepartmentCapacity counts', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      const { department: coreDept } = await store.upsertDepartment(
+        { id: 'core', name: 'Core', hue: '#2bb3a3' },
+        USER_ACTOR,
+      );
+      expect(coreDept.wip_limit).toBe(0);
+
+      await store.upsertDepartment(
+        { id: 'qa', name: 'QA', hue: '#e0a63e', wip_limit: 1 },
+        USER_ACTOR,
+      );
+
+      await store.createCard(
+        { id: 'c_core_1', title: 'Core 1', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_core_2', title: 'Core 2', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_core_3', title: 'Core 3', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_qa_1', title: 'QA 1', column: 'ready', department: 'qa' },
+        USER_ACTOR,
+      );
+
+      // Multiple distinct agents can concurrently claim cards in an unlimited (wip_limit=0) department
+      await store.claimCard(
+        { card_id: 'c_core_1', agent_id: 'agent_a', session_id: 'sess_a' },
+        agentActor('agent_a'),
+      );
+      const nextForB = await store.nextTask({ agent_id: 'agent_b', department: 'core' });
+      expect(nextForB.wip_status.exceeded).toBe(false);
+
+      await store.claimCard(
+        { card_id: 'c_core_2', agent_id: 'agent_b', session_id: 'sess_b' },
+        agentActor('agent_b'),
+      );
+      await store.claimCard(
+        { card_id: 'c_core_3', agent_id: 'agent_c', session_id: 'sess_c' },
+        agentActor('agent_c'),
+      );
+
+      // Also verify an in_progress card without a lease is counted once and active+in_progress isn't double-counted
+      await store.claimCard(
+        { card_id: 'c_qa_1', agent_id: 'agent_qa', session_id: 'sess_qa' },
+        agentActor('agent_qa'),
+      );
+
+      const capacities = await store.listDepartmentCapacities();
+      expect(capacities).toEqual([
+        expect.objectContaining({
+          id: 'core',
+          wip_limit: 0,
+          active_count: 3,
+          at_capacity: false,
+        }),
+        expect.objectContaining({
+          id: 'qa',
+          wip_limit: 1,
+          active_count: 1,
+          at_capacity: true,
+        }),
+      ]);
+
+      expect(await computeDepartmentCapacities(store)).toEqual(capacities);
+
+      const nextQa = await store.nextTask({ agent_id: 'agent_qa_2', department: 'qa' });
+      expect(nextQa.wip_status.exceeded).toBe(true);
+
+      // Releasing c_core_1 drops core active_count to 2
+      const lease1 = await store.getActiveLease('c_core_1');
+      expect(lease1).not.toBeNull();
+      await store.releaseCard(
+        {
+          card_id: 'c_core_1',
+          agent_id: 'agent_a',
+          session_id: 'sess_a',
+          lease_token: lease1!.lease_token,
+        },
+        agentActor('agent_a'),
+      );
+      const afterRelease = await store.listDepartmentCapacities();
+      expect(afterRelease.find((d) => d.id === 'core')).toMatchObject({
+        wip_limit: 0,
+        active_count: 2,
+        at_capacity: false,
+      });
     } finally {
       await store.close();
     }

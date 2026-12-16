@@ -2925,4 +2925,117 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
       Buffer.byteLength(offProposeDesc, 'utf8'),
     );
   });
+
+  it('exposes departments (DepartmentCapacity[]) on board_snapshot and department_wip on next_task.wip_status', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+
+    await harness.store.upsertDepartment(
+      { id: 'core', name: 'Core', hue: '#2bb3a3', wip_limit: 0 },
+      OPERATOR_ACTOR,
+    );
+    await harness.store.upsertDepartment(
+      { id: 'qa', name: 'QA', hue: '#e0a63e', wip_limit: 1 },
+      OPERATOR_ACTOR,
+    );
+
+    await harness.store.createCard(
+      { id: 'c_core_1', title: 'Core 1', column: 'ready', department: 'core' },
+      OPERATOR_ACTOR,
+    );
+    await harness.store.createCard(
+      { id: 'c_qa_1', title: 'QA 1', column: 'ready', department: 'qa' },
+      OPERATOR_ACTOR,
+    );
+
+    await harness.client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_core_1',
+        agent_id: 'agent_core',
+        session_id: 'sess_core',
+        idempotency_key: 'idem_mcp_dept_1',
+      },
+    });
+    await harness.client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_qa_1',
+        agent_id: 'agent_qa',
+        session_id: 'sess_qa',
+        idempotency_key: 'idem_mcp_dept_2',
+      },
+    });
+
+    const snapshot = parseToolJson<{
+      departments: Array<{
+        id: string;
+        name: string;
+        wip_limit: number;
+        active_count: number;
+        at_capacity: boolean;
+      }>;
+    }>(await harness.client.callTool({ name: 'board_snapshot', arguments: {} }));
+
+    expect(snapshot.departments).toEqual([
+      expect.objectContaining({
+        id: 'core',
+        name: 'Core',
+        wip_limit: 0,
+        active_count: 1,
+        at_capacity: false,
+      }),
+      expect.objectContaining({
+        id: 'qa',
+        name: 'QA',
+        wip_limit: 1,
+        active_count: 1,
+        at_capacity: true,
+      }),
+    ]);
+
+    const nextAll = parseToolJson<{
+      wip_status: {
+        exceeded: boolean;
+        department_wip: Array<{
+          id: string;
+          name: string;
+          wip_limit: number;
+          active_count: number;
+          at_capacity: boolean;
+        }>;
+      };
+    }>(
+      await harness.client.callTool({
+        name: 'next_task',
+        arguments: { agent_id: 'agent_observer' },
+      }),
+    );
+    expect(nextAll.wip_status.department_wip).toEqual([
+      { id: 'core', name: 'Core', wip_limit: 0, active_count: 1, at_capacity: false },
+      { id: 'qa', name: 'QA', wip_limit: 1, active_count: 1, at_capacity: true },
+    ]);
+
+    const nextQa = parseToolJson<{
+      wip_status: {
+        exceeded: boolean;
+        department_wip: Array<{
+          id: string;
+          name: string;
+          wip_limit: number;
+          active_count: number;
+          at_capacity: boolean;
+        }>;
+      };
+    }>(
+      await harness.client.callTool({
+        name: 'next_task',
+        arguments: { agent_id: 'agent_observer', department: 'qa' },
+      }),
+    );
+    expect(nextQa.wip_status.exceeded).toBe(true);
+    expect(nextQa.wip_status.department_wip).toEqual([
+      { id: 'qa', name: 'QA', wip_limit: 1, active_count: 1, at_capacity: true },
+    ]);
+  });
 });

@@ -27,6 +27,7 @@ import {
   DefaultDagEngine,
   GitReceiptVerifier,
   SqliteStore,
+  computeDepartmentCapacities,
   inferProjectName,
   isBatesError,
   loadPathMappingsFromEnv,
@@ -37,6 +38,7 @@ import {
   resolveDefaultBatesStateDir,
   resolveProjectLocalPaths,
   resolveProjectsRegistryPath,
+  upsertDepartmentLimit,
   type ActorContext,
   type Decision,
   type GitReceiptVerifierOptions,
@@ -158,6 +160,7 @@ const HELP_TEXT = [
   '  import    Import exported board files, bates-board.json/kanvas.json, or --from-project-kanban',
   '  policy    Check, write, or preview compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
+  '  workers   list | set <department|all> <limit|unlimited>  Inspect or set department concurrency limits',
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bates projects',
   '  token     Print or rotate the local Bates bearer auth token',
@@ -1648,6 +1651,154 @@ async function runUpdateCommand(
   return result.exitCode;
 }
 
+async function runWorkers(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const [subcommand, ...rest] = args;
+  if (!subcommand || subcommand === '--help' || subcommand === '-h') {
+    stdout(
+      [
+        'Usage:',
+        '  b8s workers list [--db <path>] [--project <id>] [--json]',
+        '  b8s workers set <department|all> <limit|unlimited> [--db <path>] [--project <id>] [--json]',
+      ].join('\n'),
+    );
+    return 0;
+  }
+
+  if (subcommand !== 'list' && subcommand !== 'set') {
+    throw new Error(
+      `Unknown workers subcommand "${subcommand}". Expected "list" or "set".`,
+    );
+  }
+
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      db: { type: 'string' },
+      project: { type: 'string' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+
+  const dbPath = await resolvePolicyPreviewDbPath(
+    rest,
+    cwd,
+    values.db,
+    values.project,
+    '.',
+  );
+
+  const formatLimit = (limit: number): string =>
+    limit === 0 ? 'unlimited' : String(limit);
+
+  if (subcommand === 'list') {
+    if (positionals.length > 0) {
+      throw new Error(
+        `Unexpected positional arguments for workers list: ${positionals.join(' ')}`,
+      );
+    }
+    const store = openStore(dbPath);
+    try {
+      const departments = await computeDepartmentCapacities(store);
+      if (values.json) {
+        stdout(JSON.stringify({ departments }, null, 2));
+      } else if (departments.length === 0) {
+        stdout('No departments configured.');
+      } else {
+        for (const dept of departments) {
+          stdout(
+            `${dept.id} (${dept.name}): active=${String(dept.active_count)} limit=${formatLimit(dept.wip_limit)} at_capacity=${dept.at_capacity ? 'yes' : 'no'}`,
+          );
+        }
+      }
+      return 0;
+    } finally {
+      await store.close();
+    }
+  }
+
+  if (positionals.length !== 2) {
+    throw new Error(
+      'Usage: b8s workers set <department|all> <limit|unlimited> [--db <path>] [--project <id>] [--json]',
+    );
+  }
+  const target = positionals[0]!.trim();
+  const rawLimit = positionals[1]!.trim();
+  if (target.length === 0) {
+    throw new Error('Department target must be a non-empty string or "all"');
+  }
+  const normalizedLimit = rawLimit.toLowerCase();
+  let limit: number;
+  if (normalizedLimit === 'unlimited') {
+    limit = 0;
+  } else if (/^\d+$/.test(normalizedLimit)) {
+    const parsed = Number(normalizedLimit);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new Error(`Invalid worker limit "${rawLimit}"`);
+    }
+    limit = parsed;
+  } else {
+    throw new Error(
+      `Invalid worker limit "${rawLimit}": expected a non-negative integer (0 = unlimited) or "unlimited"`,
+    );
+  }
+
+  const store = openStore(dbPath);
+  try {
+    if (target.toLowerCase() === 'all') {
+      const existing = await store.listDepartments();
+      for (const dept of existing) {
+        await upsertDepartmentLimit(store, dept.id, limit, LOCAL_OPERATOR_ACTOR);
+      }
+      const departments = await computeDepartmentCapacities(store);
+      if (values.json) {
+        stdout(
+          JSON.stringify(
+            {
+              updated_count: existing.length,
+              wip_limit: limit,
+              departments,
+            },
+            null,
+            2,
+          ),
+        );
+      } else if (existing.length === 0) {
+        stdout('No departments configured.');
+      } else {
+        stdout(
+          `Updated ${String(existing.length)} department(s) to limit=${formatLimit(limit)}.`,
+        );
+        for (const dept of departments) {
+          stdout(
+            `  ${dept.id} (${dept.name}): active=${String(dept.active_count)} limit=${formatLimit(dept.wip_limit)} at_capacity=${dept.at_capacity ? 'yes' : 'no'}`,
+          );
+        }
+      }
+      return 0;
+    }
+
+    await upsertDepartmentLimit(store, target, limit, LOCAL_OPERATOR_ACTOR);
+    const departments = await computeDepartmentCapacities(store);
+    const department = departments.find((d) => d.id === target);
+    if (values.json) {
+      stdout(JSON.stringify({ department, departments }, null, 2));
+    } else if (department) {
+      stdout(
+        `Updated ${department.id} (${department.name}): active=${String(department.active_count)} limit=${formatLimit(department.wip_limit)} at_capacity=${department.at_capacity ? 'yes' : 'no'}`,
+      );
+    }
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
 async function runToken(
   args: string[],
   stdout: (line: string) => void,
@@ -1736,6 +1887,9 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runPolicy(rest, cwd, stdout, stderr);
       case 'status':
         return await runStatus(rest, cwd, stdout);
+      case 'workers':
+      case 'dept':
+        return await runWorkers(rest, cwd, stdout);
       case 'config':
         return await runConfig(rest, cwd, stdout);
       case 'projects':

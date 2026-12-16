@@ -7,12 +7,14 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import {
   DefaultDagEngine,
+  DepartmentSchema,
   GitReceiptVerifier,
   MCP_TOOL_NAMES,
   MCP_TOOL_SCHEMAS,
   ProjectEntrySchema,
   TaskNoteSchema,
   SqliteStore,
+  computeDepartmentCapacities,
   errors,
   inferProjectName,
   isBatesError,
@@ -183,13 +185,30 @@ const McpUpdateNoticeSchema = z.object({
   hint: z.string().min(1),
 });
 
+const DepartmentCapacitySchema = DepartmentSchema.extend({
+  active_count: z.number().int().min(0),
+  at_capacity: z.boolean(),
+});
+
+const DepartmentCapacitySummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  wip_limit: z.number().int().min(0),
+  active_count: z.number().int().min(0),
+  at_capacity: z.boolean(),
+});
+
 const BoardSnapshotToolOutputSchema = MCP_TOOL_SCHEMAS.board_snapshot.output.extend({
+  departments: z.array(DepartmentCapacitySchema).optional(),
   task_notes: z.array(TaskNoteSchema).optional(),
   _project: McpProjectIdentitySchema.optional(),
   _update: McpUpdateNoticeSchema.optional(),
 });
 
 const NextTaskToolOutputSchema = MCP_TOOL_SCHEMAS.next_task.output.extend({
+  wip_status: MCP_TOOL_SCHEMAS.next_task.output.shape.wip_status.extend({
+    department_wip: z.array(DepartmentCapacitySummarySchema).optional(),
+  }),
   _project: McpProjectIdentitySchema.optional(),
   _update: McpUpdateNoticeSchema.optional(),
 });
@@ -1201,13 +1220,21 @@ export function registerBatesTools(
       runTool(BoardSnapshotToolOutputSchema, async () => {
         const { project, notes_card_id, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
-        const snapshot = await resolved.store.getBoardSnapshot(toolArgs);
+        const [snapshot, departments] = await Promise.all([
+          resolved.store.getBoardSnapshot(toolArgs),
+          computeDepartmentCapacities(resolved.store),
+        ]);
+        const enrichedSnapshot = { ...snapshot, departments };
         if (notes_card_id) {
           if (!resolved.store.listTaskNotes) throw errors.validation('Task notes unavailable');
           const task_notes = await resolved.store.listTaskNotes(notes_card_id);
-          return attachReadMetadata({ ...snapshot, task_notes }, resolved.project, updateCachePath);
+          return attachReadMetadata(
+            { ...enrichedSnapshot, task_notes },
+            resolved.project,
+            updateCachePath,
+          );
         }
-        return attachReadMetadata(snapshot, resolved.project, updateCachePath);
+        return attachReadMetadata(enrichedSnapshot, resolved.project, updateCachePath);
       }),
   );
 
@@ -1225,8 +1252,31 @@ export function registerBatesTools(
       runTool(NextTaskToolOutputSchema, async () => {
         const { project, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
-        const result = await resolved.store.nextTask(toolArgs);
-        return attachReadMetadata(result, resolved.project, updateCachePath);
+        const [result, capacities] = await Promise.all([
+          resolved.store.nextTask(toolArgs),
+          computeDepartmentCapacities(resolved.store),
+        ]);
+        const scopedCapacities = toolArgs.department
+          ? capacities.filter((d) => d.id === toolArgs.department)
+          : capacities;
+        const department_wip = scopedCapacities.map((d) => ({
+          id: d.id,
+          name: d.name,
+          wip_limit: d.wip_limit,
+          active_count: d.active_count,
+          at_capacity: d.at_capacity,
+        }));
+        return attachReadMetadata(
+          {
+            ...result,
+            wip_status: {
+              ...result.wip_status,
+              department_wip,
+            },
+          },
+          resolved.project,
+          updateCachePath,
+        );
       }),
   );
 

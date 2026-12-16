@@ -1640,4 +1640,118 @@ describe('@bates/cli', () => {
       await store.close();
     }
   });
+
+  it('supports workers list/set (and dept alias) with numeric/unlimited limits, --json, and --project', async () => {
+    const workDir = await makeTempDir('bates-cli-workers-');
+    const projDir = path.join(workDir, 'workers-proj');
+    await fs.mkdir(projDir, { recursive: true });
+    const dbPath = path.join(projDir, '.bates', 'bates.db');
+
+    const initRes = await execCli(
+      ['init', '--dir', projDir, '--name', 'Workers CLI Board'],
+      projDir,
+    );
+    expect(initRes.code).toBe(0);
+
+    // Empty initial list
+    const emptyList = await execCli(['workers', 'list', '--db', dbPath], projDir);
+    expect(emptyList.code).toBe(0);
+    expect(emptyList.stdout.join('\n')).toContain('No departments configured.');
+
+    // Set core=1 and qa=unlimited (alias dept also works)
+    const setCore = await execCli(
+      ['workers', 'set', 'core', '1', '--db', dbPath, '--json'],
+      projDir,
+    );
+    expect(setCore.code).toBe(0);
+    const setCoreJson = JSON.parse(setCore.stdout.join('\n')) as {
+      department: { id: string; wip_limit: number; active_count: number; at_capacity: boolean };
+    };
+    expect(setCoreJson.department).toMatchObject({
+      id: 'core',
+      wip_limit: 1,
+      active_count: 0,
+      at_capacity: false,
+    });
+
+    const setQa = await execCli(
+      ['dept', 'set', 'qa', 'unlimited', '--db', dbPath],
+      projDir,
+    );
+    expect(setQa.code).toBe(0);
+    expect(setQa.stdout.join('\n')).toContain('limit=unlimited');
+
+    // Claim a card in core so active_count=1 and at_capacity=true
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    try {
+      await store.createCard(
+        { id: 'c_w1', title: 'Worker task', column: 'ready', department: 'core' },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+      await store.claimCard(
+        { card_id: 'c_w1', agent_id: 'w_agent', session_id: 'sess_w' },
+        { actor_type: 'agent', actor_id: 'w_agent', session_id: 'sess_w' },
+      );
+    } finally {
+      await store.close();
+    }
+
+    // List via --project and --json
+    const listJsonRes = await execCli(
+      ['workers', 'list', '--project', 'workers-proj', '--json'],
+      workDir,
+    );
+    expect(listJsonRes.code).toBe(0);
+    const listJson = JSON.parse(listJsonRes.stdout.join('\n')) as {
+      departments: Array<{
+        id: string;
+        wip_limit: number;
+        active_count: number;
+        at_capacity: boolean;
+      }>;
+    };
+    expect(listJson.departments.find((d) => d.id === 'core')).toMatchObject({
+      wip_limit: 1,
+      active_count: 1,
+      at_capacity: true,
+    });
+    expect(listJson.departments.find((d) => d.id === 'qa')).toMatchObject({
+      wip_limit: 0,
+      active_count: 0,
+      at_capacity: false,
+    });
+
+    // Bulk set all -> 3
+    const setAll = await execCli(
+      ['workers', 'set', 'all', '3', '--db', dbPath, '--json'],
+      workDir,
+    );
+    expect(setAll.code).toBe(0);
+    const setAllJson = JSON.parse(setAll.stdout.join('\n')) as {
+      updated_count: number;
+      wip_limit: number;
+      departments: Array<{ id: string; wip_limit: number; at_capacity: boolean }>;
+    };
+    expect(setAllJson.updated_count).toBe(2);
+    expect(setAllJson.wip_limit).toBe(3);
+    expect(setAllJson.departments.every((d) => d.wip_limit === 3 && !d.at_capacity)).toBe(true);
+
+    // Invalid limit fails cleanly
+    const badTextLimit = await execCli(
+      ['workers', 'set', 'core', 'abc', '--db', dbPath],
+      projDir,
+    );
+    expect(badTextLimit.code).toBe(1);
+    expect(badTextLimit.stderr.join('\n')).toContain('Invalid worker limit');
+
+    const badNegLimit = await execCli(
+      ['workers', 'set', 'core', '--db', dbPath, '--', '-1'],
+      projDir,
+    );
+    expect(badNegLimit.code).toBe(1);
+    expect(badNegLimit.stderr.join('\n')).toContain('Invalid worker limit');
+  });
 });

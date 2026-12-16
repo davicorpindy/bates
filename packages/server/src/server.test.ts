@@ -37,6 +37,7 @@ import {
   type CreateReleaseInput,
   type Decision,
   type Department,
+  type DepartmentCapacity,
   type EventRecord,
   type ExportHashRecord,
   type GetPolicyInput,
@@ -939,10 +940,36 @@ class MemoryServerStore implements Store {
   }
 
   async upsertDepartment(
-    _input: UpsertDepartmentInput,
-    _actor: ActorContext,
+    input: UpsertDepartmentInput,
+    actor: ActorContext,
   ): Promise<{ department: Department; event: EventRecord }> {
-    throw errors.validation('Not implemented in MemoryServerStore');
+    const existing = this.departments.get(input.id) ?? null;
+    const now = this.nowIso();
+    const department: Department = {
+      id: input.id,
+      name: input.name,
+      hue: input.hue,
+      wip_limit: input.wip_limit ?? existing?.wip_limit ?? 0,
+      model_policy_json: input.model_policy_json ?? existing?.model_policy_json ?? '{}',
+      budget_cap_usd:
+        input.budget_cap_usd !== undefined
+          ? input.budget_cap_usd
+          : (existing?.budget_cap_usd ?? null),
+      room_zone_json: input.room_zone_json ?? existing?.room_zone_json ?? '{}',
+      created_at: existing?.created_at ?? now,
+    };
+    this.departments.set(department.id, department);
+    const event = await this.appendEvent({
+      event_type: EVENT_TYPES.DEPARTMENT_UPSERTED,
+      entity_type: 'department',
+      entity_id: department.id,
+      actor,
+      before_json: existing ? JSON.stringify(existing) : null,
+      after_json: JSON.stringify(department),
+      payload_json: JSON.stringify({ id: department.id, wip_limit: department.wip_limit }),
+      created_at: now,
+    });
+    return { department, event };
   }
 
   async getDepartment(id: string): Promise<Department | null> {
@@ -4872,6 +4899,256 @@ describe('@bates/server', () => {
         headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
       });
       expect(expiredRes.statusCode).toBe(410);
+    });
+  });
+
+  describe('Department concurrency limits & capacity API (/api/departments, /api/board)', () => {
+    it('serves DepartmentCapacity on GET /api/board and GET /api/departments, and validates PATCH /api/departments/:id and PATCH /api/departments', async () => {
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-dept-api-'));
+      tempDirs.push(tempDir);
+      const dbPath = path.join(tempDir, 'bates.db');
+      const artifactsDir = path.join(tempDir, 'artifacts');
+      await fs.mkdir(artifactsDir, { recursive: true });
+
+      const sqliteStore = new SqliteStore(dbPath);
+      const token = 'dept-api-secret';
+      const server = createBatesServer({
+        store: sqliteStore,
+        artifactsDir,
+        bearerToken: token,
+        leaseSweepIntervalMs: 0,
+      });
+      const addr = await server.start();
+
+      try {
+        const actor: ActorContext = { actor_type: 'user', actor_id: 'operator' };
+        await sqliteStore.upsertDepartment(
+          {
+            id: 'core',
+            name: 'Core Engineering',
+            hue: '#2bb3a3',
+            wip_limit: 1,
+            model_policy_json: JSON.stringify({ allowed_models: ['flash'] }),
+            budget_cap_usd: 25,
+            room_zone_json: JSON.stringify({ x: 0, y: 0, width: 10, height: 8 }),
+          },
+          actor,
+        );
+        await sqliteStore.createCard(
+          { id: 'c_core_1', title: 'Core task', column: 'ready', department: 'core' },
+          actor,
+        );
+        await sqliteStore.claimCard(
+          {
+            card_id: 'c_core_1',
+            agent_id: 'worker_1',
+            session_id: 'sess_1',
+            agent_model: 'flash',
+          },
+          { actor_type: 'agent', actor_id: 'worker_1', session_id: 'sess_1', agent_model: 'flash' },
+        );
+
+        // 1. GET /api/board includes departments: DepartmentCapacity[]
+        const boardRes = await fetch(`${addr.url}/api/board`);
+        expect(boardRes.status).toBe(200);
+        const boardJson = (await boardRes.json()) as { departments: DepartmentCapacity[] };
+        expect(boardJson.departments).toEqual([
+          expect.objectContaining({
+            id: 'core',
+            name: 'Core Engineering',
+            wip_limit: 1,
+            active_count: 1,
+            at_capacity: true,
+          }),
+        ]);
+
+        // 2. GET /api/departments returns 200 { departments }
+        const listRes = await fetch(`${addr.url}/api/departments`);
+        expect(listRes.status).toBe(200);
+        const listJson = (await listRes.json()) as { departments: DepartmentCapacity[] };
+        expect(listJson.departments).toEqual(boardJson.departments);
+
+        // 3. Auth & Origin & Zod guards on PATCH /api/departments/:id
+        const unauthPatch = await fetch(`${addr.url}/api/departments/core`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ wip_limit: 0 }),
+        });
+        expect(unauthPatch.status).toBe(401);
+
+        const badOriginPatch = await sendRawRequest({
+          port: addr.port,
+          method: 'PATCH',
+          path: '/api/departments/core',
+          headers: {
+            Host: `127.0.0.1:${String(addr.port)}`,
+            Origin: 'https://evil.attacker',
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 0 }),
+        });
+        expect(badOriginPatch.statusCode).toBe(403);
+
+        const negativeRes = await fetch(`${addr.url}/api/departments/core`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: -1 }),
+        });
+        expect(negativeRes.status).toBe(400);
+        expect((await negativeRes.json()) as { error: { code: string } }).toMatchObject({
+          error: { code: 'VALIDATION_ERROR' },
+        });
+
+        const floatRes = await fetch(`${addr.url}/api/departments/core`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 1.5 }),
+        });
+        expect(floatRes.status).toBe(400);
+
+        // 4. PATCH /api/departments/:id preserves existing fields when omitted and sets unlimited (0)
+        const patchCoreRes = await fetch(`${addr.url}/api/departments/core`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 0 }),
+        });
+        expect(patchCoreRes.status).toBe(200);
+        const patchCoreJson = (await patchCoreRes.json()) as {
+          department: DepartmentCapacity;
+          departments: DepartmentCapacity[];
+        };
+        expect(patchCoreJson.department).toMatchObject({
+          id: 'core',
+          name: 'Core Engineering',
+          hue: '#2bb3a3',
+          wip_limit: 0,
+          budget_cap_usd: 25,
+          active_count: 1,
+          at_capacity: false,
+        });
+        expect(JSON.parse(patchCoreJson.department.model_policy_json)).toEqual({
+          allowed_models: ['flash'],
+        });
+
+        // 5. PATCH /api/departments/:id synthesizes title/hue defaults for unseeded department
+        const patchNewRes = await fetch(`${addr.url}/api/departments/qa_ops`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 3 }),
+        });
+        expect(patchNewRes.status).toBe(200);
+        const patchNewJson = (await patchNewRes.json()) as {
+          department: DepartmentCapacity;
+          departments: DepartmentCapacity[];
+        };
+        expect(patchNewJson.department).toMatchObject({
+          id: 'qa_ops',
+          name: 'Qa Ops',
+          wip_limit: 3,
+          active_count: 0,
+          at_capacity: false,
+        });
+        expect(patchNewJson.department.hue).toMatch(/^#[0-9a-f]{6}$/i);
+
+        // 6. PATCH /api/departments bulk-updates all existing departments
+        const bulkAllRes = await fetch(`${addr.url}/api/departments`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 1 }),
+        });
+        expect(bulkAllRes.status).toBe(200);
+        const bulkAllJson = (await bulkAllRes.json()) as { departments: DepartmentCapacity[] };
+        expect(bulkAllJson.departments).toHaveLength(2);
+        expect(bulkAllJson.departments.find((d) => d.id === 'core')).toMatchObject({
+          wip_limit: 1,
+          active_count: 1,
+          at_capacity: true,
+        });
+        expect(bulkAllJson.departments.find((d) => d.id === 'qa_ops')).toMatchObject({
+          wip_limit: 1,
+          active_count: 0,
+          at_capacity: false,
+        });
+
+        // 7. PATCH /api/departments with explicit department_ids creates/updates specified ones only
+        const bulkIdsRes = await fetch(`${addr.url}/api/departments`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: 5, department_ids: ['qa_ops', 'art'] }),
+        });
+        expect(bulkIdsRes.status).toBe(200);
+        const bulkIdsJson = (await bulkIdsRes.json()) as { departments: DepartmentCapacity[] };
+        expect(bulkIdsJson.departments.find((d) => d.id === 'core')?.wip_limit).toBe(1);
+        expect(bulkIdsJson.departments.find((d) => d.id === 'qa_ops')?.wip_limit).toBe(5);
+        expect(bulkIdsJson.departments.find((d) => d.id === 'art')).toMatchObject({
+          id: 'art',
+          name: 'Art',
+          hue: '#e07a63',
+          wip_limit: 5,
+          active_count: 0,
+          at_capacity: false,
+        });
+
+        // 8. Bulk validation rejects negative wip_limit
+        const badBulkRes = await fetch(`${addr.url}/api/departments`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ wip_limit: -2 }),
+        });
+        expect(badBulkRes.status).toBe(400);
+      } finally {
+        await server.stop();
+        await sqliteStore.close();
+      }
+    });
+
+    it('enforces requireAuthRead on GET /api/departments when enabled', async () => {
+      const store = new MemoryServerStore();
+      const server = createBatesServer({
+        store,
+        artifactsDir: '/tmp/bates-test-artifacts',
+        bearerToken: 'read-secret',
+        requireAuthRead: true,
+        leaseSweepIntervalMs: 0,
+      });
+      const addr = await server.start();
+
+      try {
+        const unauthRes = await fetch(`${addr.url}/api/departments`);
+        expect(unauthRes.status).toBe(401);
+
+        const authedRes = await fetch(`${addr.url}/api/departments`, {
+          headers: { Authorization: 'Bearer read-secret' },
+        });
+        expect(authedRes.status).toBe(200);
+        expect((await authedRes.json()) as { departments: DepartmentCapacity[] }).toEqual({
+          departments: [],
+        });
+      } finally {
+        await server.stop();
+      }
     });
   });
 });
