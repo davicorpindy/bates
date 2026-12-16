@@ -5,6 +5,7 @@ export interface MarkdownViewProps {
   className?: string | undefined;
   compact?: boolean | undefined;
   onToggleChecklistItem?: ((index: number, checked: boolean) => void) | undefined;
+  onOpenImage?: ((src: string, alt: string) => void) | undefined;
 }
 
 type TableAlign = 'left' | 'center' | 'right';
@@ -52,6 +53,20 @@ export function sanitizeMarkdownUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Validates Markdown image targets (`http:`, `https:`, or relative `/api/artifacts/...`).
+ */
+export function sanitizeMarkdownImageUrl(rawUrl: string): string | null {
+  const cleaned = rawUrl.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (cleaned.length === 0) {
+    return null;
+  }
+  if (cleaned.startsWith('/api/artifacts/') && !cleaned.includes('..')) {
+    return cleaned;
+  }
+  return sanitizeMarkdownUrl(cleaned);
 }
 
 function isWordChar(ch: string | undefined): boolean {
@@ -137,7 +152,11 @@ function parseMarkdownLinkAt(
   };
 }
 
-function parseInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+function parseInlineMarkdown(
+  text: string,
+  keyPrefix: string,
+  onOpenImage?: (src: string, alt: string) => void,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   let buffer = '';
   let tokenIndex = 0;
@@ -177,6 +196,66 @@ function parseInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
       }
     }
 
+    // Images: ![alt](url)
+    if (text[i] === '!' && text[i + 1] === '[') {
+      const link = parseMarkdownLinkAt(text, i + 1);
+      if (link) {
+        flushBuffer();
+        const safeImgUrl = sanitizeMarkdownImageUrl(link.url);
+        const imgKey = `${keyPrefix}-img-${String(tokenIndex++)}`;
+        const altText = link.label.trim() || 'Attached image';
+        if (safeImgUrl !== null) {
+          if (onOpenImage) {
+            nodes.push(
+              <button
+                key={imgKey}
+                type="button"
+                onClick={() => onOpenImage(safeImgUrl, altText)}
+                title={`Preview ${altText}`}
+                className="my-1 inline-flex items-center overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-0.5 transition-colors hover:border-[var(--bh-dept-core)]"
+              >
+                <img
+                  src={safeImgUrl}
+                  alt={altText}
+                  loading="lazy"
+                  className="max-h-36 max-w-56 rounded-xs object-contain"
+                />
+              </button>,
+            );
+          } else {
+            nodes.push(
+              <a
+                key={imgKey}
+                href={safeImgUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="my-1 inline-flex items-center overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-0.5 hover:border-[var(--bh-dept-core)]"
+              >
+                <img
+                  src={safeImgUrl}
+                  alt={altText}
+                  loading="lazy"
+                  className="max-h-36 max-w-56 rounded-xs object-contain"
+                />
+              </a>,
+            );
+          }
+        } else {
+          nodes.push(
+            <span
+              key={imgKey}
+              className="text-[var(--bh-text-muted)]"
+              title="Blocked unsafe image URL"
+            >
+              [{altText}]
+            </span>,
+          );
+        }
+        i = link.nextIndex;
+        continue;
+      }
+    }
+
     // Links: [label](url)
     if (text[i] === '[') {
       const link = parseMarkdownLinkAt(text, i);
@@ -184,7 +263,7 @@ function parseInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
         flushBuffer();
         const safeUrl = sanitizeMarkdownUrl(link.url);
         const linkKey = `${keyPrefix}-l-${String(tokenIndex++)}`;
-        const labelNodes = parseInlineMarkdown(link.label, linkKey);
+        const labelNodes = parseInlineMarkdown(link.label, linkKey, onOpenImage);
         if (safeUrl !== null) {
           nodes.push(
             <a
@@ -226,7 +305,7 @@ function parseInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
           const boldKey = `${keyPrefix}-b-${String(tokenIndex++)}`;
           nodes.push(
             <strong key={boldKey} className="font-semibold text-[var(--bh-text-primary)]">
-              {parseInlineMarkdown(text.slice(i + 2, end), boldKey)}
+              {parseInlineMarkdown(text.slice(i + 2, end), boldKey, onOpenImage)}
             </strong>,
           );
           i = end + 2;
@@ -270,7 +349,7 @@ function parseInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
           const emKey = `${keyPrefix}-i-${String(tokenIndex++)}`;
           nodes.push(
             <em key={emKey} className="italic text-[var(--bh-text-primary)]">
-              {parseInlineMarkdown(text.slice(i + 1, matchedEnd), emKey)}
+              {parseInlineMarkdown(text.slice(i + 1, matchedEnd), emKey, onOpenImage)}
             </em>,
           );
           i = matchedEnd + 1;
@@ -521,13 +600,14 @@ function renderMarkdownBlocks(
   keyPrefix: string,
   compact: boolean,
   onToggleChecklistItem?: (index: number, checked: boolean) => void,
+  onOpenImage?: (src: string, alt: string) => void,
 ): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-${String(index)}`;
 
     switch (block.type) {
       case 'heading': {
-        const content = parseInlineMarkdown(block.text, key);
+        const content = parseInlineMarkdown(block.text, key, onOpenImage);
         if (block.level === 1) {
           return (
             <h1
@@ -582,7 +662,7 @@ function renderMarkdownBlocks(
                 : 'text-sm leading-relaxed text-[var(--bh-text-secondary)]'
             }
           >
-            {parseInlineMarkdown(block.text, key)}
+            {parseInlineMarkdown(block.text, key, onOpenImage)}
           </p>
         );
 
@@ -615,7 +695,7 @@ function renderMarkdownBlocks(
             key={key}
             className="space-y-1.5 border-l-2 border-[var(--bh-dept-core)] bg-[var(--bh-bg-canvas)]/60 py-1.5 pl-3 pr-2 text-[var(--bh-text-secondary)]"
           >
-            {renderMarkdownBlocks(block.blocks, key, compact, onToggleChecklistItem)}
+            {renderMarkdownBlocks(block.blocks, key, compact, onToggleChecklistItem, onOpenImage)}
           </blockquote>
         );
 
@@ -655,12 +735,12 @@ function renderMarkdownBlocks(
                           : 'text-[var(--bh-text-secondary)]'
                       }
                     >
-                      {parseInlineMarkdown(item.text, itemKey)}
+                      {parseInlineMarkdown(item.text, itemKey, onOpenImage)}
                     </span>
                   </li>
                 );
               }
-              return <li key={itemKey}>{parseInlineMarkdown(item.text, itemKey)}</li>;
+              return <li key={itemKey}>{parseInlineMarkdown(item.text, itemKey, onOpenImage)}</li>;
             })}
           </ListTag>
         );
@@ -683,7 +763,7 @@ function renderMarkdownBlocks(
                         style={{ textAlign: align, fontFamily: 'var(--bh-font-mono)' }}
                         className="border-r border-[var(--bh-border-hairline)] px-2.5 py-1.5 font-medium last:border-r-0"
                       >
-                        {parseInlineMarkdown(header, `${key}-h-${String(colIdx)}`)}
+                        {parseInlineMarkdown(header, `${key}-h-${String(colIdx)}`, onOpenImage)}
                       </th>
                     );
                   })}
@@ -704,6 +784,7 @@ function renderMarkdownBlocks(
                           {parseInlineMarkdown(
                             cell,
                             `${key}-r-${String(rowIdx)}-c-${String(colIdx)}`,
+                            onOpenImage,
                           )}
                         </td>
                       );
@@ -727,6 +808,7 @@ export function MarkdownView({
   className,
   compact = false,
   onToggleChecklistItem,
+  onOpenImage,
 }: MarkdownViewProps) {
   const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = normalized.split('\n');
@@ -736,7 +818,7 @@ export function MarkdownView({
     <div
       className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} break-words ${className ?? ''}`.trim()}
     >
-      {renderMarkdownBlocks(blocks, 'md', compact, onToggleChecklistItem)}
+      {renderMarkdownBlocks(blocks, 'md', compact, onToggleChecklistItem, onOpenImage)}
     </div>
   );
 }

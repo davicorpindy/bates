@@ -783,13 +783,20 @@ export function verifySessionCookieHeader(
  */
 export function formatSessionCookieHeader(
   value: string,
-  options: { secure: boolean; maxAgeSeconds?: number | undefined },
+  options: {
+    secure: boolean;
+    maxAgeSeconds?: number | undefined;
+    path?: string | undefined;
+    sameSite?: 'Strict' | 'Lax' | undefined;
+  },
 ): string {
+  const cookiePath = options.path ?? '/api';
+  const sameSite = options.sameSite ?? 'Strict';
   const parts = [
     `${SESSION_COOKIE_NAME}=${value}`,
-    'Path=/api',
+    `Path=${cookiePath}`,
     'HttpOnly',
-    'SameSite=Strict',
+    `SameSite=${sameSite}`,
   ];
   if (options.secure) {
     parts.push('Secure');
@@ -825,7 +832,7 @@ export function requiresBearerAuth(
   if ((upperMethod === 'GET' || upperMethod === 'HEAD') && pathname === '/api/health') {
     return false;
   }
-  if (upperMethod === 'GET' && pathname === '/api/auth/local-token') {
+  if (upperMethod === 'GET' && (pathname === '/api/auth/local-token' || pathname === '/api/auth/qr')) {
     return false;
   }
   if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {

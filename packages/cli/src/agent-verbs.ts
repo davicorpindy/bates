@@ -22,7 +22,12 @@ import {
   type TaskNoteKind,
 } from '@bates/core';
 import { DefaultPolicyEvaluator } from '@bates/policy';
-import { ArtifactStorage, DEFAULT_MAX_ARTIFACT_BYTES } from '@bates/server';
+import {
+  ArtifactStorage,
+  DEFAULT_MAX_ARTIFACT_BYTES,
+  detectRasterImageType,
+  looksLikeSvg,
+} from '@bates/server';
 import { resolveWorkspaceDbPath } from './ensure-ui.js';
 
 const execFileAsync = promisify(execFile);
@@ -229,50 +234,6 @@ function parseIntegerArg(raw: string, flagName: string, minValue: number): numbe
     throw new Error(`Option ${flagName} must be an integer >= ${String(minValue)}`);
   }
   return value;
-}
-
-function detectRasterImageMime(bytes: Buffer): { ext: string; mime: string } | null {
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return { ext: 'png', mime: 'image/png' };
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return { ext: 'jpg', mime: 'image/jpeg' };
-  }
-  if (bytes.length >= 6) {
-    const header6 = bytes.subarray(0, 6).toString('ascii');
-    if (header6 === 'GIF87a' || header6 === 'GIF89a') {
-      return { ext: 'gif', mime: 'image/gif' };
-    }
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return { ext: 'webp', mime: 'image/webp' };
-  }
-  return null;
-}
-
-function looksLikeSvgContent(bytes: Buffer): boolean {
-  const head = bytes.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
-  if (head.startsWith('<svg')) {
-    return true;
-  }
-  if (head.startsWith('<?xml') && head.includes('<svg')) {
-    return true;
-  }
-  return false;
 }
 
 async function isDirectoryOnDisk(targetPath: string): Promise<boolean> {
@@ -1490,11 +1451,11 @@ export async function runAttach(args: string[], io: AgentVerbIo): Promise<number
 
   const bytes = await fs.readFile(filePath);
   const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.svg' || looksLikeSvgContent(bytes)) {
+  if (ext === '.svg' || looksLikeSvg(bytes)) {
     throw new Error('SVG attachments are rejected for security; attach PNG, JPEG, GIF, WebP, or non-script files');
   }
 
-  const raster = detectRasterImageMime(bytes);
+  const raster = detectRasterImageType(bytes);
   if (IMAGE_EXTENSIONS.has(ext) && raster === null) {
     throw new Error(`Invalid image magic bytes for ${path.basename(filePath)} (${ext})`);
   }

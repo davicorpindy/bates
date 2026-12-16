@@ -17,6 +17,7 @@ import {
   KeyRound,
   Moon,
   Plus,
+  QrCode,
   Radio,
   Redo2,
   RefreshCw,
@@ -38,8 +39,10 @@ import {
   type HealthHostedInfo,
   type HealthStatusResponse,
   type HealthStatusUpdate,
+  type InboxItem,
   type OpsBoardColumn,
   type OpsBoardState,
+  type ProjectSummary,
   addCardDependency,
   applySseEventToSnapshot,
   approveAllProposals,
@@ -54,6 +57,7 @@ import {
   createDemoBoardData,
   extractMetaBearerToken,
   fetchCardReceipts,
+  fetchCrossBoardInbox,
   fetchHealthStatus,
   fetchOpsBoardState,
   fetchProjects,
@@ -73,6 +77,7 @@ import {
   setYoloMode,
   submitCardReview,
   subscribeToBoardEvents,
+  subscribeToInboxEvents,
   switchProjectOnServer,
   withdrawProposal,
 } from './api/client.js';
@@ -87,9 +92,11 @@ import {
   formatDecisionAlertToast,
 } from './components/GovernanceBanner.js';
 import { GraphView } from './components/GraphView.js';
+import { InboxBell } from './components/InboxBell.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ProjectManagerModal } from './components/ProjectManagerModal.js';
+import { QrModal } from './components/QrModal.js';
 import { ReleaseTrain } from './components/ReleaseTrain.js';
 import { SetupGuideModal } from './components/SetupGuideModal.js';
 import { TaskDrawer } from './components/TaskDrawer.js';
@@ -112,6 +119,28 @@ import { UNDO_LIMIT, useUndoStack } from './hooks/useUndoStack.js';
 
 export type ActiveView = 'graph' | 'board' | 'studio' | 'decisions' | 'releases';
 export type ThemeMode = 'dark' | 'light';
+
+/**
+ * Cycles to the previous or next registered project ID (`Shift+ArrowLeft` / `Shift+ArrowRight`).
+ */
+export function getAdjacentProjectId(
+  projects: ReadonlyArray<Pick<ProjectSummary, 'id'>>,
+  activeProjectId: string | null,
+  direction: 'prev' | 'next',
+): string | null {
+  if (projects.length <= 1) {
+    return null;
+  }
+  const currentIndex = activeProjectId
+    ? projects.findIndex((p) => p.id === activeProjectId)
+    : -1;
+  if (currentIndex === -1) {
+    return projects[0]?.id ?? null;
+  }
+  const delta = direction === 'next' ? 1 : -1;
+  const nextIndex = (currentIndex + delta + projects.length) % projects.length;
+  return projects[nextIndex]?.id ?? null;
+}
 
 export const STORAGE_ACTIVE_VIEW = 'bates.activeView';
 export const STORAGE_THEME = 'bates.theme';
@@ -360,7 +389,11 @@ export function App() {
 
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
+  const [showQrModal, setShowQrModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [inboxLoading, setInboxLoading] = useState<boolean>(false);
+  const pendingOpenCardIdRef = useRef<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [hostedMode, setHostedMode] = useState<HealthHostedInfo | null>(null);
   const [workspaceReloadSeq, setWorkspaceReloadSeq] = useState<number>(0);
@@ -876,7 +909,8 @@ export function App() {
     selectedCardId !== null ||
     showNewCardModal ||
     showProjectManagerModal ||
-    showAuthModal;
+    showAuthModal ||
+    showQrModal;
   const autoReloadScheduled =
     updateMismatch && !hasBlockingEditModal && !autoReloadCancelled;
 
@@ -1022,6 +1056,93 @@ export function App() {
     },
     [boardState.cards, handleSelectCard],
   );
+
+  const refreshInbox = useCallback(async () => {
+    if (connectionMode === 'preview') {
+      return;
+    }
+    setInboxLoading(true);
+    try {
+      const res = await fetchCrossBoardInbox(apiBaseUrl, authTokenRef.current);
+      setInboxItems(res.items);
+    } catch {
+      // Best-effort inbox fetch
+    } finally {
+      setInboxLoading(false);
+    }
+  }, [apiBaseUrl, connectionMode]);
+
+  useEffect(() => {
+    if (connectionMode === 'preview') {
+      setInboxItems([]);
+      return;
+    }
+    void refreshInbox();
+    const unsubscribe = subscribeToInboxEvents({
+      baseUrl: apiBaseUrl,
+      onCrossBoardEvent: (evt) => {
+        const label = evt.display_id ?? evt.card_id;
+        if (evt.kind === 'agent_asked') {
+          showToast(
+            'info',
+            `Waiting for you (${evt.project_name}): ${label} — ${evt.question_text ?? evt.title ?? 'Question'}`,
+          );
+        } else if (evt.kind === 'task_finished' && evt.column === 'review') {
+          showToast(
+            'info',
+            `Ready for review (${evt.project_name}): ${label}${evt.title ? ` — ${evt.title}` : ''}`,
+          );
+        } else if (evt.kind === 'proposal_created') {
+          showToast(
+            'info',
+            `New proposal (${evt.project_name}): ${label}${evt.title ? ` — ${evt.title}` : ''}`,
+          );
+        }
+        void refreshInbox();
+      },
+      onInboxUpdate: () => {
+        void refreshInbox();
+      },
+      onProjectEvent: () => {
+        void refreshInbox();
+      },
+    });
+    return () => unsubscribe();
+  }, [apiBaseUrl, connectionMode, refreshInbox, showToast]);
+
+  const handleSwitchProjectRef = useRef<((nextProjectId: string) => Promise<void>) | null>(null);
+
+  const handleSelectInboxItem = useCallback(
+    (item: InboxItem) => {
+      if (activeView !== 'graph' && activeView !== 'board') {
+        setActiveView('board');
+      }
+      if (item.project_id === activeProjectId || !activeProjectId) {
+        const found = boardState.cards.find((c) => c.id === item.card_id);
+        if (found) {
+          handleSelectCard(found);
+        } else {
+          setSelectedCardId(item.card_id);
+        }
+        return;
+      }
+      pendingOpenCardIdRef.current = item.card_id;
+      void handleSwitchProjectRef.current?.(item.project_id);
+    },
+    [activeProjectId, activeView, boardState.cards, handleSelectCard],
+  );
+
+  useEffect(() => {
+    const pendingCardId = pendingOpenCardIdRef.current;
+    if (!pendingCardId) {
+      return;
+    }
+    const found = boardState.cards.find((c) => c.id === pendingCardId);
+    if (found) {
+      pendingOpenCardIdRef.current = null;
+      handleSelectCard(found);
+    }
+  }, [boardState.cards, handleSelectCard]);
 
   const handleToggleMultiSelect = useCallback(
     (card: BoardCardView, additive: boolean, range: boolean) => {
@@ -1787,6 +1908,19 @@ export function App() {
         return;
       }
 
+      if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        const nextProjectId = getAdjacentProjectId(
+          projects,
+          activeProjectId,
+          event.key === 'ArrowLeft' ? 'prev' : 'next',
+        );
+        if (nextProjectId) {
+          event.preventDefault();
+          void handleSwitchProjectRef.current?.(nextProjectId);
+        }
+        return;
+      }
+
       if (event.key === '1' || event.key === 'g' || event.key === 'G') {
         setActiveView('graph');
       } else if (event.key === '2' || event.key === 'b' || event.key === 'B') {
@@ -1882,6 +2016,7 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeProjectId,
     activeView,
     boardState.cards,
     departmentFilter,
@@ -1893,6 +2028,7 @@ export function App() {
     handleStartTask,
     multiSelectedIds,
     priorityFilter,
+    projects,
     searchQuery,
     selectedCardId,
     showShortcutsModal,
@@ -2035,6 +2171,8 @@ export function App() {
       showToast,
     ],
   );
+
+  handleSwitchProjectRef.current = handleSwitchProject;
 
   const handleProjectsChanged = useCallback(
     async (preferredActiveId?: string | null) => {
@@ -2643,6 +2781,25 @@ export function App() {
               </span>
             )}
 
+            <InboxBell
+              items={inboxItems}
+              loading={inboxLoading}
+              onSelectItem={handleSelectInboxItem}
+              onRefresh={() => void refreshInbox()}
+            />
+
+            <button
+              type="button"
+              data-testid="mobile-qr-button"
+              onClick={() => setShowQrModal(true)}
+              disabled={connectionMode === 'preview'}
+              title="Open single-use Mobile QR login handoff"
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
+            >
+              <QrCode className="h-3.5 w-3.5 text-[#2bb3a3]" />
+              Mobile QR
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -3164,6 +3321,7 @@ export function App() {
               <div><kbd className="rounded border px-1">A</kbd> / <kbd className="rounded border px-1">S</kbd> Approve / Start</div>
               <div><kbd className="rounded border px-1">D</kbd> / <kbd className="rounded border px-1">P</kbd> Mark Done / Pause</div>
               <div><kbd className="rounded border px-1">N</kbd> / <kbd className="rounded border px-1">/</kbd> New card / Filter</div>
+              <div><kbd className="rounded border px-1">Shift+←</kbd> / <kbd className="rounded border px-1">Shift+→</kbd> Switch board</div>
               <div><kbd className="rounded border px-1">Ctrl/Cmd+Z</kbd> Undo</div>
             </div>
           </div>
@@ -3190,6 +3348,14 @@ export function App() {
           serverUrl={resolvedServerUrl}
           activeProjectPath={activeProject?.repo_path ?? null}
           isHosted={Boolean(hostedMode?.non_loopback)}
+        />
+      )}
+
+      {showQrModal && (
+        <QrModal
+          apiBaseUrl={apiBaseUrl}
+          executeWithAuthRecovery={executeWithAuthRecovery}
+          onClose={() => setShowQrModal(false)}
         />
       )}
 

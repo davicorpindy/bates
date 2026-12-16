@@ -12,6 +12,7 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "baseUrl": ".",
     "paths": {
+      "@bates/core/qr": ["./packages/core/src/qr.ts"],
       "@bates/core": ["./packages/core/src/index.ts"],
       "@bates/graph": ["./packages/graph/src/index.ts"],
       "@bates/export": ["./packages/export/src/index.ts"],

@@ -326,6 +326,77 @@ export interface RemoveProjectResponse {
   registry: ProjectsRegistry;
 }
 
+export interface CloseProjectResponse {
+  closed_project: ProjectEntry;
+  active_project_id: string | null;
+  db_preserved: boolean;
+  registry: ProjectsRegistry;
+}
+
+export type InboxAttentionType = 'waiting_for_human' | 'review' | 'proposed';
+
+export interface InboxItem {
+  project_id: string;
+  project_name: string;
+  card_id: string;
+  display_id: string | null;
+  title: string;
+  column: CardColumn;
+  priority: Priority;
+  attention_type: InboxAttentionType;
+  question_text: string | null;
+  asked_at: string | null;
+  asked_by: string | null;
+  started_by: string | null;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface InboxResponse {
+  items: InboxItem[];
+  counts: {
+    total: number;
+    waiting_for_human: number;
+    review: number;
+    proposed: number;
+  };
+  projects_scanned: number;
+}
+
+export interface CrossBoardInboxEventPayload {
+  kind: 'proposal_created' | 'task_started' | 'task_finished' | 'agent_asked' | string;
+  project_id: string;
+  project_name: string;
+  card_id: string;
+  display_id: string | null;
+  title: string | null;
+  column: string | null;
+  question_text: string | null;
+  started_by: string | null;
+  actor_id: string;
+  event_type: string;
+  seq: number;
+  created_at: string;
+  event: EventRecord;
+}
+
+export interface QrHandoffResponse {
+  url: string;
+  expires_at: string;
+  host: string;
+}
+
+export interface UploadArtifactPayload {
+  card_id: string;
+  agent_id?: string | undefined;
+  kind?: string | undefined;
+  mime_type: string;
+  label?: string | undefined;
+  content_base64: string;
+  idempotency_key?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
 export interface ProjectDetailsResponse {
   project: ProjectEntry;
   is_active: boolean;
@@ -2319,6 +2390,7 @@ async function fetchJson<T>(
 
   const response = await fetch(url, {
     ...init,
+    credentials: init.credentials ?? 'include',
     headers,
   });
 
@@ -2589,6 +2661,46 @@ export async function removeProjectOnServer(
   );
 }
 
+export async function closeProjectOnServer(
+  baseUrl: string,
+  projectId: string,
+  token: string,
+): Promise<CloseProjectResponse> {
+  return fetchJson<CloseProjectResponse>(
+    buildUrl(baseUrl, `/api/projects/${encodeURIComponent(projectId)}/close`),
+    {
+      method: 'POST',
+      token,
+    },
+  );
+}
+
+export async function fetchCrossBoardInbox(
+  baseUrl: string,
+  token?: string,
+): Promise<InboxResponse> {
+  return fetchJson<InboxResponse>(buildUrl(baseUrl, '/api/inbox'), {
+    token,
+  });
+}
+
+export async function requestQrHandoff(
+  baseUrl: string,
+  token: string,
+  options: {
+    host?: string | undefined;
+    port?: number | undefined;
+    protocol?: 'http' | 'https' | undefined;
+    ttl_seconds?: number | undefined;
+  } = {},
+): Promise<QrHandoffResponse> {
+  return fetchJson<QrHandoffResponse>(buildUrl(baseUrl, '/api/auth/qr-handoff'), {
+    method: 'POST',
+    token,
+    body: JSON.stringify(options),
+  });
+}
+
 export async function syncProjectInstructionsOnServer(
   baseUrl: string,
   projectId: string,
@@ -2852,6 +2964,47 @@ export async function fetchCardReceipts(
       config.projectId,
     ),
     { token: config.token, projectId: config.projectId },
+  );
+}
+
+export async function fetchCardArtifacts(
+  config: ApiClientConfig,
+  cardId: string,
+): Promise<Artifact[]> {
+  const res = await fetchJson<{ artifacts: Artifact[] }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/artifacts`,
+      config.projectId,
+    ),
+    { token: config.token, projectId: config.projectId },
+  );
+  return Array.isArray(res.artifacts) ? res.artifacts : [];
+}
+
+export async function uploadCardArtifact(
+  config: ApiClientConfig,
+  payload: UploadArtifactPayload,
+): Promise<{ artifact: Artifact; event: EventRecord }> {
+  return fetchJson<{ artifact: Artifact; event: EventRecord }>(
+    buildUrl(config.baseUrl, '/api/artifacts', config.projectId),
+    {
+      method: 'POST',
+      token: config.token,
+      projectId: config.projectId,
+      body: JSON.stringify({
+        card_id: payload.card_id,
+        agent_id: payload.agent_id ?? DEFAULT_OPERATOR_ACTOR.actor_id,
+        kind: payload.kind ?? 'image',
+        mime_type: payload.mime_type,
+        ...(payload.label ? { label: payload.label } : {}),
+        content_base64: payload.content_base64,
+        ...(payload.idempotency_key
+          ? { idempotency_key: payload.idempotency_key }
+          : {}),
+        actor: payload.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+    },
   );
 }
 
@@ -3710,6 +3863,55 @@ export function subscribeToBoardEvents(params: {
       source.addEventListener(eventType, handleMessage as EventListener);
     }
   }
+
+  return () => {
+    source.close();
+  };
+}
+
+export function subscribeToInboxEvents(params: {
+  baseUrl: string;
+  onCrossBoardEvent: (event: CrossBoardInboxEventPayload) => void;
+  onInboxUpdate?: (() => void) | undefined;
+  onProjectEvent?: ((event: ProjectSseEventPayload) => void) | undefined;
+}): () => void {
+  const url = buildUrl(params.baseUrl, '/api/inbox/events');
+  const source = new EventSource(url, { withCredentials: true });
+
+  const handleCrossBoard = (raw: MessageEvent<string>) => {
+    try {
+      const parsed: unknown = JSON.parse(raw.data);
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'project_id' in parsed &&
+        'card_id' in parsed
+      ) {
+        params.onCrossBoardEvent(parsed as CrossBoardInboxEventPayload);
+      }
+    } catch {
+      // Ignore malformed cross-board SSE payloads
+    }
+  };
+
+  const handleInboxUpdate = () => {
+    params.onInboxUpdate?.();
+  };
+
+  const handleProject = (eventType: ProjectSseEventType) => (raw: MessageEvent<string>) => {
+    if (!params.onProjectEvent) return;
+    const parsed = parseProjectSseEvent(eventType, raw.data);
+    if (parsed) {
+      params.onProjectEvent(parsed);
+    }
+  };
+
+  for (const name of ['proposal_created', 'task_started', 'task_finished', 'agent_asked'] as const) {
+    source.addEventListener(name, handleCrossBoard as EventListener);
+  }
+  source.addEventListener('inbox.update', handleInboxUpdate as EventListener);
+  source.addEventListener('projects.changed', handleProject('projects.changed') as EventListener);
+  source.addEventListener('project.switched', handleProject('project.switched') as EventListener);
 
   return () => {
     source.close();

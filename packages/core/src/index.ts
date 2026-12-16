@@ -14,3 +14,4 @@ export * from './receipt-verifier.js';
 export * from './remote-git-verifier.js';
 export * from './projects.js';
 export * from './path-mapping.js';
+export * from './qr.js';
