@@ -6,3 +6,4 @@ export * from './exporter.js';
 export * from './importer.js';
 export * from './project-kanban-migrator.js';
 export * from './board-json.js';
+export * from './html-snapshot.js';

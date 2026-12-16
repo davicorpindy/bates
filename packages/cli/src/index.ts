@@ -45,6 +45,7 @@ import {
   BATES_EXPORT_VERSION,
   exportBoard,
   exportBoardJsonFile,
+  exportHtmlSnapshotFile,
   importBoard,
   importBoardJsonFile,
   migrateProjectKanban,
@@ -144,7 +145,7 @@ const HELP_TEXT = [
   '  init      Initialize a local .bates board database',
   '  serve     Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
   '  mcp       Start the MCP server over stdio (or --remote stdio bridge)',
-  '  export    Deterministically export board state to disk (--out <dir>, --board [path], --kanvas [path])',
+  '  export    Deterministically export board state to disk (--out <dir>, --board [path], --kanvas [path], --html [path])',
   '  import    Import exported board files, bates-board.json/kanvas.json, or --from-project-kanban',
   '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
@@ -977,12 +978,65 @@ async function runExport(
       db: { type: 'string' },
       board: { type: 'boolean', default: false },
       kanvas: { type: 'boolean', default: false },
+      html: { type: 'boolean', default: false },
+      'artifacts-dir': { type: 'string' },
+      artifacts: { type: 'string' },
+      title: { type: 'string' },
+      json: { type: 'boolean', default: false },
     },
   });
 
   const dbPath = values.db
     ? path.resolve(cwd, values.db)
     : resolveProjectLocalPaths(cwd).dbPath;
+
+  if (values.html && (values.board || values.kanvas)) {
+    throw new Error('Cannot combine --html with --board or --kanvas');
+  }
+
+  if (values.html) {
+    if (positionals.length > 1) {
+      throw new Error(`Unexpected positional arguments for export: ${positionals.join(' ')}`);
+    }
+    if (values.out !== undefined && values.out.trim().length === 0) {
+      throw new Error('Option --out requires a non-empty path');
+    }
+    if (values.out !== undefined && positionals.length > 0) {
+      throw new Error('Specify either --out <path> or positional <path>, not both');
+    }
+    if (values['artifacts-dir'] !== undefined && values['artifacts-dir'].trim().length === 0) {
+      throw new Error('Option --artifacts-dir requires a non-empty path');
+    }
+    if (values.artifacts !== undefined && values.artifacts.trim().length === 0) {
+      throw new Error('Option --artifacts requires a non-empty path');
+    }
+    if (values.title !== undefined && values.title.trim().length === 0) {
+      throw new Error('Option --title requires a non-empty title');
+    }
+
+    const rawArtifactsDir = values['artifacts-dir'] ?? values.artifacts;
+    const artifactsDir = rawArtifactsDir
+      ? path.resolve(cwd, rawArtifactsDir)
+      : path.join(path.dirname(dbPath), 'artifacts');
+    const outputPath = path.resolve(cwd, positionals[0] ?? values.out ?? 'bates-snapshot.html');
+    const store = openStore(dbPath);
+    try {
+      const result = await exportHtmlSnapshotFile(store, outputPath, {
+        artifactsDir,
+        ...(values.title !== undefined ? { title: values.title.trim() } : {}),
+      });
+      if (values.json) {
+        stdout(JSON.stringify(result, null, 2));
+      } else {
+        stdout(
+          `Exported HTML snapshot (${String(result.task_count)} tasks, ${String(result.group_count)} groups, ${String(result.embedded_image_count)} images) to ${result.file_path}`,
+        );
+      }
+      return 0;
+    } finally {
+      await store.close();
+    }
+  }
 
   if (values.board || values.kanvas) {
     if (positionals.length > 1) {

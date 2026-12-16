@@ -1343,4 +1343,99 @@ describe('@bates/cli', () => {
       await Promise.allSettled([server.stop(), store.close()]);
     }
   });
+
+  it('exports a self-contained HTML snapshot via `export --html`', async () => {
+    const workDir = await makeTempDir('bates-cli-html-');
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
+    const artifactsDir = path.join(workDir, '.bates', 'artifacts');
+
+    const initRes = await execCli(
+      ['init', '--dir', workDir, '--name', 'HTML CLI Board'],
+      workDir,
+    );
+    expect(initRes.code).toBe(0);
+
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    try {
+      const { group } = await store.createGroup(
+        { id: 'grp_cli', name: 'CLI Group', prefix: 'CG', position: 0 },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+      const cardRes = await store.createCard(
+        {
+          id: 'c_html_1',
+          title: 'Verify HTML snapshot export',
+          column: 'ready',
+          group_id: group.id,
+          display_id: 'CG-01',
+          display_seq: 1,
+        },
+        { actor_type: 'user', actor_id: 'operator' },
+      );
+
+      // Attach a PNG via CLI attach verb to exercise default artifactsDir resolution
+      const tinyPng = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082',
+        'hex',
+      );
+      const imgPath = path.join(workDir, 'shot.png');
+      await fs.writeFile(imgPath, tinyPng);
+
+      const attachRes = await execCli(
+        ['attach', cardRes.card.id, imgPath, '--db', dbPath, '--artifacts', artifactsDir],
+        workDir,
+      );
+      expect(attachRes.code).toBe(0);
+
+      const outHtmlPath = path.join(workDir, 'dist-snapshot', 'board.html');
+      const exportRes = await execCli(
+        [
+          'export',
+          '--html',
+          outHtmlPath,
+          '--db',
+          dbPath,
+          '--title',
+          'Custom Snapshot Title',
+          '--json',
+        ],
+        workDir,
+      );
+      expect(exportRes.code).toBe(0);
+      expect(exportRes.stderr).toEqual([]);
+
+      const cliSummary = JSON.parse(exportRes.stdout.join('\n')) as {
+        file_path: string;
+        written: boolean;
+        title: string;
+        task_count: number;
+        group_count: number;
+        embedded_image_count: number;
+      };
+      expect(cliSummary.written).toBe(true);
+      expect(cliSummary.file_path).toBe(path.resolve(outHtmlPath));
+      expect(cliSummary.title).toBe('Custom Snapshot Title');
+      expect(cliSummary.task_count).toBe(1);
+      expect(cliSummary.group_count).toBe(1);
+      expect(cliSummary.embedded_image_count).toBe(1);
+
+      const html = await fs.readFile(outHtmlPath, 'utf8');
+      expect(html).toContain('Copyright (c) 2026 XMihura');
+      expect(html).toContain(`data:image/png;base64,${tinyPng.toString('base64')}`);
+      expect(html).toContain('Verify HTML snapshot export');
+      expect(html).not.toMatch(/<script\b[^>]*\bsrc\s*=/i);
+
+      // Default output path when omitting positional path
+      const defaultRes = await execCli(['export', '--html', '--db', dbPath], workDir);
+      expect(defaultRes.code).toBe(0);
+      expect(defaultRes.stdout.join('\n')).toContain('bates-snapshot.html');
+      const defaultStat = await fs.stat(path.join(workDir, 'bates-snapshot.html'));
+      expect(defaultStat.isFile()).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
 });
