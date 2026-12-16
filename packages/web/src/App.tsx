@@ -54,7 +54,6 @@ import {
   clearAuthSessionOnServer,
   createAuthSessionOnServer,
   createCardOnServer,
-  createDemoBoardData,
   extractMetaBearerToken,
   fetchCardReceipts,
   fetchCrossBoardInbox,
@@ -116,6 +115,17 @@ import {
   useProjectSync,
 } from './hooks/useProjectSync.js';
 import { UNDO_LIMIT, useUndoStack } from './hooks/useUndoStack.js';
+
+function emptyBoard(): OpsBoardState {
+  return {
+    snapshot: {
+      counts: { backlog: 0, ready: 0, in_progress: 0, review: 0, blocked: 0, done: 0, archived: 0 },
+      cards: [], active_agents: [], ready_count: 0, latest_event_seq: 0, truncated: false,
+    },
+    cards: [], groups: [], dependencies: [], departments: [], agents: [],
+    events: [], receiptsByCard: {}, artifactsByCard: {},
+  };
+}
 
 export type ActiveView = 'graph' | 'board' | 'studio' | 'decisions' | 'releases';
 export type ThemeMode = 'dark' | 'light';
@@ -357,7 +367,7 @@ export function App() {
   const [showProjectManagerModal, setShowProjectManagerModal] = useState<boolean>(false);
   const [approvingDecisionId, setApprovingDecisionId] = useState<string | null>(null);
 
-  const [boardState, setBoardState] = useState<OpsBoardState>(() => createDemoBoardData());
+  const [boardState, setBoardState] = useState<OpsBoardState>(emptyBoard);
   const [workMetricsByCardId, setWorkMetricsByCardId] = useState<
     Record<string, WorkMetricsCardInput>
   >({});
@@ -408,6 +418,8 @@ export function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [decisionsRefreshSeq, setDecisionsRefreshSeq] = useState<number>(0);
   const [releasesRefreshSeq, setReleasesRefreshSeq] = useState<number>(0);
+  const loadGeneration = useRef(0);
+  const foregroundPending = useRef(true);
   const activeProjectKeyRef = useRef<string>('default');
   const notifiedUpdateVersionRef = useRef<string | null>(null);
   const hostedModeRef = useRef<HealthHostedInfo | null>(null);
@@ -532,9 +544,21 @@ export function App() {
       const targetKey = effectiveProjectId ?? 'default';
       const isSilent = options?.silent === true;
       if (!isSilent) {
+        loadGeneration.current += 1;
+        foregroundPending.current = true;
+        if (activeProjectKeyRef.current !== targetKey) {
+          setConnectionMode('preview');
+          setBoardState(emptyBoard());
+          setWorkMetricsByCardId({});
+          setSelectedCardId(null);
+          setMultiSelectedIds(new Set());
+          setShowNewCardModal(false);
+        }
         activeProjectKeyRef.current = targetKey;
         setLoading(true);
       }
+      if (isSilent && (foregroundPending.current || activeProjectKeyRef.current !== targetKey)) return;
+      const generation = loadGeneration.current;
       try {
         const [live, metricsRes] = await Promise.all([
           executeWithAuthRecovery((token) =>
@@ -570,7 +594,7 @@ export function App() {
           }
         }
 
-        if (isSilent && activeProjectKeyRef.current !== targetKey) {
+        if (generation !== loadGeneration.current || activeProjectKeyRef.current !== targetKey) {
           return;
         }
 
@@ -634,13 +658,16 @@ export function App() {
         setLoadedProjectKey(targetKey);
         setConnectionMode('live');
       } catch {
-        if (!isSilent) {
+        if (!isSilent && generation === loadGeneration.current) {
           setConnectionMode('preview');
           setWorkMetricsByCardId({});
-          setBoardState((prev) => (prev.cards.length > 0 ? prev : createDemoBoardData()));
+          setBoardState(emptyBoard());
+          setSelectedCardId(null);
+          setShowNewCardModal(false);
         }
       } finally {
-        if (!isSilent) {
+        if (!isSilent && generation === loadGeneration.current) {
+          foregroundPending.current = false;
           setLoading(false);
         }
       }
@@ -682,8 +709,12 @@ export function App() {
   );
 
   const loadWorkspace = useCallback(async () => {
+    const generation = ++loadGeneration.current;
+    foregroundPending.current = true;
+    setLoading(true);
     const currentBaseUrl = apiBaseUrlRef.current;
     const health = await fetchHealthStatus(currentBaseUrl).catch(() => null);
+    if (generation !== loadGeneration.current) return;
     if (health) {
       applyHealthResponse(health, false);
       const trimmedToken = authTokenRef.current.trim();
@@ -698,6 +729,7 @@ export function App() {
       }
     }
 
+    if (generation !== loadGeneration.current) return;
     const preferredProjectId =
       typeof window !== 'undefined'
         ? readProjectIdFromSearch(window.location.search)
@@ -708,6 +740,7 @@ export function App() {
     } catch {
       // Server may be offline or not expose /api/projects
     }
+    if (generation !== loadGeneration.current) return;
     await loadBoard(resolvedProjectId, { resetEvents: true });
   }, [activeProjectId, applyHealthResponse, loadBoard, refreshProjects]);
 
@@ -720,6 +753,11 @@ export function App() {
     setAutoReloadCancelled(false);
     setUpdateInfo(null);
     notifiedUpdateVersionRef.current = null;
+    setConnectionMode('preview');
+    setBoardState(emptyBoard());
+    setSelectedCardId(null);
+    setMultiSelectedIds(new Set());
+    setShowNewCardModal(false);
     void loadWorkspace();
     // Initial load and whenever API base URL or saved auth settings change
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -817,6 +855,7 @@ export function App() {
       sinceSeq: Math.max(0, boardState.snapshot.latest_event_seq - 25),
       projectId: sseProjectId,
       onEvent: (event) => {
+        if (activeProjectKeyRef.current !== loadedProjectKey) return;
         setBoardState((prev) => applySseEventPreservingGovernance(prev, event));
         const extractedSummary = extractCompletionSummaryFromEvent(event);
         if (extractedSummary) {
@@ -870,6 +909,7 @@ export function App() {
         showToast('info', 'Bates server is restarting to apply an update…');
       },
       onStatusChange: (status) => {
+        if (activeProjectKeyRef.current !== loadedProjectKey) return;
         setConnectionMode(status === 'open' ? 'live' : 'reconnecting');
       },
       onHello: (serverVersion, uiBuildId) => {
@@ -1939,6 +1979,7 @@ export function App() {
         setShowShortcutsModal((v) => !v);
       } else if (event.key === 'n' || event.key === 'N') {
         event.preventDefault();
+        if (connectionMode === 'preview') return;
         setNewCardGroupId(null);
         setCreateCardError(null);
         setShowNewCardModal(true);
@@ -2019,6 +2060,7 @@ export function App() {
     activeProjectId,
     activeView,
     boardState.cards,
+    connectionMode,
     departmentFilter,
     handleBatchApprove,
     handleBatchDeleteOrWithdraw,
@@ -2553,12 +2595,58 @@ export function App() {
     return Array.from(ids);
   }, [boardState.departments]);
 
+  const workspaceKey = JSON.stringify([apiBaseUrl, loadedProjectKey]);
+  const [alerts, setAlerts] = useState(() => readStorage('bates.desktopAlerts', 'off') === 'on');
+  const attention = useMemo(() => {
+    const active = boardState.cards.filter(c => c.column !== 'archived' && c.column !== 'done');
+    const needs = active.filter(c => c.waiting_for_human || c.column === 'review');
+    const blocked = active.filter(c => c.column === 'blocked' || c.derived_blocked);
+    const running = active.filter(c => c.column === 'in_progress' && !c.waiting_for_human && !c.derived_blocked);
+    const done = boardState.cards.filter(c => c.column === 'done').length;
+    const keys = [...needs.map(c => 'task:' + c.id), ...pendingDecisions.map(d => 'decision:' + d.id)];
+    return { needs, blocked, running, done, total: active.length + done, keys };
+  }, [boardState.cards, pendingDecisions]);
+  const previousAttention = useRef<{ key: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (connectionMode === 'preview') {
+      previousAttention.current = null;
+      return;
+    }
+    const oldTitle = document.title;
+    const count = attention.keys.length;
+    document.title = (count ? '(' + count + ') ' : '') + 'Bates · ' + attention.running.length + ' running';
+    const previous = previousAttention.current;
+    previousAttention.current = { key: workspaceKey, ids: new Set(attention.keys) };
+    if (alerts && document.hidden && previous?.key === workspaceKey &&
+        attention.keys.some(id => !previous.ids.has(id)) &&
+        typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        const notice = new Notification('Bates needs your input', {
+          body: count + (count === 1 ? ' item awaiting you' : ' items awaiting you'),
+          tag: 'bates-attention',
+        });
+        notice.onclick = () => { window.focus(); notice.close(); };
+      } catch { /* Some browsers only support service worker notifications. */ }
+    }
+    return () => { document.title = oldTitle; };
+  }, [alerts, attention, connectionMode, workspaceKey]);
+
+  const toggleAlerts = async () => {
+    try {
+      if (!alerts && await Notification.requestPermission() !== 'granted') {
+        showToast('info', 'Desktop alerts need browser notification permission.');
+        return;
+      }
+      writeStorage('bates.desktopAlerts', alerts ? 'off' : 'on');
+      setAlerts(!alerts);
+    } catch { showToast('error', 'Desktop notifications are unavailable in this browser.'); }
+  };
   const statusMeta =
     connectionMode === 'live'
       ? { label: 'Live', dot: '#2bb3a3', text: '#2bb3a3' }
       : connectionMode === 'reconnecting'
         ? { label: 'Reconnecting', dot: '#e0a63e', text: '#e0a63e' }
-        : { label: 'Preview Mode', dot: '#a394e8', text: '#a394e8' };
+        : { label: loading ? 'Connecting…' : 'Offline', dot: '#a394e8', text: '#a394e8' };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
@@ -2717,7 +2805,7 @@ export function App() {
               >
                 {projects.length === 0 ? (
                   <option value="">
-                    {connectionMode === 'preview' ? 'demo-board' : 'default'}
+                    {connectionMode === 'preview' ? 'Workspace' : 'default'}
                   </option>
                 ) : (
                   projects.map((proj) => (
@@ -3000,6 +3088,7 @@ export function App() {
               </span>
               <button
                 type="button"
+                disabled={connectionMode === 'preview'}
                 onClick={() => {
                   setNewCardGroupId(null);
                   setCreateCardError(null);
@@ -3071,9 +3160,57 @@ export function App() {
       )}
 
       <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {activeView === 'graph' ? (
+        {connectionMode === 'preview' ? (
+          <section className="m-auto flex flex-col items-center gap-3 text-sm" role="status">
+            {loading ? 'Loading workspace…' : (
+              <>
+                <p>Couldn’t load this workspace. Check the server connection and access settings.</p>
+                <button type="button" className="rounded border px-3 py-1.5" onClick={() => void loadWorkspace()}>
+                  Retry
+                </button>
+              </>
+            )}
+          </section>
+        ) : activeView === 'graph' ? (
           <>
+            <section aria-label="Project progress" className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="flex items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-[var(--bh-border-hairline)] px-4 py-2 text-xs">
+                <progress aria-label="Project completion" className="w-20 shrink-0 accent-teal-500" value={attention.done} max={attention.total || 1} />
+                <span>{attention.done}/{attention.total} done</span>
+                {([['Running', attention.running], ['Blocked', attention.blocked], ['Needs you', attention.needs]] as const).map(([label, list]) => (
+                  <details key={label} onBlur={e => {
+                    if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+                  }}>
+                    <summary className="cursor-pointer">{label} · {list.length}</summary>
+                    <div className="fixed left-4 z-40 mt-2 max-h-64 w-80 max-w-[90vw] overflow-auto rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2 shadow-xl">
+                      {!list.length && <p className="p-2">No tasks in this category</p>}
+                      {list.map(card => <button key={card.id} type="button" className="block w-full truncate p-2 text-left hover:underline"
+                        onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); handleSelectCard(card); }}>
+                        {card.display_id ?? card.id} · {card.title}
+                      </button>)}
+                    </div>
+                  </details>
+                ))}
+                {typeof Notification !== 'undefined' && <button type="button" className="ml-auto rounded border border-[var(--bh-border-hairline)] px-2 py-1"
+                  aria-pressed={alerts} onClick={() => void toggleAlerts()} title="Notify me about new requests and reviews while this tab is hidden">
+                  Desktop alerts {alerts ? 'on' : 'off'}
+                </button>}
+              </div>
             <GraphView
+              key={workspaceKey}
+              workspaceKey={workspaceKey}
+              allCards={boardState.cards}
+              onChangeGroup={async (card, groupId) => {
+                try {
+                  await executeWithAuthRecovery(token => patchCardWithOcc(
+                    { baseUrl: apiBaseUrl, token, projectId: activeProjectId }, card.id,
+                    { expected_version: card.version, group_id: groupId }, activeProjectId,
+                  ), { authPromptNotice: 'Bearer token required to change groups.' });
+                  await loadBoard(activeProjectId, { silent: true });
+                } catch (err) {
+                  showToast('error', err instanceof Error ? err.message : 'Failed to change group');
+                }
+              }}
               cards={filteredCards}
               groups={boardState.groups ?? []}
               dependencies={boardState.dependencies ?? []}
@@ -3098,6 +3235,7 @@ export function App() {
                 setShowNewCardModal(true);
               }}
             />
+            </section>
             <ActivityLog
               agentNames={agentNames}
               events={boardState.events}
@@ -3163,16 +3301,12 @@ export function App() {
             events={boardState.events}
             apiBaseUrl={apiBaseUrl}
             projectId={activeProjectId}
-            isPreviewMode={connectionMode === 'preview'}
+            isPreviewMode={false}
             nowMs={nowMs}
             onSelectCardId={handleSelectCardId}
             onReturnToBoard={() => setActiveView('board')}
-            onRetireAgent={
-              connectionMode === 'preview' ? undefined : handleRetireAgent
-            }
-            onRetireIdleAgents={
-              connectionMode === 'preview' ? undefined : handleRetireIdleAgents
-            }
+            onRetireAgent={handleRetireAgent}
+            onRetireIdleAgents={handleRetireIdleAgents}
           />
         ) : activeView === 'decisions' ? (
           <DecisionsBoard
@@ -3183,9 +3317,7 @@ export function App() {
             rgbFringe={rgbFringe}
             refreshTrigger={decisionsRefreshSeq}
             onDecisionUpdated={() => {
-              if (connectionMode !== 'preview') {
-                void loadBoard(activeProjectId, { silent: true });
-              }
+              void loadBoard(activeProjectId, { silent: true });
             }}
           />
         ) : (
@@ -3200,9 +3332,7 @@ export function App() {
             receiptsByCardId={receiptsByCardMap}
             onReleaseShipped={(release) => {
               showToast('info', `Shipped ${release.version}`);
-              if (connectionMode !== 'preview') {
-                void loadBoard(activeProjectId);
-              }
+              void loadBoard(activeProjectId);
             }}
           />
         )}
@@ -3273,7 +3403,7 @@ export function App() {
         />
       )}
 
-      {showNewCardModal && (
+      {showNewCardModal && connectionMode !== 'preview' && (
         <NewCardModal
           departments={boardState.departments}
           groups={boardState.groups}

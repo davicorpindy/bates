@@ -517,14 +517,19 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(celebrated).toEqual(['t_moving_done:done:3']);
   });
 
-  it('renders App primary navigation with Graph, Kanban, Decisions, Releases, and Studio tabs, defaulting to Graph, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
+  it('renders App primary navigation with Graph, Kanban, Decisions, Releases, and Studio tabs, deferring graph mount until workspace load, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
     const appMarkup = renderToStaticMarkup(createElement(App));
     expect(appMarkup).toContain('Graph');
     expect(appMarkup).toContain('Kanban');
     expect(appMarkup).toContain('Studio');
     expect(appMarkup).toContain('Decisions');
     expect(appMarkup).toContain('Releases');
-    expect(appMarkup).toContain('data-testid="graph-view"');
+    expect(appMarkup).toContain('Loading workspace…');
+    expect(appMarkup).not.toContain('data-testid="graph-view"');
+    expect(appMarkup).not.toContain('data-graph-card-id');
+    for (const card of createDemoBoardData(1_700_000_000_000).cards) {
+      expect(appMarkup).not.toContain(card.title);
+    }
     expect(appMarkup).toContain('Setup');
     expect(appMarkup).toContain('Projects');
     expect(appMarkup).not.toContain('+ Project');
