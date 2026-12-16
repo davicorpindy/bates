@@ -45,22 +45,27 @@ import {
   ArrowRight,
   ArrowUp,
   Bot,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  Columns3,
+  Crosshair,
   Eye,
   EyeOff,
   Flame,
   Hand,
+  History,
+  Layers,
   Lock,
   Maximize2,
   Minus,
   OctagonAlert,
   Plus,
   Rows3,
-  Columns3,
+  SlidersHorizontal,
   Sparkles,
   User,
-  ZoomIn,
-  ZoomOut,
+  X,
 } from 'lucide-react';
 import type { BoardCardView } from '../api/client.js';
 
@@ -89,6 +94,7 @@ export interface GraphViewProps {
   onRemoveDependency: (cardId: string, dependsOnId: string) => Promise<void> | void;
   onReorderGroup: (groupId: string | null, cardIds: string[]) => Promise<void> | void;
   onApproveProposal?: ((card: BoardCardView) => Promise<void> | void) | undefined;
+  onApproveAllProposals?: (() => Promise<void> | void) | undefined;
   onStartTask?: ((card: BoardCardView) => Promise<void> | void) | undefined;
   onMarkDone?: ((card: BoardCardView) => Promise<void> | void) | undefined;
   onSetYoloMode?: ((card: BoardCardView, mode: YoloMode) => Promise<void> | void) | undefined;
@@ -200,6 +206,13 @@ const MAX_LEVEL_GAP = 240;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.0;
 
+const TOOLBAR_PILL_BASE =
+  'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors';
+const TOOLBAR_PILL_IDLE =
+  'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]';
+const TOOLBAR_PILL_ACTIVE =
+  'border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)]';
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
@@ -257,11 +270,11 @@ function cardSurfaceClasses(
   } else if (card.waiting_for_human) {
     classes.push('border-[var(--bh-state-ask)]');
   } else if (isBlocked) {
-    classes.push('border-[rgba(224,122,99,0.55)]');
+    classes.push('border-[color-mix(in_srgb,var(--bh-state-blocked)_55%,var(--bh-border-hairline))]');
   } else if (state === 'review') {
-    classes.push('border-[rgba(224,166,62,0.65)]');
+    classes.push('border-[color-mix(in_srgb,var(--bh-state-review)_65%,var(--bh-border-hairline))]');
   } else if (state === 'doing') {
-    classes.push('border-[rgba(111,168,220,0.65)]');
+    classes.push('border-[color-mix(in_srgb,var(--bh-state-doing)_65%,var(--bh-border-hairline))]');
   } else {
     classes.push('border-[var(--bh-border-hairline)] hover:border-[var(--bh-text-muted)]');
   }
@@ -311,6 +324,7 @@ export function GraphView({
   onRemoveDependency,
   onReorderGroup,
   onApproveProposal,
+  onApproveAllProposals,
   onStartTask,
   onMarkDone,
   onSetYoloMode,
@@ -771,6 +785,17 @@ export function GraphView({
     () => cards.filter((c) => c.column === 'done').length,
     [cards],
   );
+  const proposedCards = useMemo(
+    () => cards.filter((c) => c.column === 'backlog'),
+    [cards],
+  );
+  const progressTotal = projection.allTasks.length;
+  const progressDone = useMemo(
+    () => projection.allTasks.filter((t) => t.state === 'done').length,
+    [projection.allTasks],
+  );
+  const progressPercent =
+    progressTotal > 0 ? Math.round((progressDone / progressTotal) * 100) : 0;
   const hasUngrouped = useMemo(
     () => cards.some((c) => c.column !== 'archived' && c.column !== 'done' && !c.group_id),
     [cards],
@@ -786,20 +811,19 @@ export function GraphView({
     >
       {/* Graph toolbar */}
       <div
-        className="flex items-center justify-between gap-3 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
         data-graph-toolbar="true"
       >
-        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
           <button
             type="button"
             onClick={() => setGroupFilter('all')}
-            className={`rounded border px-2 py-1 transition-colors ${
-              groupFilter === 'all'
-                ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] text-[var(--bh-text-primary)]'
-                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+            className={`${TOOLBAR_PILL_BASE} ${
+              groupFilter === 'all' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
             }`}
           >
-            All lanes ({String(tasks.length)})
+            <Layers className="h-3.5 w-3.5" />
+            All lanes (<span className="tabular-nums">{String(tasks.length)}</span>)
           </button>
 
           {graphGroups.map((g) => {
@@ -811,10 +835,12 @@ export function GraphView({
                 key={g.id}
                 type="button"
                 onClick={() => setGroupFilter((prev) => (prev === g.id ? 'all' : g.id))}
-                className="inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors"
+                className={`${TOOLBAR_PILL_BASE} hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]`}
                 style={{
                   borderColor: active ? g.color : 'var(--bh-border-hairline)',
-                  backgroundColor: active ? `${g.color}22` : 'var(--bh-bg-canvas)',
+                  backgroundColor: active
+                    ? `color-mix(in srgb, ${g.color} 18%, var(--bh-bg-elevated))`
+                    : 'var(--bh-bg-elevated)',
                   color: active ? 'var(--bh-text-primary)' : 'var(--bh-text-secondary)',
                 }}
               >
@@ -823,7 +849,13 @@ export function GraphView({
                   style={{ backgroundColor: g.color }}
                 />
                 {g.name}
-                <span className="text-[var(--bh-text-muted)] tabular-nums">{String(count)}</span>
+                <span
+                  className={`tabular-nums ${
+                    active ? 'text-[var(--bh-text-secondary)]' : 'text-[var(--bh-text-muted)]'
+                  }`}
+                >
+                  {String(count)}
+                </span>
               </button>
             );
           })}
@@ -832,10 +864,8 @@ export function GraphView({
             <button
               type="button"
               onClick={() => setGroupFilter((prev) => (prev === null ? 'all' : null))}
-              className={`rounded border px-2 py-1 transition-colors ${
-                groupFilter === null
-                  ? 'border-[var(--bh-text-secondary)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+              className={`${TOOLBAR_PILL_BASE} ${
+                groupFilter === null ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
               }`}
             >
               Ungrouped
@@ -843,19 +873,105 @@ export function GraphView({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          {suggestions.size > 0 && onChangeGroup && (
-            <button type="button" aria-expanded={panel === 'suggest'} onClick={() => setPanel(panel === 'suggest' ? null : 'suggest')}>
-              Suggestions ({suggestions.size})
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div
+            data-testid="graph-progress"
+            className="inline-flex items-center gap-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1"
+          >
+            <div
+              role="progressbar"
+              aria-label="Graph completion"
+              aria-valuemin={0}
+              aria-valuemax={progressTotal}
+              aria-valuenow={progressDone}
+              className="h-2 w-16 overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
+            >
+              <div
+                className="h-full rounded-full bg-[var(--bh-state-todo)] transition-all duration-300"
+                style={{ width: `${String(progressPercent)}%` }}
+              />
+            </div>
+            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)] tabular-nums">
+              {String(progressDone)}/{String(progressTotal)} done ({String(progressPercent)}%)
+            </span>
+          </div>
+
+          {proposedCards.length > 0 && (onApproveAllProposals || onApproveProposal) && (
+            <button
+              type="button"
+              data-testid="graph-approve-all-btn"
+              onClick={() => {
+                if (onApproveAllProposals) {
+                  void onApproveAllProposals();
+                } else if (onApproveProposal) {
+                  for (const card of proposedCards) {
+                    void onApproveProposal(card);
+                  }
+                }
+              }}
+              title="Approve all pending proposals into To do"
+              className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE} text-[var(--bh-state-todo)] hover:border-[var(--bh-state-todo)]`}
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              Approve all proposals (<span className="tabular-nums">{String(proposedCards.length)}</span>)
             </button>
           )}
-          <button type="button" aria-expanded={panel === 'history'} onClick={() => setPanel(panel === 'history' ? null : 'history')}>
-            History ({history.length})
+
+          {suggestions.size > 0 && onChangeGroup && (
+            <button
+              type="button"
+              aria-expanded={panel === 'suggest'}
+              onClick={() => setPanel(panel === 'suggest' ? null : 'suggest')}
+              className={`${TOOLBAR_PILL_BASE} ${
+                panel === 'suggest' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Suggestions (<span className="tabular-nums">{String(suggestions.size)}</span>)
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={panel === 'history'}
+            onClick={() => setPanel(panel === 'history' ? null : 'history')}
+            className={`${TOOLBAR_PILL_BASE} ${
+              panel === 'history' ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            History (<span className="tabular-nums">{String(history.length)}</span>)
           </button>
+
+          <button
+            type="button"
+            onClick={() => setManualMode((m) => !m)}
+            aria-pressed={manualMode}
+            title="Toggle Auto vs Manual lane ordering (M)"
+            className={`${TOOLBAR_PILL_BASE} ${
+              manualMode ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
+            }`}
+          >
+            <Hand className="h-3.5 w-3.5" />
+            Manual
+            <kbd
+              className={`rounded border px-1 text-[9px] ${
+                manualMode
+                  ? 'border-[var(--bh-on-accent)]/40 text-[var(--bh-on-accent)]'
+                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)]'
+              }`}
+            >
+              M
+            </kbd>
+          </button>
+
           {yoloActiveCount > 0 && (
             <span
               data-testid="yolo-chip"
-              className="inline-flex items-center gap-1 rounded border border-[rgba(245,185,66,0.5)] bg-[rgba(245,185,66,0.14)] px-2 py-1 text-[10px] font-semibold text-[var(--bh-state-yolo)]"
+              className="inline-flex items-center gap-1 rounded-md border bg-[var(--bh-priority-p1-bg)] px-2 py-1 text-[10px] font-semibold text-[var(--bh-state-yolo)] tabular-nums"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--bh-state-yolo) 55%, var(--bh-border-hairline))',
+              }}
             >
               <Flame className="h-3 w-3" />
               YOLO · {String(yoloActiveCount)}
@@ -863,7 +979,7 @@ export function GraphView({
           )}
 
           <details
-            className="relative z-30"
+            className="group relative z-30"
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }}
@@ -874,10 +990,14 @@ export function GraphView({
               event.currentTarget.querySelector('summary')?.focus();
             }}
           >
-            <summary className="cursor-pointer rounded-md border border-[var(--bh-border-hairline)] px-3 py-1.5 font-medium hover:bg-[var(--bh-bg-elevated)]">
+            <summary
+              className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE} cursor-pointer list-none text-[var(--bh-text-primary)] [&::-webkit-details-marker]:hidden`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--bh-text-secondary)]" />
               Display
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--bh-text-muted)] transition-transform group-open:rotate-180" />
             </summary>
-            <div className="absolute right-0 top-full mt-2 grid w-56 gap-2 rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-xl [&>button]:justify-start [&>button]:py-2">
+            <div className="absolute right-0 top-full mt-2 grid w-56 gap-2 rounded-lg border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-3 shadow-xl [&>button]:justify-start [&>button]:py-1.5">
               <button
                 type="button"
                 onClick={() =>
@@ -885,30 +1005,14 @@ export function GraphView({
                 }
                 aria-label="Toggle graph orientation"
                 title="Toggle Horizontal / Vertical orientation (L)"
-                className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+                className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE} justify-between`}
               >
-                {isVertical ? <Rows3 className="h-3.5 w-3.5" /> : <Columns3 className="h-3.5 w-3.5" />}
-                {isVertical ? 'Vertical' : 'Horizontal'}
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  {isVertical ? <Rows3 className="h-3.5 w-3.5" /> : <Columns3 className="h-3.5 w-3.5" />}
+                  {isVertical ? 'Vertical' : 'Horizontal'}
+                </span>
+                <kbd className="ml-auto rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
                   L
-                </kbd>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setManualMode((m) => !m)}
-                aria-pressed={manualMode}
-                title="Toggle Auto vs Manual lane ordering (M)"
-                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
-                  manualMode
-                    ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.14)] text-[var(--bh-dept-qa)]'
-                    : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-                }`}
-              >
-                <Hand className="h-3.5 w-3.5" />
-                {manualMode ? 'Manual' : 'Auto'}
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  M
                 </kbd>
               </button>
 
@@ -917,30 +1021,36 @@ export function GraphView({
                 onClick={() => setShowDone((s) => !s)}
                 aria-pressed={showDone}
                 title="Show or hide Done tasks (H)"
-                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
-                  showDone
-                    ? 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-                    : 'border-[var(--bh-dept-sound)] bg-[rgba(163,148,232,0.14)] text-[var(--bh-dept-sound)]'
-                }`}
+                className={`${TOOLBAR_PILL_BASE} ${
+                  showDone ? TOOLBAR_PILL_IDLE : TOOLBAR_PILL_ACTIVE
+                } justify-between`}
               >
-                {showDone ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                Done ({String(doneCount)})
-                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  {showDone ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  Done (<span className="tabular-nums">{String(doneCount)}</span>)
+                </span>
+                <kbd
+                  className={`ml-auto rounded border px-1 text-[9px] ${
+                    showDone
+                      ? 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)]'
+                      : 'border-[var(--bh-on-accent)]/40 text-[var(--bh-on-accent)]'
+                  }`}
+                >
                   H
                 </kbd>
               </button>
 
-              <div className="inline-flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)]">
+              <div className="inline-flex items-center justify-between rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1 py-0.5">
                 <button
                   type="button"
                   onClick={() => setLevelGap((g) => clamp(g - 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
                   title="Tighten depth gap ([)"
                   aria-label="Tighten depth spacing"
-                  className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                  className="rounded p-1 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                 >
                   <Minus className="h-3 w-3" />
                 </button>
-                <span className="px-1.5 text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                <span className="px-1.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
                   gap {String(levelGap)}
                 </span>
                 <button
@@ -948,7 +1058,7 @@ export function GraphView({
                   onClick={() => setLevelGap((g) => clamp(g + 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
                   title="Widen depth gap (])"
                   aria-label="Widen depth spacing"
-                  className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                  className="rounded p-1 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -959,22 +1069,32 @@ export function GraphView({
       </div>
 
       {panel && (
-        <section className="absolute inset-x-0 top-12 z-30 mx-auto max-h-[70%] max-w-xl overflow-auto rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-4 text-sm shadow-xl"
+        <section className="absolute inset-x-0 top-12 z-30 mx-auto max-h-[70%] max-w-xl overflow-auto rounded-lg border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-4 text-sm shadow-xl"
           onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setPanel(null); } }}>
           <div className="mb-3 flex items-center justify-between">
-            <strong>{panel === 'history' ? 'Completed across all groups' : 'Suggested groups'}</strong>
-            <button type="button" onClick={() => setPanel(null)}>Close</button>
+            <strong className="text-[var(--bh-text-primary)]">
+              {panel === 'history' ? 'Completed across all groups' : 'Suggested groups'}
+            </strong>
+            <button
+              type="button"
+              aria-label="Close panel"
+              onClick={() => setPanel(null)}
+              className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE}`}
+            >
+              <X className="h-3.5 w-3.5" />
+              Close
+            </button>
           </div>
           {panel === 'history' ? (
             <>
               <input autoFocus type="search" aria-label="Search completed tasks" placeholder="Search by task, ID or group"
-                className="mb-2 w-full rounded bg-[var(--bh-bg-canvas)] p-2" value={historyQuery}
+                className="mb-2 w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2 text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)]" value={historyQuery}
                 onChange={e => setHistoryQuery(e.target.value)} />
               <div className="empty:after:content-['No_matches']">
                 {history.map(card => {
                   const name = groups.find(g => g.id === card.group_id)?.name ?? 'Ungrouped';
                   if (![card.id, card.display_id, card.title, name].join(' ').toLowerCase().includes(historyQuery.trim().toLowerCase())) return null;
-                  return <button key={card.id} type="button" className="block w-full rounded p-2 text-left hover:bg-[var(--bh-bg-elevated)]"
+                  return <button key={card.id} type="button" className="block w-full rounded p-2 text-left text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)]"
                     onClick={() => { setPanel(null); onSelectCard(card); }}>
                     <span className="block text-xs text-[var(--bh-text-secondary)]">{name} · {card.display_id ?? card.id}</span>
                     {card.title}
@@ -987,9 +1107,13 @@ export function GraphView({
               {[...suggestions].map(([id, match]) => {
                 const card = cardById.get(id);
                 if (!card) return null;
-                return <div key={id} className="flex items-center justify-between gap-3 py-2">
+                return <div key={id} className="flex items-center justify-between gap-3 py-2 text-[var(--bh-text-primary)]">
                   <div>{card.title}<span className="block text-xs text-[var(--bh-text-secondary)]">{match.reason}</span></div>
-                  <button type="button" className="shrink-0 rounded border px-2 py-1" onClick={() => void onChangeGroup?.(card, match.group.id)}>
+                  <button
+                    type="button"
+                    className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE} shrink-0`}
+                    onClick={() => void onChangeGroup?.(card, match.group.id)}
+                  >
                     Move to {match.group.name}
                   </button>
                 </div>;
@@ -1032,16 +1156,55 @@ export function GraphView({
           </div>
         )}
         {layout.pos.size === 0 && layout.stubs.length === 0 ? (
-          <div className="flex h-full items-center justify-center p-8 text-center">
-            <div className="max-w-sm space-y-2 rounded-md border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-6">
-              <p className="text-sm font-medium text-[var(--bh-text-primary)]">
-                No tasks to display
-              </p>
-              <p className="text-xs text-[var(--bh-text-secondary)]">
-                {history.length ? 'Open History for completed work or check your filters.' : 'Check your filters or create a task to get started.'}
-              </p>
+          panel !== 'history' && (
+            <div className="flex h-full items-center justify-center p-8 text-center">
+              <div
+                data-testid="graph-empty-state"
+                className="max-w-sm space-y-3 rounded-lg border border-dashed border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-6 shadow-sm"
+              >
+                <p className="text-sm font-semibold text-[var(--bh-text-primary)]">
+                  No active tasks to display
+                </p>
+                <p className="text-xs text-[var(--bh-text-secondary)]">
+                  {history.length > 0
+                    ? `${String(history.length)} completed ${history.length === 1 ? 'task is' : 'tasks are'} archived in History. Open History or propose a new task.`
+                    : 'Propose a new task or adjust lane filters to get started.'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDone(true);
+                      setPanel('history');
+                    }}
+                    className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE}`}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    Open History
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!onCreateTaskInGroup}
+                    onClick={() => onCreateTaskInGroup?.(null)}
+                    className={`${TOOLBAR_PILL_BASE} border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Propose Task
+                  </button>
+                  {groupFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupFilter('all')}
+                      className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE}`}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      All lanes
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
+          )
         ) : (
           <div
             style={{
@@ -1094,8 +1257,21 @@ export function GraphView({
                       </span>
                     </div>
                     <span className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--bh-text-secondary)] tabular-nums">
-                      <span aria-hidden="true" className="h-1 w-10 overflow-hidden rounded-full bg-[var(--bh-border-hairline)]">
-                        <span className="block h-full rounded-full" style={{ backgroundColor: laneColor, width: `${100 * lane.done / Math.max(1, lane.total)}%` }} />
+                      <span
+                        role="progressbar"
+                        aria-label={`${lane.name} completion`}
+                        aria-valuemin={0}
+                        aria-valuemax={lane.total}
+                        aria-valuenow={lane.done}
+                        className="h-1.5 w-12 overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
+                      >
+                        <span
+                          className="block h-full rounded-full transition-all duration-300"
+                          style={{
+                            backgroundColor: laneColor,
+                            width: `${String(Math.round((100 * lane.done) / Math.max(1, lane.total)))}%`,
+                          }}
+                        />
                       </span>
                       {String(lane.done)}/{String(lane.total)} done
                     </span>
@@ -1288,9 +1464,9 @@ export function GraphView({
 
               const accent = card.waiting_for_human ? 'var(--bh-state-ask)'
                 : card.column === 'blocked' || (card.column === 'ready' && card.derived_blocked) ? 'var(--bh-state-blocked)'
-                : card.column === 'ready' ? '#34b487'
-                : card.column === 'in_progress' ? '#6fa8dc'
-                : card.column === 'review' ? '#dba342'
+                : card.column === 'ready' ? 'var(--bh-state-todo)'
+                : card.column === 'in_progress' ? 'var(--bh-state-doing)'
+                : card.column === 'review' ? 'var(--bh-state-review)'
                 : 'var(--bh-text-muted)';
               return (
                 <div
@@ -1351,7 +1527,7 @@ export function GraphView({
                     isYoloCovered,
                     isStopBefore,
                     !isInFocus,
-                  )} ${isDropTarget && forbidden.has(card.id) ? 'ring-2 ring-red-500' : isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 flex flex-col justify-between`}
+                  )} ${isDropTarget && forbidden.has(card.id) ? 'ring-2 ring-[var(--bh-priority-p0)]' : isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 flex flex-col justify-between`}
                 >
                   <div
                     className="flex items-center justify-between gap-1.5 text-[10px]"
@@ -1368,18 +1544,33 @@ export function GraphView({
 
                     <div className="flex shrink-0 items-center gap-1">
                       {card.waiting_for_human && (
-                        <span className="inline-flex items-center gap-0.5 rounded bg-[rgba(240,98,93,0.2)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--bh-state-ask)]">
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border bg-[var(--bh-priority-p0-bg)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--bh-state-ask)]"
+                          style={{
+                            borderColor: 'color-mix(in srgb, var(--bh-state-ask) 55%, var(--bh-border-hairline))',
+                          }}
+                        >
                           Waiting
                         </span>
                       )}
                       {isStopBefore && (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-[rgba(245,185,66,0.55)] bg-[rgba(245,185,66,0.16)] px-1 py-0.5 text-[9px] font-bold text-[var(--bh-state-yolo)]">
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border bg-[var(--bh-priority-p1-bg)] px-1 py-0.5 text-[9px] font-bold text-[var(--bh-state-yolo)]"
+                          style={{
+                            borderColor: 'color-mix(in srgb, var(--bh-state-yolo) 55%, var(--bh-border-hairline))',
+                          }}
+                        >
                           <OctagonAlert className="h-2.5 w-2.5" />
                           STOP
                         </span>
                       )}
                       {!isStopBefore && (card.yolo_mode === 'yolo' || isYoloCovered) && (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-[rgba(245,185,66,0.55)] bg-[rgba(245,185,66,0.18)] px-1 py-0.5 text-[9px] font-bold text-[var(--bh-state-yolo)]">
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border bg-[var(--bh-priority-p1-bg)] px-1 py-0.5 text-[9px] font-bold text-[var(--bh-state-yolo)]"
+                          style={{
+                            borderColor: 'color-mix(in srgb, var(--bh-state-yolo) 55%, var(--bh-border-hairline))',
+                          }}
+                        >
                           <Flame className="h-2.5 w-2.5" />
                           YOLO
                         </span>
@@ -1493,6 +1684,7 @@ export function GraphView({
         {/* Floating zoom & fit controls */}
         <div
           data-graph-interactive="true"
+          data-testid="graph-zoom-bar"
           className="absolute bottom-3 right-3 flex items-center gap-1 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]/95 p-1 shadow-lg backdrop-blur-xs"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
@@ -1500,9 +1692,10 @@ export function GraphView({
             type="button"
             onClick={() => applyCamera({ ...camera, k: camera.k - 0.15 }, true)}
             aria-label="Zoom out"
-            className="rounded p-1.5 text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)] hover:text-[var(--bh-text-primary)]"
+            title="Zoom out (-)"
+            className="bh-touch-target inline-flex items-center justify-center rounded p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <ZoomOut className="h-3.5 w-3.5" />
+            <Minus className="h-3.5 w-3.5" />
           </button>
           <span className="min-w-[42px] text-center text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
             {String(Math.round(camera.k * 100))}%
@@ -1511,18 +1704,19 @@ export function GraphView({
             type="button"
             onClick={() => applyCamera({ ...camera, k: camera.k + 0.15 }, true)}
             aria-label="Zoom in"
-            className="rounded p-1.5 text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)] hover:text-[var(--bh-text-primary)]"
+            title="Zoom in (+)"
+            className="bh-touch-target inline-flex items-center justify-center rounded p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <ZoomIn className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => fitGraphToViewport(false)}
             aria-label="Fit graph to screen"
             title="Fit graph (F)"
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)] hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <Maximize2 className="h-3 w-3" />
+            <Maximize2 className="h-3.5 w-3.5" />
             Fit
           </button>
           <button
@@ -1530,9 +1724,9 @@ export function GraphView({
             onClick={() => fitGraphToViewport(true)}
             aria-label="Focus actionable tasks"
             title="Frame actionable tasks"
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-[var(--bh-dept-core)] hover:bg-[var(--bh-bg-elevated)]"
+            className="bh-touch-target inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-[var(--bh-state-todo)] transition-colors hover:bg-[var(--bh-surface-hover)]"
           >
-            <Sparkles className="h-3 w-3" />
+            <Crosshair className="h-3.5 w-3.5" />
             Focus
           </button>
         </div>
