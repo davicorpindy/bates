@@ -119,7 +119,8 @@ export function AuthModal({
       role="dialog"
       aria-modal="true"
       aria-label="Server Authentication Settings"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs"
+      style={{ backgroundColor: 'var(--bh-scrim)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -132,7 +133,10 @@ export function AuthModal({
       >
         <div className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
           <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-[var(--bh-dept-qa)]" />
+            <KeyRound
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--bh-dept-qa)]"
+            />
             <h2
               className="text-sm font-semibold text-[var(--bh-text-primary)]"
               style={{ fontFamily: 'var(--bh-font-display)' }}
@@ -144,9 +148,9 @@ export function AuthModal({
             type="button"
             onClick={onClose}
             aria-label="Close auth modal"
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target inline-flex items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
@@ -154,8 +158,14 @@ export function AuthModal({
           {notice && (
             <div
               role="status"
-              className="rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] px-3 py-2 text-[#e0a63e]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="rounded border px-3 py-2 text-xs"
+              style={{
+                fontFamily: 'var(--bh-font-mono)',
+                borderColor:
+                  'color-mix(in srgb, var(--bh-priority-p1) 50%, var(--bh-border-hairline))',
+                backgroundColor: 'var(--bh-priority-p1-bg)',
+                color: 'var(--bh-priority-p1)',
+              }}
             >
               {notice}
             </div>
@@ -164,22 +174,32 @@ export function AuthModal({
           {resyncFeedback && (
             <div
               role={resyncFeedback.kind === 'error' ? 'alert' : 'status'}
-              className={
-                resyncFeedback.kind === 'success'
-                  ? 'rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.12)] px-3 py-2 text-[#2bb3a3]'
-                  : 'rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]'
-              }
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="rounded border px-3 py-2 text-xs"
+              style={{
+                fontFamily: 'var(--bh-font-mono)',
+                borderColor:
+                  resyncFeedback.kind === 'success'
+                    ? 'color-mix(in srgb, var(--bh-dept-core) 50%, var(--bh-border-hairline))'
+                    : 'color-mix(in srgb, var(--bh-priority-p0) 50%, var(--bh-border-hairline))',
+                backgroundColor:
+                  resyncFeedback.kind === 'success'
+                    ? 'color-mix(in srgb, var(--bh-dept-core) 14%, var(--bh-bg-surface))'
+                    : 'var(--bh-priority-p0-bg)',
+                color:
+                  resyncFeedback.kind === 'success'
+                    ? 'var(--bh-dept-core)'
+                    : 'var(--bh-priority-p0)',
+              }}
             >
               {resyncFeedback.text}
             </div>
           )}
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="bh-auth-token-input"
-                className="text-[11px] font-medium text-[var(--bh-text-secondary)]"
+                className="text-xs font-medium text-[var(--bh-text-secondary)]"
               >
                 Bearer Token (mutating /api/* routes)
               </label>
@@ -188,10 +208,10 @@ export function AuthModal({
                 onClick={handleClearToken}
                 disabled={token.length === 0}
                 aria-label="Clear bearer token"
-                className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-40"
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-40"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                <Trash2 className="h-2.5 w-2.5" />
+                <Trash2 aria-hidden="true" className="h-3 w-3 shrink-0" />
                 Clear
               </button>
             </div>
@@ -202,22 +222,26 @@ export function AuthModal({
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Paste local server bearer token"
-                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] focus:border-[var(--bh-border-active)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               />
               <button
                 type="button"
                 onClick={() => setShowToken((prev) => !prev)}
                 aria-label={showToken ? 'Hide bearer token' : 'Show bearer token'}
-                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                className="bh-touch-target inline-flex shrink-0 items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
-                {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {showToken ? (
+                  <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
               </button>
             </div>
           </div>
 
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-[var(--bh-text-secondary)]">
               API Base URL (blank = same-origin /api)
             </span>
             <input
@@ -225,30 +249,38 @@ export function AuthModal({
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="http://127.0.0.1:4242"
-              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-xs text-[var(--bh-text-primary)] focus:border-[var(--bh-border-active)]"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             />
           </label>
 
           {loopbackEligible && (
-            <div className="flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-3 py-2">
-              <div className="space-y-0.5">
-                <div className="text-[11px] font-medium text-[var(--bh-text-primary)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-3 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs font-medium text-[var(--bh-text-primary)]">
                   Loopback Auto-Sync
                 </div>
-                <div className="text-[10px] text-[var(--bh-text-muted)]">
-                  Fetch current token from <code className="text-[var(--bh-text-secondary)]">~/.bates/auth-token</code>
+                <div className="text-xs text-[var(--bh-text-muted)]">
+                  Fetch current token from{' '}
+                  <code className="text-[var(--bh-text-secondary)]">
+                    ~/.bates/auth-token
+                  </code>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => void handleResync()}
                 disabled={effectiveResyncing}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.14)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-dept-core)] px-2.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-50"
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  backgroundColor:
+                    'color-mix(in srgb, var(--bh-dept-core) 14%, var(--bh-bg-surface))',
+                }}
               >
                 <RefreshCw
-                  className={`h-3 w-3 ${effectiveResyncing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                  className={`h-3.5 w-3.5 shrink-0 ${effectiveResyncing ? 'animate-spin' : ''}`}
                 />
                 {effectiveResyncing ? 'Syncing...' : 'Re-sync Local Token'}
               </button>
@@ -256,13 +288,16 @@ export function AuthModal({
           )}
 
           <div className="space-y-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2.5">
-            <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
-              <Terminal className="h-3 w-3 text-[var(--bh-dept-qa)]" />
+            <div className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
+              <Terminal
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-qa)]"
+              />
               <span>CLI Recovery Command</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <code
-                className="truncate text-[11px] text-[var(--bh-text-primary)]"
+                className="truncate text-xs text-[var(--bh-text-primary)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 {AUTH_TOKEN_CLI_COMMAND}
@@ -271,17 +306,20 @@ export function AuthModal({
                 type="button"
                 onClick={handleCopyCli}
                 aria-label="Copy bates token command"
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
+                className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
                 {copiedCli ? (
                   <>
-                    <Check className="h-3 w-3 text-[#2bb3a3]" />
+                    <Check
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]"
+                    />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3 w-3" />
+                    <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                     Copy
                   </>
                 )}
@@ -294,13 +332,18 @@ export function AuthModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3.5 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.26)]"
+            className="bh-touch-target rounded border px-3.5 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90"
+            style={{
+              borderColor: 'var(--bh-state-doing)',
+              backgroundColor: 'var(--bh-state-doing)',
+              color: 'var(--bh-on-accent)',
+            }}
           >
             Save & Reconnect
           </button>

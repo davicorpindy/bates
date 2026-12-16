@@ -136,16 +136,10 @@ export function GovernanceBanner({
   const previewItems = pending.slice(0, 2);
   const overflowCount = Math.max(0, pending.length - previewItems.length);
 
-  const accentHex = hasConflict ? '#e05252' : '#e0a63e';
-  const borderColor = hasConflict
-    ? 'rgba(224, 82, 82, 0.65)'
-    : 'rgba(224, 166, 62, 0.55)';
-  const containerBg = hasConflict
-    ? 'linear-gradient(90deg, rgba(224, 82, 82, 0.16) 0%, rgba(17, 19, 24, 0.96) 55%)'
-    : 'linear-gradient(90deg, rgba(224, 166, 62, 0.14) 0%, rgba(17, 19, 24, 0.96) 55%)';
-  const pillBg = hasConflict
-    ? 'rgba(224, 82, 82, 0.16)'
-    : 'rgba(224, 166, 62, 0.14)';
+  const accentColor = hasConflict ? 'var(--bh-priority-p0)' : 'var(--bh-priority-p1)';
+  const pillBg = hasConflict ? 'var(--bh-priority-p0-bg)' : 'var(--bh-priority-p1-bg)';
+  const borderColor = `color-mix(in srgb, ${accentColor} 55%, var(--bh-border-hairline))`;
+  const containerBg = `linear-gradient(90deg, color-mix(in srgb, ${accentColor} 14%, var(--bh-bg-surface)) 0%, var(--bh-bg-surface) 60%)`;
 
   const noun = counts.total === 1 ? 'Decision' : 'Decisions';
   const breakdownParts: string[] = [];
@@ -175,21 +169,21 @@ export function GovernanceBanner({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
           <div
-            className="flex items-center gap-2 rounded border px-2 py-1 text-[11px] font-semibold uppercase tracking-wide"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-semibold uppercase tracking-wide"
             style={{
               fontFamily: 'var(--bh-font-mono)',
               borderColor,
               backgroundColor: pillBg,
-              color: accentHex,
+              color: accentColor,
             }}
           >
             {hasConflict ? (
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             ) : (
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             )}
             <span>{hasConflict ? 'Conflict Gate' : 'Approval Gate'}</span>
-            <span className="tabular-nums opacity-90">
+            <span className="tabular-nums">
               [{breakdownParts.join(' · ')}]
             </span>
           </div>
@@ -204,15 +198,15 @@ export function GovernanceBanner({
             </p>
 
             <div
-              className="mt-1 flex flex-wrap items-center gap-2 text-[11px]"
+              className="mt-1.5 flex flex-wrap items-center gap-2 text-xs"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
               {previewItems.map((item) => {
                 const isConflict = item.status === 'conflict';
-                const itemAccent = isConflict ? '#e05252' : '#e0a63e';
-                const itemBorder = isConflict
-                  ? 'rgba(224, 82, 82, 0.45)'
-                  : 'rgba(224, 166, 62, 0.4)';
+                const itemAccent = isConflict
+                  ? 'var(--bh-priority-p0)'
+                  : 'var(--bh-priority-p1)';
+                const itemBorder = `color-mix(in srgb, ${itemAccent} 45%, var(--bh-border-hairline))`;
                 const itemVersion = item.version;
                 const canQuickApprove =
                   onQuickApprove !== undefined &&
@@ -224,33 +218,40 @@ export function GovernanceBanner({
                   <div
                     key={item.id}
                     data-governance-preview-id={item.id}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded border bg-[var(--bh-bg-canvas)] px-2 py-0.5"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded border bg-[var(--bh-bg-canvas)] px-2 py-1"
                     style={{ borderColor: itemBorder }}
                   >
                     <span
-                      className="shrink-0 text-[9px] font-semibold uppercase"
+                      className="shrink-0 whitespace-nowrap text-xs font-semibold uppercase"
                       style={{ color: itemAccent }}
                     >
                       {isConflict ? 'CONFLICT' : 'PROPOSED'}
                     </span>
-                    <span className="shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1 py-0.5 text-[9px] uppercase text-[var(--bh-text-secondary)]">
+                    <span className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs uppercase text-[var(--bh-text-secondary)]">
                       {formatScopeLabel(item)}
                     </span>
-                    <span className="truncate text-[var(--bh-text-primary)]">
+                    <span className="truncate text-xs text-[var(--bh-text-primary)]">
                       {item.title}
                     </span>
                     {isConflict && (
                       <>
                         <Lock
                           aria-hidden="true"
-                          className="h-3 w-3 shrink-0 text-[#e05252]"
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: 'var(--bh-priority-p0)' }}
                         />
                         <button
                           type="button"
                           onClick={onOpenDecisions}
                           data-governance-resolve-conflict={item.id}
                           aria-label={`Resolve conflict for ${item.title}`}
-                          className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-[rgba(224,82,82,0.5)] bg-[rgba(224,82,82,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[#e05252] transition-colors hover:bg-[rgba(224,82,82,0.24)]"
+                          className="bh-touch-target ml-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 text-xs font-medium transition-colors hover:bg-[var(--bh-surface-hover)]"
+                          style={{
+                            borderColor:
+                              'color-mix(in srgb, var(--bh-priority-p0) 50%, var(--bh-border-hairline))',
+                            backgroundColor: 'var(--bh-priority-p0-bg)',
+                            color: 'var(--bh-priority-p0)',
+                          }}
                           title={`Resolve conflict for ${item.title}`}
                         >
                           Resolve Conflict
@@ -264,10 +265,17 @@ export function GovernanceBanner({
                         onClick={() => onQuickApprove(item.id, itemVersion)}
                         data-governance-quick-approve={item.id}
                         aria-label={`Approve ${item.title}`}
-                        className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.14)] px-1.5 py-0.5 text-[10px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
+                        className="bh-touch-target ml-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 text-xs font-medium transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-50"
+                        style={{
+                          borderColor:
+                            'color-mix(in srgb, var(--bh-dept-core) 50%, var(--bh-border-hairline))',
+                          backgroundColor:
+                            'color-mix(in srgb, var(--bh-dept-core) 14%, var(--bh-bg-surface))',
+                          color: 'var(--bh-dept-core)',
+                        }}
                         title={`Approve ${item.title}`}
                       >
-                        <Check className="h-2.5 w-2.5" />
+                        <Check aria-hidden="true" className="h-3 w-3 shrink-0" />
                         {isApproving ? 'Approving…' : 'Approve'}
                       </button>
                     )}
@@ -276,7 +284,7 @@ export function GovernanceBanner({
               })}
 
               {overflowCount > 0 && (
-                <span className="text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
+                <span className="shrink-0 whitespace-nowrap text-xs text-[var(--bh-text-secondary)] tabular-nums">
                   +{String(overflowCount)} more
                 </span>
               )}
@@ -287,18 +295,18 @@ export function GovernanceBanner({
         <button
           type="button"
           onClick={onOpenDecisions}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold transition-colors"
+          className="bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-[var(--bh-surface-hover)]"
           style={{
             fontFamily: 'var(--bh-font-mono)',
             borderColor,
             backgroundColor: pillBg,
-            color: accentHex,
+            color: accentColor,
           }}
         >
           {hasConflict ? (
-            <ShieldAlert className="h-3.5 w-3.5" />
+            <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           ) : (
-            <AlertTriangle className="h-3.5 w-3.5" />
+            <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           )}
           Review &amp; Approve Decisions
         </button>

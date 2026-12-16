@@ -130,7 +130,7 @@ function formatIsoTimestamp(iso: string | null | undefined): string {
 }
 
 /**
- * Compact dark-matte pill comparing active agent work time against wall-clock
+ * Compact surface pill comparing active agent work time against wall-clock
  * elapsed time, with an optional waiting duration subtitle and tooltip.
  */
 export function WorkMetricsBadge({
@@ -180,11 +180,14 @@ export function WorkMetricsBadge({
       data-testid="work-metrics-badge"
       title={tooltip}
       aria-label={tooltip}
-      className={`inline-flex flex-wrap items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--bh-text-secondary)] ${className}`.trim()}
+      className={`inline-flex flex-wrap items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-xs tabular-nums text-[var(--bh-text-secondary)] ${className}`.trim()}
       style={{ fontFamily: 'var(--bh-font-mono)' }}
     >
-      <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
-        <Cpu className="h-2.5 w-2.5 shrink-0" />
+      <span
+        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
+        style={{ color: 'var(--bh-dept-core)' }}
+      >
+        <Cpu aria-hidden="true" className="h-3 w-3 shrink-0" />
         <span>{compact ? activeLabel : `active ${activeLabel}`}</span>
       </span>
 
@@ -192,17 +195,18 @@ export function WorkMetricsBadge({
         /
       </span>
 
-      <span className="inline-flex items-center gap-1 text-[var(--bh-text-secondary)]">
-        <Clock className="h-2.5 w-2.5 shrink-0 text-[var(--bh-text-muted)]" />
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[var(--bh-text-secondary)]">
+        <Clock aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)]" />
         <span>{compact ? elapsedLabel : `elapsed ${elapsedLabel}`}</span>
       </span>
 
       {hasWaiting && (
         <span
           data-testid="work-metrics-waiting"
-          className="inline-flex items-center gap-1 border-l border-[var(--bh-border-hairline)] pl-1.5 text-[#e0a63e]"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-l border-[var(--bh-border-hairline)] pl-1.5"
+          style={{ color: 'var(--bh-state-review)' }}
         >
-          <PauseCircle className="h-2.5 w-2.5 shrink-0" />
+          <PauseCircle aria-hidden="true" className="h-3 w-3 shrink-0" />
           <span>wait {waitingLabel}</span>
         </span>
       )}
@@ -211,7 +215,7 @@ export function WorkMetricsBadge({
 }
 
 /**
- * Clean dark-matte panel for CardModal displaying the agent completion summary
+ * Clean panel for CardModal displaying the agent completion summary
  * alongside Started, Completed, Active Agent Time, Waiting / Input Pauses, and
  * Total Elapsed metrics.
  */
@@ -243,10 +247,14 @@ export function CardCompletionSummaryPanel({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
-          className="inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
+          className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[var(--bh-text-muted)]"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
-          <Sparkles className="h-3.5 w-3.5 text-[#2bb3a3]" />
+          <Sparkles
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: 'var(--bh-dept-core)' }}
+          />
           <span>Completion &amp; Work Metrics</span>
         </div>
         <WorkMetricsBadge card={card} compact showEmpty />
@@ -262,11 +270,11 @@ export function CardCompletionSummaryPanel({
       )}
 
       <dl
-        className="grid grid-cols-2 gap-2.5 text-[11px] tabular-nums sm:grid-cols-5"
+        className="grid grid-cols-2 gap-2.5 text-xs tabular-nums sm:grid-cols-5"
         style={{ fontFamily: 'var(--bh-font-mono)' }}
       >
-        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5">
-          <dt className="text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-2">
+          <dt className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
             Started
           </dt>
           <dd className="mt-0.5 truncate text-[var(--bh-text-secondary)]">
@@ -274,8 +282,8 @@ export function CardCompletionSummaryPanel({
           </dd>
         </div>
 
-        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5">
-          <dt className="text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-2">
+          <dt className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
             Completed
           </dt>
           <dd className="mt-0.5 truncate text-[var(--bh-text-secondary)]">
@@ -283,22 +291,32 @@ export function CardCompletionSummaryPanel({
           </dd>
         </div>
 
-        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5">
-          <dt className="text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-2">
+          <dt className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
             Active Agent Time
           </dt>
-          <dd className="mt-0.5 font-medium text-[#2bb3a3]">{activeLabel}</dd>
+          <dd
+            className="mt-0.5 font-medium"
+            style={{ color: 'var(--bh-dept-core)' }}
+          >
+            {activeLabel}
+          </dd>
         </div>
 
-        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5">
-          <dt className="text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-2">
+          <dt className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
             Waiting / Input Pauses
           </dt>
-          <dd className="mt-0.5 font-medium text-[#e0a63e]">{waitingLabel}</dd>
+          <dd
+            className="mt-0.5 font-medium"
+            style={{ color: 'var(--bh-state-review)' }}
+          >
+            {waitingLabel}
+          </dd>
         </div>
 
-        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5">
-          <dt className="text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+        <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-2">
+          <dt className="text-xs uppercase tracking-wider text-[var(--bh-text-muted)]">
             Total Elapsed
           </dt>
           <dd className="mt-0.5 font-medium text-[var(--bh-text-primary)]">
