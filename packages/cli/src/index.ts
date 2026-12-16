@@ -1,6 +1,21 @@
 #!/usr/bin/env node
 
-import { runSkills } from './skills.js';
+import { installBatesSkill, runSkills } from './skills.js';
+import {
+  runAddGroup,
+  runAsk,
+  runAttach,
+  runBatch,
+  runClose,
+  runDepend,
+  runEdit,
+  runFinish,
+  runNote,
+  runPause,
+  runPropose,
+  runStart,
+  runWithdraw,
+} from './agent-verbs.js';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -98,6 +113,7 @@ export interface CliIo {
   cwd?: string | undefined;
   stdout?: ((line: string) => void) | undefined;
   stderr?: ((line: string) => void) | undefined;
+  stdin?: string | undefined;
   signal?: AbortSignal | undefined;
 }
 
@@ -126,8 +142,24 @@ const HELP_TEXT = [
   '  projects  Manage globally registered Bates projects',
   '  token     Print or rotate the local Bates bearer auth token',
   '  service   Manage the Bates OS background service (install, uninstall, restart, status)',
-  '  skills    list | install [name]  Local pstack skills',
+  '  skills    list | install [name] [--claude]  Local bates & pstack skills',
   '  update    Check for or install Bates CLI/UI updates',
+  '  close     [boardSlugOrPath]  Unregister a board without deleting its DB',
+  '',
+  'Agent Board Verbs (all support --db, --as <name>, --json):',
+  '  add-group <name> [--prefix XX]           Create a task group',
+  '  propose   <title> [--group XX] [--deps]  Propose a task in backlog/proposed',
+  '  batch     [--file path | --stdin]        Atomically propose groups & tasks from JSON',
+  '  edit      <id> [--title] [--desc]        Edit a proposed task',
+  '  withdraw  <id...>                        Withdraw proposed task(s)',
+  '  depend    <id> <dep_id...>               Add dependency edge(s)',
+  '  undepend  <id> <dep_id...>               Remove dependency edge(s)',
+  '  start     <id> [--takeover] [-m plan]    Claim and start a ready task',
+  '  pause     <id> [-m note]                 Release claim back to ready',
+  '  finish    <id> -m <summary> [--commit]   Finish task to review or Verified YOLO done',
+  '  ask       <id> <question>                Mark waiting_for_human until reply note',
+  '  note      <id> <text> [--kind kind]      Append note (clears waiting_for_human)',
+  '  attach    <id> <filePath> [-m note]      Attach validated image or file artifact',
   '',
   'Options:',
   '  -h, --help     Show help',
@@ -276,10 +308,12 @@ async function runInit(
       });
     }
     const localToken = await loadOrCreateAuthToken(resolveGlobalAuthTokenDir());
+    await installBatesSkill(baseDir, { skipIfModified: true });
 
     stdout(`Initialized Bates board "${meta.name}" (id: ${meta.id})`);
     stdout(`  db: ${dbPath}`);
     stdout(`  artifacts: ${artifactsDir}`);
+    stdout(`  skill: ${path.join(baseDir, '.agents', 'skills', 'bates', 'SKILL.md')}`);
     stdout(`  token: ${localToken}`);
     stdout(`  serve: bates serve --db ${dbPath} --artifacts ${artifactsDir}`);
     stdout(`  mcp: bates mcp --db ${dbPath}`);
@@ -1349,6 +1383,34 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
         return await runSkills(rest, cwd, stdout);
       case 'update':
         return await runUpdateCommand(rest, cwd, stdout, stderr);
+      case 'add-group':
+        return await runAddGroup(rest, { cwd, stdout, stdin: io.stdin });
+      case 'propose':
+        return await runPropose(rest, { cwd, stdout, stdin: io.stdin });
+      case 'batch':
+        return await runBatch(rest, { cwd, stdout, stdin: io.stdin });
+      case 'edit':
+        return await runEdit(rest, { cwd, stdout, stdin: io.stdin });
+      case 'withdraw':
+        return await runWithdraw(rest, { cwd, stdout, stdin: io.stdin });
+      case 'depend':
+        return await runDepend('depend', rest, { cwd, stdout, stdin: io.stdin });
+      case 'undepend':
+        return await runDepend('undepend', rest, { cwd, stdout, stdin: io.stdin });
+      case 'start':
+        return await runStart(rest, { cwd, stdout, stdin: io.stdin });
+      case 'pause':
+        return await runPause(rest, { cwd, stdout, stdin: io.stdin });
+      case 'finish':
+        return await runFinish(rest, { cwd, stdout, stdin: io.stdin });
+      case 'ask':
+        return await runAsk(rest, { cwd, stdout, stdin: io.stdin });
+      case 'note':
+        return await runNote(rest, { cwd, stdout, stdin: io.stdin });
+      case 'attach':
+        return await runAttach(rest, { cwd, stdout, stdin: io.stdin });
+      case 'close':
+        return await runClose(rest, { cwd, stdout, stdin: io.stdin });
       default:
         stderr(`Unknown command: ${command}`);
         stderr(HELP_TEXT);
