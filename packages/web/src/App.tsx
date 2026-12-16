@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Sparkles,
   Undo2,
+  Users,
   X,
 } from 'lucide-react';
 import type { CardColumn, Priority, YoloMode } from '@bates/core';
@@ -70,10 +71,12 @@ import {
   finishCard,
   getDepartmentHue,
   hasServerOrUiMismatch,
+  isDepartmentAtCapacity,
   latestAgentProgress,
   patchCardWithOcc,
   removeCardDependency,
   reorderGroupCards,
+  resolveDepartmentActiveCount,
   retireAgent,
   retireIdleAgents,
   setYoloMode,
@@ -81,6 +84,8 @@ import {
   subscribeToBoardEvents,
   subscribeToInboxEvents,
   switchProjectOnServer,
+  updateAllDepartmentWipLimits,
+  updateDepartmentWipLimit,
   withdrawProposal,
 } from './api/client.js';
 import { ActivityLog } from './components/ActivityLog.js';
@@ -107,6 +112,7 @@ import {
   UpdateBanner,
   formatVersionTag,
 } from './components/UpdateBanner.js';
+import { WorkerLimitsModal } from './components/WorkerLimitsModal.js';
 import type { WorkMetricsCardInput } from './components/WorkMetricsBadge.js';
 import {
   STORAGE_AUTH_TOKEN_KEY,
@@ -436,6 +442,7 @@ export function App() {
   const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
   const [showQrModal, setShowQrModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+  const [workerLimitsOpen, setWorkerLimitsOpen] = useState<boolean>(false);
   const [openPopover, setOpenPopover] = useState<
     'dept' | 'priority' | 'settings' | 'running' | 'blocked' | null
   >(null);
@@ -927,6 +934,7 @@ export function App() {
           setReleasesRefreshSeq((seq) => seq + 1);
         }
         if (
+          event.event_type === 'department.upserted' ||
           event.event_type === 'agent.offline' ||
           event.event_type === 'card.review_approved' ||
           event.event_type === 'card.review_denied'
@@ -988,7 +996,8 @@ export function App() {
     showNewCardModal ||
     showProjectManagerModal ||
     showAuthModal ||
-    showQrModal;
+    showQrModal ||
+    workerLimitsOpen;
   const autoReloadScheduled =
     updateMismatch && !hasBlockingEditModal && !autoReloadCancelled;
 
@@ -2024,6 +2033,8 @@ export function App() {
       } else if (event.key === 'Escape') {
         if (openPopover !== null) {
           setOpenPopover(null);
+        } else if (workerLimitsOpen) {
+          setWorkerLimitsOpen(false);
         } else if (showShortcutsModal) {
           setShowShortcutsModal(false);
         } else if (selectedCardId) {
@@ -2117,6 +2128,7 @@ export function App() {
     showShortcutsModal,
     showToast,
     undoStack,
+    workerLimitsOpen,
   ]);
 
   useEffect(() => {
@@ -2592,6 +2604,82 @@ export function App() {
     showToast,
   ]);
 
+  const handleUpdateDepartmentWipLimit = useCallback(
+    async (deptId: string, wipLimit: number) => {
+      if (connectionMode === 'preview') {
+        return;
+      }
+      try {
+        const res = await executeWithAuthRecovery(
+          (token) =>
+            updateDepartmentWipLimit(deptId, wipLimit, activeProjectId, {
+              baseUrl: apiBaseUrl,
+              token,
+            }),
+          {
+            authPromptNotice:
+              'Enter your Bates Bearer token to update worker limits.',
+          },
+        );
+        setBoardState((prev) => ({
+          ...prev,
+          departments: res.departments,
+        }));
+        showToast(
+          'info',
+          `Updated ${deptId} worker limit to ${wipLimit === 0 ? 'Unlimited' : String(wipLimit)}`,
+        );
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : `Failed to update ${deptId} worker limit`,
+          );
+        }
+        throw err;
+      }
+    },
+    [activeProjectId, apiBaseUrl, connectionMode, executeWithAuthRecovery, showToast],
+  );
+
+  const handleUpdateAllDepartmentWipLimits = useCallback(
+    async (wipLimit: number) => {
+      if (connectionMode === 'preview') {
+        return;
+      }
+      try {
+        const res = await executeWithAuthRecovery(
+          (token) =>
+            updateAllDepartmentWipLimits(wipLimit, activeProjectId, {
+              baseUrl: apiBaseUrl,
+              token,
+            }),
+          {
+            authPromptNotice:
+              'Enter your Bates Bearer token to update all department worker limits.',
+          },
+        );
+        setBoardState((prev) => ({
+          ...prev,
+          departments: res.departments,
+        }));
+        showToast(
+          'info',
+          `Updated all worker limits to ${wipLimit === 0 ? 'Unlimited' : String(wipLimit)}`,
+        );
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Failed to update department worker limits',
+          );
+        }
+        throw err;
+      }
+    },
+    [activeProjectId, apiBaseUrl, connectionMode, executeWithAuthRecovery, showToast],
+  );
+
   const pendingDecisions = useMemo(
     () => boardState.snapshot.pending_decisions ?? [],
     [boardState.snapshot.pending_decisions],
@@ -2653,6 +2741,23 @@ export function App() {
     }
     return Array.from(ids);
   }, [boardState.departments]);
+
+  const workerSummary = useMemo(() => {
+    const totalActive = boardState.cards.filter((c) => c.column === 'in_progress').length;
+    const capped = boardState.departments
+      .map((dept) => {
+        const active = resolveDepartmentActiveCount(dept, boardState.cards);
+        return {
+          id: dept.id,
+          active,
+          limit: dept.wip_limit,
+          atCapacity: isDepartmentAtCapacity(dept, active),
+        };
+      })
+      .filter((item) => item.atCapacity)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return { totalActive, capped };
+  }, [boardState.cards, boardState.departments]);
 
   const workspaceKey = JSON.stringify([apiBaseUrl, loadedProjectKey]);
   const [alerts, setAlerts] = useState(() => readStorage('bates.desktopAlerts', 'off') === 'on');
@@ -3226,6 +3331,49 @@ export function App() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="worker-limits-button"
+                onClick={() => setWorkerLimitsOpen(true)}
+                title={
+                  workerSummary.capped.length > 0
+                    ? `Worker capacity reached: ${workerSummary.capped.map((d) => `${d.id} ${String(d.active)}/${String(d.limit)}`).join(', ')}. Click to configure limits.`
+                    : 'Configure department worker concurrency limits'
+                }
+                className={`bh-touch-target inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bh-border-active)] ${
+                  workerSummary.capped.length > 0
+                    ? 'border-[var(--bh-state-review)] text-[var(--bh-state-review)] hover:opacity-90'
+                    : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                }`}
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  ...(workerSummary.capped.length > 0
+                    ? {
+                        backgroundColor:
+                          'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-canvas))',
+                      }
+                    : {}),
+                }}
+              >
+                <Users aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                {workerSummary.capped.length > 0 ? (
+                  <>
+                    <span className="tabular-nums">Workers · Cap</span>
+                    <span className="hidden md:inline-flex items-center rounded border border-[var(--bh-state-review)] bg-[var(--bh-bg-elevated)] px-1 py-0.5 text-[10px] leading-none font-semibold tabular-nums">
+                      {workerSummary.capped[0]!.id} {String(workerSummary.capped[0]!.active)}/
+                      {String(workerSummary.capped[0]!.limit)}
+                      {workerSummary.capped.length > 1
+                        ? ` +${String(workerSummary.capped.length - 1)}`
+                        : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span className="tabular-nums">
+                    Workers · {String(workerSummary.totalActive)}
+                  </span>
+                )}
+              </button>
+
               <InboxBell
                 items={inboxItems}
                 loading={inboxLoading}
@@ -3540,6 +3688,7 @@ export function App() {
                   cards={filteredCards}
                   groups={boardState.groups ?? []}
                   dependencies={boardState.dependencies ?? []}
+                  departments={boardState.departments}
                   agentNames={agentNames}
                   selectedCardId={selectedCardId}
                   selectedCardIds={multiSelectedIds}
@@ -3560,6 +3709,7 @@ export function App() {
                     setCreateCardError(null);
                     setShowNewCardModal(true);
                   }}
+                  onOpenWorkerLimits={() => setWorkerLimitsOpen(true)}
                 />
               </section>
             ) : activeView === 'board' ? (
@@ -3568,6 +3718,7 @@ export function App() {
                 agentNames={agentNames}
                 cards={filteredCards}
                 agents={boardState.agents}
+                departments={boardState.departments}
                 nowMs={nowMs}
                 movingCardId={movingCardId}
                 reviewingCardId={reviewingCardId}
@@ -3594,6 +3745,7 @@ export function App() {
                   setCreateCardError(null);
                   setShowNewCardModal(true);
                 }}
+                onOpenWorkerLimits={() => setWorkerLimitsOpen(true)}
               />
             ) : activeView === 'studio' ? (
               <PixelStudio
@@ -3804,6 +3956,17 @@ export function App() {
           apiBaseUrl={apiBaseUrl}
           executeWithAuthRecovery={executeWithAuthRecovery}
           onClose={() => setShowQrModal(false)}
+        />
+      )}
+
+      {workerLimitsOpen && (
+        <WorkerLimitsModal
+          departments={boardState.departments}
+          cards={boardState.cards}
+          isPreviewMode={connectionMode === 'preview'}
+          onUpdateDepartment={handleUpdateDepartmentWipLimit}
+          onUpdateAll={handleUpdateAllDepartmentWipLimits}
+          onClose={() => setWorkerLimitsOpen(false)}
         />
       )}
 

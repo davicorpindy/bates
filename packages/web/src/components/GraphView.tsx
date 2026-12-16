@@ -67,7 +67,11 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { BoardCardView } from '../api/client.js';
+import {
+  type BoardCardView,
+  type Department,
+  getWaitingDepartmentCapacity,
+} from '../api/client.js';
 
 export interface GraphContextMenuState {
   x: number;
@@ -100,6 +104,8 @@ export interface GraphViewProps {
   onSetYoloMode?: ((card: BoardCardView, mode: YoloMode) => Promise<void> | void) | undefined;
   onWithdrawOrDelete?: ((card: BoardCardView) => Promise<void> | void) | undefined;
   onCreateTaskInGroup?: ((groupId: string | null) => void) | undefined;
+  departments?: ReadonlyArray<Department> | undefined;
+  onOpenWorkerLimits?: (() => void) | undefined;
 }
 
 export function mapCardColumnToGraphState(column: BoardCardView['column']): GraphTaskState {
@@ -330,6 +336,8 @@ export function GraphView({
   onSetYoloMode,
   onWithdrawOrDelete,
   onCreateTaskInGroup,
+  departments,
+  onOpenWorkerLimits,
 }: GraphViewProps) {
   // App keys GraphView by workspace so preferences and camera never cross projects.
   const storageKey = workspaceKey ? 'bates.graph.v1.' + workspaceKey : null;
@@ -1468,6 +1476,11 @@ export function GraphView({
                 : card.column === 'in_progress' ? 'var(--bh-state-doing)'
                 : card.column === 'review' ? 'var(--bh-state-review)'
                 : 'var(--bh-text-muted)';
+              const waitingCapacity = getWaitingDepartmentCapacity(
+                card,
+                departments,
+                allCards ?? cards,
+              );
               return (
                 <div
                   key={card.id}
@@ -1543,6 +1556,31 @@ export function GraphView({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      {waitingCapacity && (
+                        <button
+                          type="button"
+                          data-graph-interactive="true"
+                          data-testid="graph-waiting-capacity-pill"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenWorkerLimits?.();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.stopPropagation();
+                            }
+                          }}
+                          title={`Department ${waitingCapacity.department.id} is at worker capacity (${String(waitingCapacity.active)}/${String(waitingCapacity.limit)}). Click to adjust limits.`}
+                          className="inline-flex cursor-pointer whitespace-nowrap shrink-0 items-center rounded border px-1.5 py-0.5 text-xs font-medium tabular-nums transition-opacity hover:opacity-90"
+                          style={{
+                            borderColor: 'color-mix(in srgb, var(--bh-state-review) 48%, transparent)',
+                            backgroundColor: 'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-elevated))',
+                            color: 'var(--bh-state-review)',
+                          }}
+                        >
+                          Waiting · {waitingCapacity.department.id} {String(waitingCapacity.active)}/{String(waitingCapacity.limit)}
+                        </button>
+                      )}
                       {card.waiting_for_human && (
                         <span
                           className="inline-flex items-center gap-0.5 rounded border bg-[var(--bh-priority-p0-bg)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--bh-state-ask)]"

@@ -23,9 +23,11 @@ import {
 } from 'lucide-react';
 import {
   type BoardCardView,
+  type Department,
   OPS_BOARD_COLUMNS,
   type AgentProgress,
   PROGRESS_PULSE_MS,
+  type WaitingDepartmentCapacity,
   latestAgentProgress,
   type OpsBoardColumn,
   computeLeaseCountdown,
@@ -35,6 +37,7 @@ import {
   formatReceiptBadge,
   getVerificationTierMeta,
   getDepartmentHue,
+  getWaitingDepartmentCapacity,
   groupCardsByColumn,
   isCardReadyAndUnclaimed,
   progressFreshness,
@@ -86,6 +89,8 @@ export interface OpsBoardProps {
     | undefined;
   onSetYoloMode?: ((card: BoardCardView, mode: YoloMode) => Promise<void> | void) | undefined;
   onOpenNewCard: () => void;
+  departments?: ReadonlyArray<Department> | undefined;
+  onOpenWorkerLimits?: (() => void) | undefined;
 }
 
 type KanbanColumnKey = (typeof OPS_BOARD_COLUMNS)[number];
@@ -190,6 +195,8 @@ export function OpsBoard({
   onBatchDeleteOrWithdraw,
   onSetYoloMode,
   onOpenNewCard,
+  departments,
+  onOpenWorkerLimits,
 }: OpsBoardProps) {
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [dropColumn, setDropColumn] = useState<OpsBoardColumn | null>(null);
@@ -625,6 +632,8 @@ export function OpsBoard({
                           }}
                           onReviewCard={onReviewCard}
                           onApproveProposal={onApproveProposal}
+                          waitingCapacity={getWaitingDepartmentCapacity(card, departments, cards)}
+                          onOpenWorkerLimits={onOpenWorkerLimits}
                           onDragStart={(e) => handleCardDragStart(e, card)}
                           onDragOver={(e) => {
                             e.preventDefault();
@@ -856,6 +865,8 @@ function OpsCardSurface({
   onContextMenu,
   onReviewCard,
   onApproveProposal,
+  waitingCapacity,
+  onOpenWorkerLimits,
   onDragStart,
   onDragOver,
   onDragEnd,
@@ -887,6 +898,8 @@ function OpsCardSurface({
       ) => Promise<void> | void)
     | undefined;
   onApproveProposal?: ((card: BoardCardView) => Promise<void> | void) | undefined;
+  waitingCapacity?: WaitingDepartmentCapacity | null | undefined;
+  onOpenWorkerLimits?: (() => void) | undefined;
   onDragStart: (e: DragEvent<HTMLElement>) => void;
   onDragOver: (e: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
@@ -1113,6 +1126,30 @@ function OpsCardSurface({
                 ? 'UNBLOCKED · UNCLAIMED'
                 : `BLOCKED · ${String(card.blocked_by.length)} DEP${card.blocked_by.length === 1 ? '' : 'S'}`}
             </span>
+            {waitingCapacity && (
+              <button
+                type="button"
+                data-testid="card-waiting-capacity-pill"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenWorkerLimits?.();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.stopPropagation();
+                  }
+                }}
+                title={`Department ${waitingCapacity.department.id} is at worker capacity (${String(waitingCapacity.active)}/${String(waitingCapacity.limit)}). Click to adjust limits.`}
+                className="inline-flex cursor-pointer whitespace-nowrap shrink-0 items-center rounded border px-1.5 py-0.5 text-xs font-medium tabular-nums transition-opacity hover:opacity-90"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--bh-state-review) 48%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-elevated))',
+                  color: 'var(--bh-state-review)',
+                }}
+              >
+                Waiting · {waitingCapacity.department.id} {String(waitingCapacity.active)}/{String(waitingCapacity.limit)}
+              </button>
+            )}
             {card.target_release && (
               <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-xs text-[var(--bh-text-muted)] tabular-nums">
                 {card.target_release}
