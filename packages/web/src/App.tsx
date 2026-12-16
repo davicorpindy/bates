@@ -10,6 +10,9 @@ import type {
 } from '@bates/core';
 import {
   BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Columns3,
   FolderGit2,
   FolderKanban,
@@ -23,6 +26,7 @@ import {
   RefreshCw,
   Rocket,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Undo2,
@@ -432,6 +436,9 @@ export function App() {
   const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
   const [showQrModal, setShowQrModal] = useState<boolean>(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+  const [openPopover, setOpenPopover] = useState<
+    'dept' | 'priority' | 'settings' | 'running' | 'blocked' | null
+  >(null);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [inboxLoading, setInboxLoading] = useState<boolean>(false);
   const pendingOpenCardIdRef = useRef<string | null>(null);
@@ -2015,7 +2022,9 @@ export function App() {
         setCreateCardError(null);
         setShowNewCardModal(true);
       } else if (event.key === 'Escape') {
-        if (showShortcutsModal) {
+        if (openPopover !== null) {
+          setOpenPopover(null);
+        } else if (showShortcutsModal) {
           setShowShortcutsModal(false);
         } else if (selectedCardId) {
           setSelectedCardId(null);
@@ -2100,6 +2109,7 @@ export function App() {
     handleMoveCard,
     handleStartTask,
     multiSelectedIds,
+    openPopover,
     priorityFilter,
     projects,
     searchQuery,
@@ -2108,6 +2118,24 @@ export function App() {
     showToast,
     undoStack,
   ]);
+
+  useEffect(() => {
+    if (openPopover === null) {
+      return;
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) {
+        setOpenPopover(null);
+        return;
+      }
+      const root = event.target.closest('[data-popover-id]');
+      if (root?.getAttribute('data-popover-id') !== openPopover) {
+        setOpenPopover(null);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [openPopover]);
 
   const handleCreateCard = useCallback(
     async (payload: CreateCardPayload) => {
@@ -2673,150 +2701,656 @@ export function App() {
   };
   const statusMeta =
     connectionMode === 'live'
-      ? { label: 'Live', dot: '#2bb3a3', text: '#2bb3a3' }
+      ? { label: 'Live', color: 'var(--bh-state-todo)' }
       : connectionMode === 'reconnecting'
-        ? { label: 'Reconnecting', dot: '#e0a63e', text: '#e0a63e' }
-        : { label: loading ? 'Connecting…' : 'Offline', dot: '#a394e8', text: '#a394e8' };
+        ? { label: 'Reconnecting', color: 'var(--bh-state-review)' }
+        : { label: loading ? 'Connecting…' : 'Offline', color: 'var(--bh-dept-sound)' };
+
+  const versionStamp =
+    typeof __BATES_BUILD__ === 'string'
+      ? __BATES_BUILD__
+      : formatVersionTag(latestServerVersion ?? initialServerVersion) || 'v1.2.1';
+
+  const hasUpdateStrip =
+    updateMismatch ||
+    serverRestarting ||
+    Boolean(updateInfo?.update_available && updateInfo.latest_version);
+
+  const navItems: ReadonlyArray<{
+    id: ActiveView;
+    label: string;
+    shortcut: string;
+    icon: typeof GitFork;
+  }> = [
+    { id: 'graph', label: 'Graph', shortcut: 'G', icon: GitFork },
+    { id: 'board', label: 'Kanban', shortcut: 'B', icon: Columns3 },
+    { id: 'decisions', label: 'Decisions', shortcut: 'D', icon: ShieldCheck },
+    { id: 'releases', label: 'Releases', shortcut: 'R', icon: Rocket },
+    { id: 'studio', label: 'Studio', shortcut: 'S', icon: Sparkles },
+  ];
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden xl:pl-48 bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
-      <header className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3 xl:fixed xl:inset-y-0 xl:left-0 xl:w-48 xl:flex-col xl:flex-nowrap xl:items-stretch xl:gap-6 xl:border-r xl:border-[var(--bh-border-hairline)] xl:bg-[var(--bh-bg-surface)] xl:px-3 xl:py-5">
-            <div className="flex items-center gap-2 xl:pl-1">
-              <BatesLogo />
-              <div>
-                <div className="flex items-center gap-2 xl:flex-col xl:items-start xl:gap-1">
-                  <span
-                    className="text-sm font-bold tracking-tight text-[var(--bh-text-primary)]"
-                    style={{ fontFamily: 'var(--bh-font-display)' }}
-                  >
-                    BATES
-                  </span>
-                  <span
-                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
-                  >
-                    {typeof __BATES_BUILD__ === 'string' ? __BATES_BUILD__ : 'OPS'}
-                  </span>
-                </div>
+    <div className="flex h-screen flex-col lg:flex-row overflow-hidden bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
+      <aside
+        aria-label="Primary Sidebar"
+        className="shrink-0 flex flex-col border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-52 lg:border-b-0 lg:border-r"
+      >
+        <div className="flex items-center justify-between gap-3 px-3 py-2 lg:flex-col lg:items-stretch lg:gap-4 lg:py-4">
+          <div className="flex items-center gap-2.5 lg:px-1">
+            <BatesLogo />
+            <div className="min-w-0 leading-tight">
+              <div
+                className="text-sm font-bold tracking-tight text-[var(--bh-text-primary)]"
+                style={{ fontFamily: 'var(--bh-font-display)' }}
+              >
+                BATES
+              </div>
+              <div className="hidden lg:block truncate text-[11px] text-[var(--bh-text-muted)]">
+                Agent Control Plane
               </div>
             </div>
+          </div>
 
-            <nav
-              aria-label="Primary View Switcher"
-              className="flex max-w-full items-center gap-1 overflow-x-auto xl:flex-col xl:items-stretch xl:overflow-y-auto"
+          <div
+            className="flex items-center gap-2 lg:hidden text-xs"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <span className="inline-flex items-center gap-1.5" style={{ color: statusMeta.color }}>
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${connectionMode === 'live' ? 'animate-pulse' : ''}`}
+                style={{ backgroundColor: statusMeta.color }}
+              />
+              {statusMeta.label}
+            </span>
+            {hostedMode?.non_loopback && (
+              <span
+                data-testid="hosted-mode-badge-mobile"
+                className="inline-flex items-center rounded border border-[color-mix(in_srgb,var(--bh-state-doing)_45%,transparent)] bg-[color-mix(in_srgb,var(--bh-state-doing)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--bh-state-doing)]"
+              >
+                HOSTED
+              </span>
+            )}
+            <span
+              data-testid="mobile-version"
+              className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
             >
-              <button
-                type="button"
-                aria-current={activeView === 'graph' ? 'page' : undefined}
-                onClick={() => setActiveView('graph')}
-                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  activeView === 'graph'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
-                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
-                }`}
-              >
-                <GitFork className="h-4 w-4" />
-                Graph
-                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  G
-                </kbd>
-              </button>
+              {versionStamp}
+            </span>
+          </div>
+        </div>
 
+        <nav
+          aria-label="Primary View Switcher"
+          className="flex items-center gap-1 overflow-x-auto px-3 pb-2 lg:flex-col lg:items-stretch lg:overflow-x-visible lg:overflow-y-auto lg:px-3 lg:pb-3"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeView === item.id;
+            return (
               <button
+                key={item.id}
                 type="button"
-                aria-current={activeView === 'board' ? 'page' : undefined}
-                onClick={() => setActiveView('board')}
-                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  activeView === 'board'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
-                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => setActiveView(item.id)}
+                className={`bh-touch-target inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bh-border-active)] ${
+                  isActive
+                    ? 'bg-[var(--bh-surface-hover)] text-[var(--bh-text-primary)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--bh-state-doing)_45%,transparent)]'
+                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
                 }`}
               >
-                <Columns3 className="h-4 w-4" />
-                Kanban
-                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  B
-                </kbd>
-              </button>
-
-              <button
-                type="button"
-                aria-current={activeView === 'decisions' ? 'page' : undefined}
-                onClick={() => setActiveView('decisions')}
-                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  activeView === 'decisions'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
-                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Decisions
-                {pendingDecisionCounts.total > 0 && (
+                <Icon
+                  aria-hidden="true"
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? 'text-[var(--bh-state-doing)]' : 'text-[var(--bh-text-muted)]'
+                  }`}
+                />
+                <span>{item.label}</span>
+                {item.id === 'decisions' && pendingDecisionCounts.total > 0 && (
                   <span
                     data-testid="decisions-pending-badge"
                     className="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
                     style={{
                       backgroundColor:
                         pendingDecisionCounts.conflict > 0
-                          ? 'rgba(224, 82, 82, 0.2)'
-                          : 'rgba(224, 166, 62, 0.2)',
+                          ? 'var(--bh-priority-p0-bg)'
+                          : 'var(--bh-priority-p1-bg)',
                       color:
-                        pendingDecisionCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                        pendingDecisionCounts.conflict > 0
+                          ? 'var(--bh-priority-p0)'
+                          : 'var(--bh-priority-p1)',
                       border:
                         pendingDecisionCounts.conflict > 0
-                          ? '1px solid rgba(224, 82, 82, 0.5)'
-                          : '1px solid rgba(224, 166, 62, 0.45)',
+                          ? '1px solid color-mix(in srgb, var(--bh-priority-p0) 50%, transparent)'
+                          : '1px solid color-mix(in srgb, var(--bh-priority-p1) 45%, transparent)',
                     }}
                   >
                     {String(pendingDecisionCounts.total)}
                   </span>
                 )}
-                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  D
+                <kbd
+                  aria-hidden="true"
+                  className="ml-auto hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--bh-text-muted)] lg:inline-flex"
+                >
+                  {item.shortcut}
                 </kbd>
               </button>
+            );
+          })}
+        </nav>
 
+        <div
+          data-testid="sidebar-footer"
+          className="mt-auto hidden lg:flex flex-col gap-2 border-t border-[var(--bh-border-hairline)] px-3 py-3 text-xs"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  connectionMode === 'live' ? 'animate-pulse' : ''
+                }`}
+                style={{ backgroundColor: statusMeta.color }}
+              />
+              <span className="truncate font-medium" style={{ color: statusMeta.color }}>
+                {statusMeta.label}
+              </span>
+              <span className="truncate text-[11px] text-[var(--bh-text-muted)] tabular-nums">
+                · {String(boardState.snapshot.ready_count)} ready
+              </span>
+            </span>
+            {connectionMode === 'preview' && (
               <button
                 type="button"
-                aria-current={activeView === 'releases' ? 'page' : undefined}
-                onClick={() => setActiveView('releases')}
-                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  activeView === 'releases'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
-                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
-                }`}
+                onClick={() => void loadWorkspace()}
+                aria-label="Reconnect live server"
+                title="Attempt live server connection"
+                className="inline-flex shrink-0 items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
-                <Rocket className="h-4 w-4" />
-                Releases
-                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  R
-                </kbd>
+                <RefreshCw aria-hidden="true" className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
               </button>
-
-              <button
-                type="button"
-                aria-current={activeView === 'studio' ? 'page' : undefined}
-                onClick={() => setActiveView('studio')}
-                className={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                  activeView === 'studio'
-                    ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-dept-core)]'
-                    : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-bg-elevated)]'
-                }`}
-              >
-                <Sparkles className="h-4 w-4" />
-                Studio
-                <kbd aria-hidden="true" className="ml-auto hidden rounded xl:block border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-                  S
-                </kbd>
-              </button>
-            </nav>
+            )}
           </div>
 
-          <div
-            className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
-          >
+          {connectionMode !== 'preview' && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('graph');
+                  setOpenPopover('running');
+                }}
+                className="inline-flex flex-1 items-center justify-between gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--bh-state-doing)]" />
+                  Run
+                </span>
+                <span className="tabular-nums text-[var(--bh-text-primary)]">
+                  {String(attention.running.length)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('graph');
+                  setOpenPopover('blocked');
+                }}
+                className="inline-flex flex-1 items-center justify-between gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--bh-state-blocked)]" />
+                  Blk
+                </span>
+                <span className="tabular-nums text-[var(--bh-text-primary)]">
+                  {String(attention.blocked.length)}
+                </span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--bh-text-muted)]">
+            <span data-testid="sidebar-version" className="truncate tabular-nums">
+              {versionStamp}
+            </span>
+            {hostedMode?.non_loopback && (
+              <span
+                data-testid="hosted-mode-badge"
+                title={
+                  hostedMode.require_auth_read
+                    ? 'Hosted non-loopback server (read + write Bearer auth required)'
+                    : 'Hosted non-loopback / LAN server'
+                }
+                className="inline-flex shrink-0 items-center rounded border border-[color-mix(in_srgb,var(--bh-state-doing)_45%,transparent)] bg-[color-mix(in_srgb,var(--bh-state-doing)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--bh-state-doing)]"
+              >
+                HOSTED
+              </span>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+        <header
+          data-testid="command-bar"
+          className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5"
+        >
+          <div className="flex min-h-[36px] items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2">
+                <FolderGit2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
+                <select
+                  aria-label="Active Project"
+                  title="Active project (Shift+← / Shift+→ to switch)"
+                  value={activeProjectId ?? ''}
+                  disabled={switchingProject || projects.length === 0}
+                  onChange={(e) => void handleSwitchProject(e.target.value)}
+                  className="max-w-[120px] xl:max-w-[165px] bg-transparent py-0.5 text-xs text-[var(--bh-text-primary)] outline-none disabled:opacity-60"
+                >
+                  {projects.length === 0 ? (
+                    <option value="">
+                      {connectionMode === 'preview' ? 'Workspace' : 'default'}
+                    </option>
+                  ) : (
+                    projects.map((proj) => (
+                      <option
+                        key={proj.id}
+                        value={proj.id}
+                        className="bg-[var(--bh-bg-surface)] text-[var(--bh-text-primary)]"
+                      >
+                        {proj.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowProjectManagerModal(true)}
+                  disabled={connectionMode === 'preview'}
+                  title="Manage registered projects, rename, remove, and sync agent instruction files (Shift+← / Shift+→)"
+                  aria-label="Open Project Manager"
+                  className="bh-touch-target ml-0.5 inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-active)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
+                >
+                  <FolderKanban aria-hidden="true" className="h-3 w-3 shrink-0" />
+                  <span className="hidden xl:inline">Projects</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-testid="new-card-button"
+                disabled={connectionMode === 'preview'}
+                onClick={() => {
+                  setNewCardGroupId(null);
+                  setCreateCardError(null);
+                  setShowNewCardModal(true);
+                }}
+                title="Create new card (N)"
+                className="bh-touch-target inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded bg-[var(--bh-state-doing)] px-2.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bh-border-active)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span>New Card</span>
+              </button>
+
+              {(activeView === 'graph' || activeView === 'board') && (
+                <>
+                  <div className="relative min-w-[120px] flex-1 max-w-[240px]">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--bh-text-muted)]"
+                    />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter by ID, title, tag… (/)"
+                      aria-label="Filter cards"
+                      className="h-8 w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] pl-8 pr-2.5 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-border-active)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    />
+                  </div>
+
+                  <div className="relative shrink-0" data-popover-id="dept">
+                    <button
+                      type="button"
+                      data-testid="dept-filter-button"
+                      aria-haspopup="menu"
+                      aria-expanded={openPopover === 'dept'}
+                      onClick={() => setOpenPopover((v) => (v === 'dept' ? null : 'dept'))}
+                      className={`bh-touch-target inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs transition-colors ${
+                        departmentFilter !== null
+                          ? 'border-[var(--bh-border-active)] bg-[var(--bh-surface-hover)] text-[var(--bh-text-primary)]'
+                          : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      {departmentFilter !== null && (
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: getDepartmentHue(departmentFilter) }}
+                        />
+                      )}
+                      <span>Dept</span>
+                      {departmentFilter !== null && (
+                        <span className="rounded bg-[var(--bh-bg-elevated)] px-1 py-0.5 text-[10px] leading-none font-semibold text-[var(--bh-state-doing)] tabular-nums">
+                          · 1
+                        </span>
+                      )}
+                      <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)]" />
+                    </button>
+
+                    <div
+                      role="menu"
+                      aria-label="Filter by department"
+                      data-testid="dept-filter-popover"
+                      className={
+                        openPopover === 'dept'
+                          ? 'absolute left-0 top-full z-50 mt-1.5 w-48 max-w-[calc(100vw-1.5rem)] rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-1.5 shadow-2xl'
+                          : 'hidden'
+                      }
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={departmentFilter === null}
+                        onClick={() => {
+                          setDepartmentFilter(null);
+                          setOpenPopover(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)]"
+                      >
+                        <span>All Departments</span>
+                        {departmentFilter === null && (
+                          <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--bh-state-doing)]" />
+                        )}
+                      </button>
+                      {departmentList.map((dept) => {
+                        const hue = getDepartmentHue(dept);
+                        const active = departmentFilter === dept;
+                        return (
+                          <button
+                            key={dept}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setDepartmentFilter((prev) => (prev === dept ? null : dept));
+                              setOpenPopover(null);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs uppercase text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="h-2 w-2 rounded-full"
+                                style={{ backgroundColor: hue }}
+                              />
+                              <span style={active ? { color: hue } : undefined}>{dept}</span>
+                            </span>
+                            {active && (
+                              <Check aria-hidden="true" className="h-3.5 w-3.5" style={{ color: hue }} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="relative shrink-0" data-popover-id="priority">
+                    <button
+                      type="button"
+                      data-testid="priority-filter-button"
+                      aria-haspopup="menu"
+                      aria-expanded={openPopover === 'priority'}
+                      onClick={() => setOpenPopover((v) => (v === 'priority' ? null : 'priority'))}
+                      className={`bh-touch-target inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs transition-colors ${
+                        priorityFilter !== null
+                          ? 'border-[var(--bh-border-active)] bg-[var(--bh-surface-hover)] text-[var(--bh-text-primary)]'
+                          : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                      }`}
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <span>Priority</span>
+                      {priorityFilter !== null && (
+                        <span className="rounded bg-[var(--bh-bg-elevated)] px-1 py-0.5 text-[10px] leading-none font-semibold text-[var(--bh-priority-p1)] tabular-nums">
+                          · 1
+                        </span>
+                      )}
+                      <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)]" />
+                    </button>
+
+                    <div
+                      role="menu"
+                      aria-label="Filter by priority"
+                      data-testid="priority-filter-popover"
+                      className={
+                        openPopover === 'priority'
+                          ? 'absolute left-0 top-full z-50 mt-1.5 w-40 max-w-[calc(100vw-1.5rem)] rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-1.5 shadow-2xl'
+                          : 'hidden'
+                      }
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={priorityFilter === null}
+                        onClick={() => {
+                          setPriorityFilter(null);
+                          setOpenPopover(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)]"
+                      >
+                        <span>All Priorities</span>
+                        {priorityFilter === null && (
+                          <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--bh-state-doing)]" />
+                        )}
+                      </button>
+                      {(['P0', 'P1', 'P2'] as const).map((p) => {
+                        const active = priorityFilter === p;
+                        const pColor =
+                          p === 'P0'
+                            ? 'var(--bh-priority-p0)'
+                            : p === 'P1'
+                              ? 'var(--bh-priority-p1)'
+                              : 'var(--bh-priority-p2)';
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setPriorityFilter((prev) => (prev === p ? null : p));
+                              setOpenPopover(null);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                          >
+                            <span className="font-semibold" style={{ color: pColor }}>
+                              {p}
+                            </span>
+                            {active && (
+                              <Check aria-hidden="true" className="h-3.5 w-3.5" style={{ color: pColor }} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {undoStack.canUndo && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void undoStack.performUndo().then((entry) => {
+                          if (entry) showToast('info', `Undid: ${entry.label}`);
+                        })
+                      }
+                      title={`Undo ${undoStack.latestUndoLabel ?? ''} (Ctrl/Cmd+Z)`}
+                      aria-label="Undo"
+                      className="bh-touch-target hidden md:inline-flex h-8 shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <Undo2 aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {undoStack.canRedo && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void undoStack.performRedo().then((entry) => {
+                          if (entry) showToast('info', `Redid: ${entry.label}`);
+                        })
+                      }
+                      title="Redo (Ctrl/Cmd+Shift+Z)"
+                      aria-label="Redo"
+                      className="bh-touch-target hidden md:inline-flex h-8 shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <Redo2 aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  <span
+                    className="hidden xl:inline-flex shrink-0 text-[11px] text-[var(--bh-text-muted)] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    {String(filteredCards.length)}/{String(boardState.cards.length)}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <InboxBell
+                items={inboxItems}
+                loading={inboxLoading}
+                onSelectItem={handleSelectInboxItem}
+                onRefresh={() => void refreshInbox()}
+              />
+
+              <Appearance theme={theme} onChange={setTheme} />
+
+              <div className="relative shrink-0" data-popover-id="settings">
+                <button
+                  type="button"
+                  data-testid="settings-menu-button"
+                  aria-haspopup="menu"
+                  aria-expanded={openPopover === 'settings'}
+                  onClick={() => setOpenPopover((v) => (v === 'settings' ? null : 'settings'))}
+                  className="bh-touch-target inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bh-border-active)]"
+                >
+                  <Settings aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Settings</span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`h-3 w-3 shrink-0 transition-transform ${
+                      openPopover === 'settings' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                <div
+                  role="menu"
+                  aria-label="Settings menu"
+                  data-testid="settings-popover"
+                  aria-hidden={openPopover !== 'settings'}
+                  className={
+                    openPopover === 'settings'
+                      ? 'absolute right-0 top-full z-50 mt-1.5 grid max-h-[70vh] w-60 max-w-[calc(100vw-1.5rem)] gap-2 overflow-auto rounded-xl border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-2xl'
+                      : 'hidden'
+                  }
+                >
+                  <button
+                    type="button"
+                    data-testid="mobile-qr-button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setShowQrModal(true);
+                    }}
+                    disabled={connectionMode === 'preview'}
+                    title="Open single-use Mobile QR login handoff"
+                    className="bh-touch-target inline-flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-active)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
+                  >
+                    <QrCode aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
+                    <span>Mobile QR</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setAuthNotice(null);
+                      setShowAuthModal(true);
+                    }}
+                    className="bh-touch-target inline-flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                  >
+                    <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                    <span>{authToken.trim().length > 0 ? 'Token Set' : 'Auth'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setShowSetupModal(true);
+                    }}
+                    aria-label="Open setup guide"
+                    title="Setup guide, MCP config & background service"
+                    className="bh-touch-target inline-flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-active)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                  >
+                    <BookOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
+                    <span>Setup</span>
+                  </button>
+
+                  <DitherTransition
+                    trigger="card_done"
+                    activeKey={rgbPreviewPulseKey}
+                    fringe={rgbFringe}
+                    department="art"
+                    durationMs={900}
+                    className="rounded"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRgbFringe((v) => !v);
+                        setRgbPreviewPulseKey((k) => k + 1);
+                      }}
+                      aria-pressed={rgbFringe}
+                      title="Toggle CRT RGB chromatic aberration fringe on Bayer dither celebration waves (Card Done, Decision Approved, Release Shipped)"
+                      className={`bh-touch-target inline-flex w-full items-center gap-2 rounded border px-2.5 py-1.5 text-xs transition-colors ${
+                        rgbFringe
+                          ? 'border-[var(--bh-dept-art)] bg-[color-mix(in_srgb,var(--bh-dept-art)_14%,transparent)] text-[var(--bh-dept-art)]'
+                          : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                      }`}
+                    >
+                      <Radio aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      <span>RGB Fringe</span>
+                    </button>
+                  </DitherTransition>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal((v) => !v)}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="bh-touch-target inline-flex h-8 shrink-0 items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+              >
+                <HelpCircle aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {hasUpdateStrip && (
+          <div className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5">
             <UpdateBanner
               serverVersion={latestServerVersion ?? initialServerVersion}
               updateInfo={updateInfo}
@@ -2826,268 +3360,28 @@ export function App() {
               onReload={() => window.location.reload()}
               onCancelAutoReload={() => setAutoReloadCancelled(true)}
             />
-
-            <div className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5">
-              <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
-              <select
-                aria-label="Active Project"
-                value={activeProjectId ?? ''}
-                disabled={switchingProject || projects.length === 0}
-                onChange={(e) => void handleSwitchProject(e.target.value)}
-                className="max-w-[170px] bg-transparent py-0.5 text-[11px] text-[var(--bh-text-primary)] outline-none disabled:opacity-60"
-              >
-                {projects.length === 0 ? (
-                  <option value="">
-                    {connectionMode === 'preview' ? 'Workspace' : 'default'}
-                  </option>
-                ) : (
-                  projects.map((proj) => (
-                    <option
-                      key={proj.id}
-                      value={proj.id}
-                      className="bg-[var(--bh-bg-surface)] text-[var(--bh-text-primary)]"
-                    >
-                      {proj.name}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => setShowProjectManagerModal(true)}
-                disabled={connectionMode === 'preview'}
-                title="Manage registered projects, rename, remove, and sync agent instruction files"
-                aria-label="Open Project Manager"
-                className="ml-1 inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
-              >
-                <FolderKanban className="h-3 w-3" />
-                Projects
-              </button>
-            </div>
-
-            <div className="inline-flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  connectionMode === 'live' ? 'animate-pulse' : ''
-                }`}
-                style={{ backgroundColor: statusMeta.dot }}
-              />
-              <span style={{ color: statusMeta.text }}>{statusMeta.label}</span>
-              <span className="text-[var(--bh-text-muted)] tabular-nums">
-                · {String(boardState.snapshot.ready_count)} ready
-              </span>
-              {connectionMode === 'preview' && (
-                <button
-                  type="button"
-                  onClick={() => void loadWorkspace()}
-                  title="Attempt live server connection"
-                  className="ml-1 inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-                </button>
-              )}
-            </div>
-
-            {hostedMode?.non_loopback && (
-              <span
-                data-testid="hosted-mode-badge"
-                title={
-                  hostedMode.require_auth_read
-                    ? 'Hosted non-loopback server (read + write Bearer auth required)'
-                    : 'Hosted non-loopback / LAN server'
-                }
-                className="inline-flex items-center rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.12)] px-2 py-1 text-[10px] font-semibold tracking-wider text-[#6fa8dc]"
-              >
-                HOSTED
-              </span>
-            )}
-
-            <InboxBell
-              items={inboxItems}
-              loading={inboxLoading}
-              onSelectItem={handleSelectInboxItem}
-              onRefresh={() => void refreshInbox()}
-            />
-
-            <Appearance theme={theme} onChange={setTheme} />
-            <details
-              className="relative"
-              onBlur={e => {
-                if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Escape') {
-                  e.currentTarget.open = false;
-                  e.currentTarget.querySelector('summary')?.focus();
-                }
-              }}
-            >
-              <summary className="cursor-pointer rounded-md border border-[var(--bh-border-hairline)] px-3 py-1.5 text-xs">Settings</summary>
-              <div className="fixed right-3 z-50 mt-2 grid max-h-[55vh] w-56 gap-2 overflow-auto rounded-xl border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-xl"
-                onClick={e => { if ((e.target as Element).closest('button:not([aria-pressed])')) e.currentTarget.closest('details')?.removeAttribute('open'); }}>
-            <button
-              type="button"
-              data-testid="mobile-qr-button"
-              onClick={() => setShowQrModal(true)}
-              disabled={connectionMode === 'preview'}
-              title="Open single-use Mobile QR login handoff"
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)] disabled:opacity-45"
-            >
-              <QrCode className="h-3.5 w-3.5 text-[#2bb3a3]" />
-              Mobile QR
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setAuthNotice(null);
-                setShowAuthModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              {authToken.trim().length > 0 ? 'Token Set' : 'Auth'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowSetupModal(true)}
-              aria-label="Open setup guide"
-              title="Setup guide, MCP config & background service"
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-[#2bb3a3]" />
-              Setup
-            </button>
-
-            <DitherTransition
-              trigger="card_done"
-              activeKey={rgbPreviewPulseKey}
-              fringe={rgbFringe}
-              department="art"
-              durationMs={900}
-              className="rounded"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setRgbFringe((v) => !v);
-                  setRgbPreviewPulseKey((k) => k + 1);
-                }}
-                aria-pressed={rgbFringe}
-                title="Toggle CRT RGB chromatic aberration fringe on Bayer dither celebration waves (Card Done, Decision Approved, Release Shipped)"
-                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors ${
-                  rgbFringe
-                    ? 'border-[var(--bh-dept-art)] bg-[rgba(224,122,99,0.14)] text-[#e07a63]'
-                    : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-                }`}
-              >
-                <Radio className="h-3.5 w-3.5" />
-                RGB Fringe
-              </button>
-            </DitherTransition>
-
-              </div>
-            </details>
-
-            <button
-              type="button"
-              onClick={() => setShowShortcutsModal((v) => !v)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-            >
-              <HelpCircle className="h-3.5 w-3.5" />
-            </button>
           </div>
-        </div>
+        )}
 
-        {(activeView === 'graph' || activeView === 'board') && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-4 py-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--bh-text-muted)]" />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter by ID, title, tag, branch, agent... (/)"
-                  aria-label="Filter cards"
-                  className="w-64 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] py-1 pl-8 pr-3 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-dept-core)]"
-                  style={{ fontFamily: 'var(--bh-font-mono)' }}
-                />
-              </div>
-
-              <div
-                className="flex flex-wrap items-center gap-1"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setDepartmentFilter(null)}
-                  className={`rounded border px-2.5 py-1 text-[11px] transition-colors ${
-                    departmentFilter === null
-                      ? 'border-[var(--bh-text-secondary)] bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
-                  }`}
-                >
-                  All
-                </button>
-
-                {departmentList.map((dept) => {
-                  const hue = getDepartmentHue(dept);
-                  const active = departmentFilter === dept;
-                  return (
-                    <button
-                      key={dept}
-                      type="button"
-                      onClick={() =>
-                        setDepartmentFilter((prev) => (prev === dept ? null : dept))
-                      }
-                      className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] uppercase transition-colors"
-                      style={{
-                        borderColor: active ? hue : 'var(--bh-border-hairline)',
-                        backgroundColor: active ? `${hue}22` : 'var(--bh-bg-surface)',
-                        color: active ? hue : 'var(--bh-text-secondary)',
-                      }}
-                    >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: hue }}
-                      />
-                      {dept}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                className="flex items-center gap-1"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
-              >
-                {(['P0', 'P1', 'P2'] as const).map((p) => {
-                  const active = priorityFilter === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPriorityFilter((prev) => (prev === p ? null : p))}
-                      className={`rounded border px-2 py-1 text-[10px] transition-colors ${
-                        active
-                          ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.16)] text-[var(--bh-dept-qa)]'
-                          : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+        {toastMessage && (
+          <div
+            role="status"
+            className="flex shrink-0 items-center justify-between border-b border-[var(--bh-border-hairline)] px-4 py-1.5 text-xs"
+            style={{
+              fontFamily: 'var(--bh-font-mono)',
+              backgroundColor:
+                toastMessage.kind === 'error'
+                  ? 'color-mix(in srgb, var(--bh-state-blocked) 14%, var(--bh-bg-surface))'
+                  : 'color-mix(in srgb, var(--bh-state-todo) 12%, var(--bh-bg-surface))',
+              color:
+                toastMessage.kind === 'error'
+                  ? 'var(--bh-state-blocked)'
+                  : 'var(--bh-state-todo)',
+            }}
+          >
+            <span>{toastMessage.text}</span>
             <div className="flex items-center gap-2">
-              {undoStack.canUndo && (
+              {toastMessage.undoable && undoStack.canUndo && (
                 <button
                   type="button"
                   onClick={() =>
@@ -3095,286 +3389,257 @@ export function App() {
                       if (entry) showToast('info', `Undid: ${entry.label}`);
                     })
                   }
-                  title={`Undo ${undoStack.latestUndoLabel ?? ''} (Ctrl/Cmd+Z)`}
-                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  className="inline-flex items-center gap-1 rounded border border-current px-2 py-0.5 text-[10px] font-semibold hover:opacity-85"
                 >
-                  <Undo2 className="h-3 w-3" />
+                  <Undo2 aria-hidden="true" className="h-3 w-3" />
                   Undo
                 </button>
               )}
-              {undoStack.canRedo && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void undoStack.performRedo().then((entry) => {
-                      if (entry) showToast('info', `Redid: ${entry.label}`);
-                    })
-                  }
-                  title="Redo (Ctrl/Cmd+Shift+Z)"
-                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-                  style={{ fontFamily: 'var(--bh-font-mono)' }}
-                >
-                  <Redo2 className="h-3 w-3" />
-                </button>
-              )}
-              <span
-                className="text-[11px] text-[var(--bh-text-muted)] tabular-nums"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
-              >
-                {String(filteredCards.length)}/{String(boardState.cards.length)} cards
-              </span>
               <button
                 type="button"
-                disabled={connectionMode === 'preview'}
-                onClick={() => {
-                  setNewCardGroupId(null);
-                  setCreateCardError(null);
-                  setShowNewCardModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-3 py-1 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[rgba(43,179,163,0.26)]"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
+                onClick={() => setToastMessage(null)}
+                aria-label="Dismiss notification"
+                className="opacity-75 hover:opacity-100"
               >
-                <Plus className="h-3.5 w-3.5" />
-                New Card
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
         )}
-      </header>
 
-      {toastMessage && (
-        <div
-          role="status"
-          className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] px-4 py-1.5 text-xs"
-          style={{
-            fontFamily: 'var(--bh-font-mono)',
-            backgroundColor:
-              toastMessage.kind === 'error'
-                ? 'rgba(224, 122, 99, 0.14)'
-                : 'rgba(43, 179, 163, 0.12)',
-            color: toastMessage.kind === 'error' ? '#e07a63' : '#2bb3a3',
-          }}
-        >
-          <span>{toastMessage.text}</span>
-          <div className="flex items-center gap-2">
-            {toastMessage.undoable && undoStack.canUndo && (
-              <button
-                type="button"
-                onClick={() =>
-                  void undoStack.performUndo().then((entry) => {
-                    if (entry) showToast('info', `Undid: ${entry.label}`);
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded border border-current px-2 py-0.5 text-[10px] font-semibold hover:opacity-85"
-              >
-                <Undo2 className="h-3 w-3" />
-                Undo
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              aria-label="Dismiss notification"
-              className="opacity-75 hover:opacity-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {(activeView === 'graph' || activeView === 'board' || activeView === 'studio') && (
-        <GovernanceBanner
-          decisions={pendingDecisions}
-          onOpenDecisions={() => setActiveView('decisions')}
-          onQuickApprove={
-            connectionMode === 'preview'
-              ? undefined
-              : (id, version) => void handleQuickApproveDecision(id, version)
-          }
-          approvingId={approvingDecisionId}
-        />
-      )}
-
-      <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {connectionMode === 'preview' ? (
-          <section className="m-auto flex flex-col items-center gap-3 text-sm" role="status">
-            {loading ? 'Loading workspace…' : (
-              <>
-                <p>Couldn’t load this workspace. Check the server connection and access settings.</p>
-                <button type="button" className="rounded border px-3 py-1.5" onClick={() => void loadWorkspace()}>
-                  Retry
-                </button>
-              </>
-            )}
-          </section>
-        ) : activeView === 'graph' ? (
-          <>
-            <section aria-label="Project progress" className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <div className="flex items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-[var(--bh-border-hairline)] px-4 py-2 text-xs">
-                <progress aria-label="Project completion" className="w-20 shrink-0 accent-teal-500" value={attention.done} max={attention.total || 1} />
-                <span>{attention.done}/{attention.total} done</span>
-                {([['Running', attention.running], ['Blocked', attention.blocked]] as const).map(([label, list]) => (
-                  <details key={label} onBlur={e => {
-                    if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-                  }}>
-                    <summary className="cursor-pointer">{label} · {list.length}</summary>
-                    <div className="fixed left-4 z-40 mt-2 max-h-64 w-80 max-w-[90vw] overflow-auto rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2 shadow-xl">
-                      {!list.length && <p className="p-2">No tasks in this category</p>}
-                      {list.map(card => <button key={card.id} type="button" className="block w-full truncate p-2 text-left hover:underline"
-                        onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); handleSelectCard(card); }}>
-                        {card.display_id ?? card.id} · {card.title}
-                      </button>)}
-                    </div>
-                  </details>
-                ))}
-                {typeof Notification !== 'undefined' && <button type="button" className="ml-auto rounded border border-[var(--bh-border-hairline)] px-2 py-1"
-                  aria-pressed={alerts} onClick={() => void toggleAlerts()} title="Notify me about new requests and reviews while this tab is hidden">
-                  Desktop alerts {alerts ? 'on' : 'off'}
-                </button>}
-              </div>
-            <GraphView
-              key={workspaceKey}
-              workspaceKey={workspaceKey}
-              allCards={boardState.cards}
-              onChangeGroup={async (card, groupId) => {
-                try {
-                  await executeWithAuthRecovery(token => patchCardWithOcc(
-                    { baseUrl: apiBaseUrl, token, projectId: activeProjectId }, card.id,
-                    { expected_version: card.version, group_id: groupId }, activeProjectId,
-                  ), { authPromptNotice: 'Bearer token required to change groups.' });
-                  await loadBoard(activeProjectId, { silent: true });
-                } catch (err) {
-                  showToast('error', err instanceof Error ? err.message : 'Failed to change group');
-                }
-              }}
-              cards={filteredCards}
-              groups={boardState.groups ?? []}
-              dependencies={boardState.dependencies ?? []}
-              agentNames={agentNames}
-              selectedCardId={selectedCardId}
-              selectedCardIds={multiSelectedIds}
-              onSelectCard={handleSelectCard}
-              onToggleMultiSelect={handleToggleMultiSelect}
-              onAddDependency={handleAddDependency}
-              onRemoveDependency={handleRemoveDependency}
-              onReorderGroup={handleReorderGroup}
-              onApproveProposal={handleApproveProposal}
-              onStartTask={handleStartTask}
-              onMarkDone={(card) =>
-                handleMoveCard({ card, targetColumn: 'done', targetRank: card.rank })
-              }
-              onSetYoloMode={handleSetYoloMode}
-              onWithdrawOrDelete={handleWithdrawProposal}
-              onCreateTaskInGroup={(groupId) => {
-                setNewCardGroupId(groupId);
-                setCreateCardError(null);
-                setShowNewCardModal(true);
-              }}
-            />
-            </section>
-            <ActivityLog
-              agentNames={agentNames}
-              events={boardState.events}
-              connectionMode={connectionMode}
-              latestEventSeq={boardState.snapshot.latest_event_seq}
-              collapsed={logCollapsed}
-              onToggleCollapse={() => setLogCollapsed((c) => !c)}
-              onSelectCardId={handleSelectCardId}
-            />
-          </>
-        ) : activeView === 'board' ? (
-          <>
-            <OpsBoard
-              events={boardState.events}
-              agentNames={agentNames}
-              cards={filteredCards}
-              agents={boardState.agents}
-              nowMs={nowMs}
-              movingCardId={movingCardId}
-              reviewingCardId={reviewingCardId}
-              rgbFringe={rgbFringe}
-              workMetricsByCardId={workMetricsByCardId}
-              selectedCardId={selectedCardId}
-              selectedCardIds={multiSelectedIds}
-              onSelectCard={handleSelectCard}
-              onToggleMultiSelect={handleToggleMultiSelect}
-              onClearMultiSelect={handleClearMultiSelect}
-              onMoveCard={(params) => void handleMoveCard(params)}
-              onReviewCard={(card, decision, note) =>
-                handleReviewCard(card, decision, note)
-              }
-              onApproveProposal={handleApproveProposal}
-              onApproveAllProposals={handleApproveAllProposals}
-              onStartTask={handleStartTask}
-              onBatchApprove={handleBatchApprove}
-              onBatchMarkDone={handleBatchMarkDone}
-              onBatchDeleteOrWithdraw={handleBatchDeleteOrWithdraw}
-              onSetYoloMode={handleSetYoloMode}
-              onOpenNewCard={() => {
-                setNewCardGroupId(null);
-                setCreateCardError(null);
-                setShowNewCardModal(true);
-              }}
-            />
-
-            <ActivityLog
-              agentNames={agentNames}
-              events={boardState.events}
-              connectionMode={connectionMode}
-              latestEventSeq={boardState.snapshot.latest_event_seq}
-              collapsed={logCollapsed}
-              onToggleCollapse={() => setLogCollapsed((c) => !c)}
-              onSelectCardId={handleSelectCardId}
-            />
-          </>
-        ) : activeView === 'studio' ? (
-          <PixelStudio
-            key={activeProjectId ?? 'default'}
-            snapshot={boardState.snapshot}
-            agents={boardState.agents}
-            cards={boardState.cards}
-            artifactsByCard={boardState.artifactsByCard}
-            events={boardState.events}
-            apiBaseUrl={apiBaseUrl}
-            projectId={activeProjectId}
-            isPreviewMode={false}
-            nowMs={nowMs}
-            onSelectCardId={handleSelectCardId}
-            onReturnToBoard={() => setActiveView('board')}
-            onRetireAgent={handleRetireAgent}
-            onRetireIdleAgents={handleRetireIdleAgents}
-          />
-        ) : activeView === 'decisions' ? (
-          <DecisionsBoard
-            key={activeProjectId ?? 'default'}
-            apiBaseUrl={apiBaseUrl}
-            bearerToken={authToken}
-            projectId={activeProjectId}
-            rgbFringe={rgbFringe}
-            refreshTrigger={decisionsRefreshSeq}
-            onDecisionUpdated={() => {
-              void loadBoard(activeProjectId, { silent: true });
-            }}
-          />
-        ) : (
-          <ReleaseTrain
-            key={activeProjectId ?? 'default'}
-            apiBaseUrl={apiBaseUrl}
-            bearerToken={authToken}
-            projectId={activeProjectId}
-            rgbFringe={rgbFringe}
-            refreshTrigger={releasesRefreshSeq}
-            cards={cardsWithMetrics}
-            receiptsByCardId={receiptsByCardMap}
-            onReleaseShipped={(release) => {
-              showToast('info', `Shipped ${release.version}`);
-              void loadBoard(activeProjectId);
-            }}
+        {(activeView === 'graph' || activeView === 'board' || activeView === 'studio') && (
+          <GovernanceBanner
+            decisions={pendingDecisions}
+            onOpenDecisions={() => setActiveView('decisions')}
+            onQuickApprove={
+              connectionMode === 'preview'
+                ? undefined
+                : (id, version) => void handleQuickApproveDecision(id, version)
+            }
+            approvingId={approvingDecisionId}
           />
         )}
-      </main>
+
+        <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-hidden">
+          <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+            {connectionMode === 'preview' ? (
+              <section className="m-auto flex flex-col items-center gap-3 text-sm" role="status">
+                {loading ? 'Loading workspace…' : (
+                  <>
+                    <p>Couldn’t load this workspace. Check the server connection and access settings.</p>
+                    <button
+                      type="button"
+                      className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5 hover:bg-[var(--bh-surface-hover)]"
+                      onClick={() => void loadWorkspace()}
+                    >
+                      Retry
+                    </button>
+                  </>
+                )}
+              </section>
+            ) : activeView === 'graph' ? (
+              <section aria-label="Project progress" className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="flex flex-wrap items-center gap-3 border-b border-[var(--bh-border-hairline)] px-4 py-2 text-xs">
+                  <progress
+                    aria-label="Project completion"
+                    className="w-20 shrink-0 accent-[var(--bh-state-todo)]"
+                    value={attention.done}
+                    max={attention.total || 1}
+                  />
+                  <span className="whitespace-nowrap tabular-nums">{attention.done}/{attention.total} done</span>
+                  {([
+                    ['running', 'Running', attention.running],
+                    ['blocked', 'Blocked', attention.blocked],
+                  ] as const).map(([key, label, list]) => {
+                    const isOpen = openPopover === key;
+                    return (
+                      <div key={key} className="relative" data-popover-id={key}>
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          aria-haspopup="menu"
+                          onClick={() => setOpenPopover((v) => (v === key ? null : key))}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                        >
+                          {isOpen ? (
+                            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+                          ) : (
+                            <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+                          )}
+                          <span>{label} · {list.length}</span>
+                        </button>
+                        {isOpen && (
+                          <div
+                            role="menu"
+                            aria-label={`${label} tasks`}
+                            className="absolute left-0 top-full z-40 mt-1.5 max-h-64 w-80 max-w-[calc(100vw-2rem)] overflow-auto rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-1.5 shadow-2xl"
+                          >
+                            {!list.length && (
+                              <p className="p-2 text-xs text-[var(--bh-text-muted)]">No tasks in this category</p>
+                            )}
+                            {list.map((card) => (
+                              <button
+                                key={card.id}
+                                type="button"
+                                className="block w-full truncate rounded px-2 py-1.5 text-left text-xs text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)]"
+                                onClick={() => {
+                                  setOpenPopover(null);
+                                  handleSelectCard(card);
+                                }}
+                              >
+                                {card.display_id ?? card.id} · {card.title}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {typeof Notification !== 'undefined' && (
+                    <button
+                      type="button"
+                      className="ml-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                      aria-pressed={alerts}
+                      onClick={() => void toggleAlerts()}
+                      title="Notify me about new requests and reviews while this tab is hidden"
+                    >
+                      Desktop alerts {alerts ? 'on' : 'off'}
+                    </button>
+                  )}
+                </div>
+                <GraphView
+                  key={workspaceKey}
+                  workspaceKey={workspaceKey}
+                  allCards={boardState.cards}
+                  onChangeGroup={async (card, groupId) => {
+                    try {
+                      await executeWithAuthRecovery(token => patchCardWithOcc(
+                        { baseUrl: apiBaseUrl, token, projectId: activeProjectId }, card.id,
+                        { expected_version: card.version, group_id: groupId }, activeProjectId,
+                      ), { authPromptNotice: 'Bearer token required to change groups.' });
+                      await loadBoard(activeProjectId, { silent: true });
+                    } catch (err) {
+                      showToast('error', err instanceof Error ? err.message : 'Failed to change group');
+                    }
+                  }}
+                  cards={filteredCards}
+                  groups={boardState.groups ?? []}
+                  dependencies={boardState.dependencies ?? []}
+                  agentNames={agentNames}
+                  selectedCardId={selectedCardId}
+                  selectedCardIds={multiSelectedIds}
+                  onSelectCard={handleSelectCard}
+                  onToggleMultiSelect={handleToggleMultiSelect}
+                  onAddDependency={handleAddDependency}
+                  onRemoveDependency={handleRemoveDependency}
+                  onReorderGroup={handleReorderGroup}
+                  onApproveProposal={handleApproveProposal}
+                  onStartTask={handleStartTask}
+                  onMarkDone={(card) =>
+                    handleMoveCard({ card, targetColumn: 'done', targetRank: card.rank })
+                  }
+                  onSetYoloMode={handleSetYoloMode}
+                  onWithdrawOrDelete={handleWithdrawProposal}
+                  onCreateTaskInGroup={(groupId) => {
+                    setNewCardGroupId(groupId);
+                    setCreateCardError(null);
+                    setShowNewCardModal(true);
+                  }}
+                />
+              </section>
+            ) : activeView === 'board' ? (
+              <OpsBoard
+                events={boardState.events}
+                agentNames={agentNames}
+                cards={filteredCards}
+                agents={boardState.agents}
+                nowMs={nowMs}
+                movingCardId={movingCardId}
+                reviewingCardId={reviewingCardId}
+                rgbFringe={rgbFringe}
+                workMetricsByCardId={workMetricsByCardId}
+                selectedCardId={selectedCardId}
+                selectedCardIds={multiSelectedIds}
+                onSelectCard={handleSelectCard}
+                onToggleMultiSelect={handleToggleMultiSelect}
+                onClearMultiSelect={handleClearMultiSelect}
+                onMoveCard={(params) => void handleMoveCard(params)}
+                onReviewCard={(card, decision, note) =>
+                  handleReviewCard(card, decision, note)
+                }
+                onApproveProposal={handleApproveProposal}
+                onApproveAllProposals={handleApproveAllProposals}
+                onStartTask={handleStartTask}
+                onBatchApprove={handleBatchApprove}
+                onBatchMarkDone={handleBatchMarkDone}
+                onBatchDeleteOrWithdraw={handleBatchDeleteOrWithdraw}
+                onSetYoloMode={handleSetYoloMode}
+                onOpenNewCard={() => {
+                  setNewCardGroupId(null);
+                  setCreateCardError(null);
+                  setShowNewCardModal(true);
+                }}
+              />
+            ) : activeView === 'studio' ? (
+              <PixelStudio
+                key={activeProjectId ?? 'default'}
+                snapshot={boardState.snapshot}
+                agents={boardState.agents}
+                cards={boardState.cards}
+                artifactsByCard={boardState.artifactsByCard}
+                events={boardState.events}
+                apiBaseUrl={apiBaseUrl}
+                projectId={activeProjectId}
+                isPreviewMode={false}
+                nowMs={nowMs}
+                onSelectCardId={handleSelectCardId}
+                onReturnToBoard={() => setActiveView('board')}
+                onRetireAgent={handleRetireAgent}
+                onRetireIdleAgents={handleRetireIdleAgents}
+              />
+            ) : activeView === 'decisions' ? (
+              <DecisionsBoard
+                key={activeProjectId ?? 'default'}
+                apiBaseUrl={apiBaseUrl}
+                bearerToken={authToken}
+                projectId={activeProjectId}
+                rgbFringe={rgbFringe}
+                refreshTrigger={decisionsRefreshSeq}
+                onDecisionUpdated={() => {
+                  void loadBoard(activeProjectId, { silent: true });
+                }}
+              />
+            ) : (
+              <ReleaseTrain
+                key={activeProjectId ?? 'default'}
+                apiBaseUrl={apiBaseUrl}
+                bearerToken={authToken}
+                projectId={activeProjectId}
+                rgbFringe={rgbFringe}
+                refreshTrigger={releasesRefreshSeq}
+                cards={cardsWithMetrics}
+                receiptsByCardId={receiptsByCardMap}
+                onReleaseShipped={(release) => {
+                  showToast('info', `Shipped ${release.version}`);
+                  void loadBoard(activeProjectId);
+                }}
+              />
+            )}
+          </main>
+
+          {connectionMode !== 'preview' && (activeView === 'graph' || activeView === 'board') && (
+            <ActivityLog
+              agentNames={agentNames}
+              events={boardState.events}
+              connectionMode={connectionMode}
+              latestEventSeq={boardState.snapshot.latest_event_seq}
+              collapsed={logCollapsed}
+              onToggleCollapse={() => setLogCollapsed((c) => !c)}
+              onSelectCardId={handleSelectCardId}
+            />
+          )}
+        </div>
+      </div>
 
       {selectedCard && (
         <TaskDrawer
@@ -3458,7 +3723,7 @@ export function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Keyboard shortcuts"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bh-scrim)] p-4 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowShortcutsModal(false);
           }}
@@ -3602,14 +3867,14 @@ function BatesLogo() {
         width="22"
         height="22"
         rx="3"
-        fill="#111318"
-        stroke="#262b36"
+        fill="var(--bh-bg-surface)"
+        stroke="var(--bh-border-hairline)"
         strokeWidth="1.5"
       />
-      <rect x="5" y="5" width="6" height="6" fill="#2bb3a3" />
-      <rect x="13" y="5" width="6" height="6" fill="#e0a63e" />
-      <rect x="5" y="13" width="6" height="6" fill="#e07a63" />
-      <rect x="13" y="13" width="6" height="6" fill="#a394e8" />
+      <rect x="5" y="5" width="6" height="6" fill="var(--bh-dept-core)" />
+      <rect x="13" y="5" width="6" height="6" fill="var(--bh-dept-qa)" />
+      <rect x="5" y="13" width="6" height="6" fill="var(--bh-dept-art)" />
+      <rect x="13" y="13" width="6" height="6" fill="var(--bh-dept-sound)" />
     </svg>
   );
 }

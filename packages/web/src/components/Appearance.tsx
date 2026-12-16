@@ -36,20 +36,28 @@ export function Appearance({ theme, onChange }: {
 
   return (
     <>
-      <button type="button" aria-label="Appearance" title="Appearance" aria-haspopup="dialog"
-        className="rounded border border-[var(--bh-border-hairline)] p-2 hover:bg-[var(--bh-bg-elevated)]"
-        onClick={() => dialog.current?.showModal()}>
-        <Palette className="h-4 w-4" />
+      <button
+        type="button"
+        aria-label="Appearance"
+        title="Appearance"
+        aria-haspopup="dialog"
+        className="bh-touch-target inline-flex h-8 shrink-0 items-center justify-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bh-border-active)]"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <Palette aria-hidden="true" className="h-4 w-4 shrink-0" />
       </button>
-      <dialog ref={dialog} aria-labelledby="appearance-heading"
-        className="m-auto w-96 max-w-[94vw] rounded-xl border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-5 text-sm text-[var(--bh-text-primary)] shadow-2xl backdrop:bg-black/50"
+      <dialog
+        ref={dialog}
+        aria-labelledby="appearance-heading"
+        className="m-auto w-96 max-w-[94vw] rounded-xl border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-5 text-sm text-[var(--bh-text-primary)] shadow-2xl backdrop:bg-[var(--bh-scrim)]"
         style={{ fontFamily: 'var(--bh-font-sans)' }}
-        onKeyDown={event => event.stopPropagation()}>
+        onKeyDown={event => event.stopPropagation()}
+      >
         <h2 id="appearance-heading" className="mb-4 text-lg font-semibold">Appearance</h2>
         <fieldset>
           <legend className="mb-2 font-medium text-[var(--bh-text-secondary)]">Theme</legend>
           {themes.map(item => (
-            <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-md p-2 hover:bg-[var(--bh-bg-elevated)]">
+            <label key={item.id} className="flex cursor-pointer items-center gap-3 rounded-md p-2 transition-colors hover:bg-[var(--bh-surface-hover)]">
               <input type="radio" name="appearance-theme" checked={theme === item.id}
                 onChange={() => onChange(item.id)} />
               {item.label}
@@ -69,8 +77,11 @@ export function Appearance({ theme, onChange }: {
             </label>
           ))}
         </fieldset>
-        <button type="button" onClick={() => dialog.current?.close()}
-          className="mt-5 block w-full rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-2 font-medium">
+        <button
+          type="button"
+          onClick={() => dialog.current?.close()}
+          className="bh-touch-target mt-5 block w-full rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-2 font-medium text-[var(--bh-text-primary)] transition-colors hover:bg-[var(--bh-surface-hover)]"
+        >
           Done
         </button>
       </dialog>

@@ -90,10 +90,10 @@ export function UpdateBanner({
       <div
         role="status"
         aria-live="polite"
-        className="inline-flex items-center gap-2 rounded border border-[#e0a63e]/50 bg-[#e0a63e]/10 px-2.5 py-1 text-[11px] text-[var(--bh-text-primary)]"
+        className="inline-flex flex-wrap items-center gap-2 rounded border border-[color-mix(in_srgb,var(--bh-state-review)_50%,var(--bh-border-hairline))] bg-[color-mix(in_srgb,var(--bh-state-review)_12%,var(--bh-bg-surface))] px-2.5 py-1 text-xs text-[var(--bh-text-primary)]"
         style={{ fontFamily: 'var(--bh-font-mono)' }}
       >
-        <span className="h-1.5 w-1.5 rounded-full bg-[#e0a63e]" />
+        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--bh-state-review)]" />
         <span className="font-medium">
           Server updated{versionTag ? ` (${versionTag})` : ''} —{' '}
           {autoReloadScheduled ? 'Refreshing UI…' : 'Reload UI'}
@@ -101,10 +101,11 @@ export function UpdateBanner({
         <button
           type="button"
           onClick={() => onReload?.()}
-          className="inline-flex items-center gap-1 rounded border border-[#e0a63e]/60 bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[#e0a63e] transition-colors hover:bg-[#e0a63e]/20"
+          className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[color-mix(in_srgb,var(--bh-state-review)_60%,var(--bh-border-hairline))] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--bh-state-review)] transition-colors hover:bg-[var(--bh-surface-hover)]"
         >
           <RefreshCw
-            className={`h-3 w-3${autoReloadScheduled ? ' animate-spin' : ''}`}
+            aria-hidden="true"
+            className={`h-3 w-3 shrink-0${autoReloadScheduled ? ' animate-spin' : ''}`}
           />
           {autoReloadScheduled ? 'Reload Now' : 'Reload'}
         </button>
@@ -112,7 +113,7 @@ export function UpdateBanner({
           <button
             type="button"
             onClick={() => onCancelAutoReload?.()}
-            className="inline-flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
+            className="bh-touch-target inline-flex shrink-0 items-center whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           >
             Cancel
           </button>
@@ -126,10 +127,10 @@ export function UpdateBanner({
       <div
         role="status"
         aria-live="polite"
-        className="inline-flex items-center gap-1.5 rounded border border-[#e0a63e]/50 bg-[#e0a63e]/10 px-2.5 py-1 text-[11px] text-[#e0a63e]"
+        className="inline-flex items-center gap-1.5 rounded border border-[color-mix(in_srgb,var(--bh-state-review)_50%,var(--bh-border-hairline))] bg-[color-mix(in_srgb,var(--bh-state-review)_12%,var(--bh-bg-surface))] px-2.5 py-1 text-xs text-[var(--bh-state-review)]"
         style={{ fontFamily: 'var(--bh-font-mono)' }}
       >
-        <RefreshCw className="h-3 w-3 shrink-0 animate-spin" />
+        <RefreshCw aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin" />
         <span className="font-medium">Server restarting for update…</span>
       </div>
     );
@@ -165,37 +166,37 @@ export function UpdateBanner({
     <div
       role="status"
       aria-live="polite"
-      className="inline-flex items-center gap-1.5 rounded border border-[#2bb3a3]/40 bg-[#2bb3a3]/10 px-2 py-1 text-[11px] text-[var(--bh-text-primary)]"
+      className="inline-flex flex-wrap items-center gap-1.5 rounded border border-[color-mix(in_srgb,var(--bh-state-todo)_45%,var(--bh-border-hairline))] bg-[color-mix(in_srgb,var(--bh-state-todo)_12%,var(--bh-bg-surface))] px-2.5 py-1 text-xs text-[var(--bh-text-primary)]"
       style={{ fontFamily: 'var(--bh-font-mono)' }}
     >
-      <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-[#2bb3a3]" />
-      <span className="font-medium text-[#2bb3a3]">Update {latestTag}</span>
+      <ArrowUpCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--bh-state-todo)]" />
+      <span className="font-medium text-[var(--bh-state-todo)]">Update {latestTag}</span>
       {releaseUrl ? (
         <a
           href={releaseUrl}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
+          className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
           title={`View ${latestTag} changelog`}
         >
           Changelog
-          <ExternalLink className="h-2.5 w-2.5" />
+          <ExternalLink aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
         </a>
       ) : null}
       <button
         type="button"
         onClick={() => handleCopyText('command', UPDATE_CLI_COMMAND)}
-        className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)]"
+        className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
         title={`Copy "${UPDATE_CLI_COMMAND}"`}
       >
         {copiedTarget === 'command' ? (
           <>
-            <Check className="h-2.5 w-2.5 text-[#2bb3a3]" />
+            <Check aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-[var(--bh-state-todo)]" />
             Copied
           </>
         ) : (
           <>
-            <Copy className="h-2.5 w-2.5" />
+            <Copy aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
             {UPDATE_CLI_COMMAND}
           </>
         )}
@@ -203,17 +204,17 @@ export function UpdateBanner({
       <button
         type="button"
         onClick={() => handleCopyText('prompt', askAgentPrompt)}
-        className="inline-flex items-center gap-1 rounded border border-[#2bb3a3]/40 bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[#2bb3a3] transition-colors hover:bg-[#2bb3a3]/15"
+        className="bh-touch-target inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[color-mix(in_srgb,var(--bh-state-todo)_45%,var(--bh-border-hairline))] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] text-[var(--bh-state-todo)] transition-colors hover:bg-[var(--bh-surface-hover)]"
         title={`Copy agent prompt: "${askAgentPrompt}"`}
       >
         {copiedTarget === 'prompt' ? (
           <>
-            <Check className="h-2.5 w-2.5 text-[#2bb3a3]" />
+            <Check aria-hidden="true" className="h-2.5 w-2.5 shrink-0 text-[var(--bh-state-todo)]" />
             Copied Prompt
           </>
         ) : (
           <>
-            <Bot className="h-2.5 w-2.5" />
+            <Bot aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
             Ask Agent
           </>
         )}
