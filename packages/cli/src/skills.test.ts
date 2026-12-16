@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { runCli } from './index.js';
+import { installSkills, listSkills } from './skills.js';
 
 it('installs pinned skills offline, rejects traversal and preserves local edits', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'b8s-skills-'));
@@ -105,4 +106,117 @@ it('installs bates SKILL.md matching repo .agents/skills/bates/SKILL.md and supp
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+it('lists and installs vendored caveman (Apache-2.0) and ponytail (MIT) skills offline with byte parity and --check', async () => {
+  const repoRoot = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
+  const cavemanVendorSkill = await readFile(
+    join(repoRoot, 'vendor', 'compression', 'caveman', 'SKILL.md'),
+    'utf8',
+  );
+  const ponytailVendorSkill = await readFile(
+    join(repoRoot, 'vendor', 'compression', 'ponytail', 'SKILL.md'),
+    'utf8',
+  );
+
+  const catalog = listSkills();
+  expect(catalog.map((item) => item.name)).toEqual(
+    expect.arrayContaining(['bates', 'poteto-mode', 'caveman', 'ponytail']),
+  );
+  expect(catalog.find((item) => item.name === 'caveman')?.license).toBe('Apache-2.0');
+  expect(catalog.find((item) => item.name === 'ponytail')?.license).toBe('MIT');
+
+  const cwd = await mkdtemp(join(tmpdir(), 'b8s-compression-skills-'));
+  const lines: string[] = [];
+  const stdout = (line: string) => lines.push(line);
+  const run = (...args: string[]) => runCli(['skills', ...args], { cwd, stdout, stderr: stdout });
+
+  try {
+    expect(await run('list')).toBe(0);
+    expect(lines.at(-1)).toContain('caveman');
+    expect(lines.at(-1)).toContain('ponytail');
+
+    expect(await run('show', 'caveman')).toBe(0);
+    expect(lines.at(-1)).toBe(cavemanVendorSkill);
+    expect(await run('show', 'ponytail')).toBe(0);
+    expect(lines.at(-1)).toBe(ponytailVendorSkill);
+
+    // --check fails before skills are installed
+    expect(await run('install', 'caveman', '--check')).toBe(1);
+
+    // installSkills installs caveman & ponytail offline with exact byte parity
+    const installed = await installSkills(cwd, { names: ['caveman', 'ponytail'], claude: true });
+    expect(installed.added).toBeGreaterThanOrEqual(6);
+    expect(
+      await readFile(join(cwd, '.agents', 'skills', 'caveman', 'SKILL.md'), 'utf8'),
+    ).toBe(cavemanVendorSkill);
+    expect(
+      await readFile(join(cwd, '.agents', 'skills', 'ponytail', 'SKILL.md'), 'utf8'),
+    ).toBe(ponytailVendorSkill);
+    expect(
+      await readFile(join(cwd, '.claude', 'skills', 'caveman', 'SKILL.md'), 'utf8'),
+    ).toBe(cavemanVendorSkill);
+    expect(
+      await readFile(join(cwd, '.claude', 'skills', 'ponytail', 'SKILL.md'), 'utf8'),
+    ).toBe(ponytailVendorSkill);
+
+    // --check passes when files match byte-for-byte
+    expect(await run('install', 'caveman', '--claude', '--check')).toBe(0);
+    expect(await run('install', 'ponytail', '--claude', '--check')).toBe(0);
+
+    // Individual CLI install into fresh directory with existing .claude/
+    const cwd2 = await mkdtemp(join(tmpdir(), 'b8s-compression-claude-dir-'));
+    try {
+      await mkdir(join(cwd2, '.claude'));
+      expect(
+        await runCli(['skills', 'install', 'caveman'], { cwd: cwd2, stdout, stderr: stdout }),
+      ).toBe(0);
+      expect(
+        await runCli(['skills', 'install', 'ponytail'], { cwd: cwd2, stdout, stderr: stdout }),
+      ).toBe(0);
+      expect(
+        await readFile(join(cwd2, '.agents', 'skills', 'caveman', 'SKILL.md'), 'utf8'),
+      ).toBe(cavemanVendorSkill);
+      expect(
+        await readFile(join(cwd2, '.claude', 'skills', 'ponytail', 'SKILL.md'), 'utf8'),
+      ).toBe(ponytailVendorSkill);
+    } finally {
+      await rm(cwd2, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('preserves verbatim Apache-2.0 and MIT copyright notices and license texts in NOTICE and THIRD_PARTY_NOTICES.md', async () => {
+  const repoRoot = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
+  const rootNotice = await readFile(join(repoRoot, 'NOTICE'), 'utf8');
+  const thirdParty = await readFile(join(repoRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  const cavemanNotice = await readFile(
+    join(repoRoot, 'vendor', 'compression', 'caveman', 'NOTICE'),
+    'utf8',
+  );
+  const cavemanLicense = await readFile(
+    join(repoRoot, 'vendor', 'compression', 'caveman', 'LICENSE'),
+    'utf8',
+  );
+  const ponytailLicense = await readFile(
+    join(repoRoot, 'vendor', 'compression', 'ponytail', 'LICENSE'),
+    'utf8',
+  );
+
+  // Verbatim caveman NOTICE & Apache-2.0 license
+  expect(rootNotice).toContain(cavemanNotice.trim());
+  expect(thirdParty).toContain(cavemanNotice.trim());
+  expect(thirdParty).toContain('## JuliusBrussee/caveman');
+  expect(thirdParty).toContain(cavemanLicense.trim());
+
+  // Verbatim ponytail MIT license & copyright
+  expect(rootNotice).toContain('Copyright (c) 2026 DietrichGebert');
+  expect(thirdParty).toContain('## DietrichGebert/ponytail');
+  expect(thirdParty).toContain(ponytailLicense.trim());
+
+  // Existing notices preserved
+  expect(thirdParty).toContain('## cursor/plugins (`pstack`)');
+  expect(thirdParty).toContain('## XMihura/Kanvas');
 });
