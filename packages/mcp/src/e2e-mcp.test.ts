@@ -803,4 +803,181 @@ describe('@bates/mcp E2E live client, concurrency, fencing & security oracle', (
     const savedCard = await verifyStore.getCard('t_dyn_1');
     expect(savedCard?.completion_summary).toBe('Verified dynamic project E2E completion');
   });
+
+  it('executes Kanvas planning, edit guard, ask_human, attach_artifact, and Verified YOLO finish_task over live stdio CLI subprocess', async () => {
+    const { repoDir, commitSha, branch } = createTempGitRepo('feat/e2e-kanvas-stdio');
+    const dbDir = createTempDir('bates-e2e-kanvas-db-');
+    const dbPath = path.join(dbDir, 'board.db');
+
+    execFileSync(
+      process.execPath,
+      [CLI_ENTRY_PATH, 'init', '--dir', dbDir, '--db', dbPath, '--name', 'E2E Kanvas Stdio'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, BATES_NO_PROJECT_REGISTRY: '1' },
+      },
+    );
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI_ENTRY_PATH, 'mcp', '--db', dbPath, '--repo', repoDir],
+      cwd: repoDir,
+      env: { ...process.env, BATES_NO_PROJECT_REGISTRY: '1', BATES_NO_AUTO_UI: '1' },
+      stderr: 'pipe',
+    });
+
+    const stderrChunks: string[] = [];
+    transport.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+    });
+
+    const client = new Client({ name: 'e2e-kanvas-stdio-client', version: '0.1.0-dev' });
+    cleanups.clients.push(client);
+    await client.connect(transport);
+
+    // 1. batch_propose creates group + 2 proposed cards atomically
+    const batch = parseToolTextJson(
+      await client.callTool({
+        name: 'batch_propose',
+        arguments: {
+          agent_id: 'stdio_planner',
+          session_id: 'sess_k_stdio',
+          groups: [{ id: 'grp_k', name: 'Kanvas E2E', prefix: 'KE' }],
+          tasks: [
+            {
+              id: 'k_stdio_1',
+              title: 'Draft step 1',
+              description: 'Initial spec',
+              group_prefix: 'KE',
+              branch,
+              worktree_path: repoDir,
+            },
+            {
+              id: 'k_stdio_2',
+              title: 'Draft step 2 (target)',
+              group_id: 'grp_k',
+              depends_on: ['k_stdio_1'],
+              yolo_mode: 'yolo',
+              branch,
+              worktree_path: repoDir,
+            },
+          ],
+        },
+      }),
+    ) as { cards: Array<{ id: string; column: string; display_id: string }> };
+    expect(batch.cards.map((c) => c.display_id)).toEqual(['KE-01', 'KE-02']);
+    expect(batch.cards.every((c) => c.column === 'backlog')).toBe(true);
+
+    // 2. edit_proposal succeeds in backlog
+    const edited = parseToolTextJson(
+      await client.callTool({
+        name: 'edit_proposal',
+        arguments: {
+          agent_id: 'stdio_planner',
+          card_id: 'k_stdio_1',
+          title: 'Refined step 1',
+        },
+      }),
+    ) as { card: { title: string; version: number } };
+    expect(edited.card.title).toBe('Refined step 1');
+
+    // 3. Human approves k_stdio_1 & k_stdio_2 -> edit_proposal on ready card rejects title change
+    const hostStore = openTempStore(dbPath);
+    await hostStore.approveAllProposals(
+      { group_id: 'grp_k' },
+      { actor_type: 'user', actor_id: 'e2e_human' },
+    );
+
+    const rejectedEdit = parseToolError(
+      await client.callTool({
+        name: 'edit_proposal',
+        arguments: {
+          agent_id: 'stdio_planner',
+          card_id: 'k_stdio_1',
+          title: 'Post-approval rewrite',
+        },
+      }),
+    );
+    expect(rejectedEdit.error.code).toBe('POLICY_DENIED');
+
+    // 4. Claim k_stdio_1, attach_artifact, ask_human, then finish_task -> Verified YOLO auto_done
+    const claimed = ClaimTaskOutputSchema.parse(
+      parseToolTextJson(
+        await client.callTool({
+          name: 'claim_task',
+          arguments: {
+            card_id: 'k_stdio_1',
+            agent_id: 'stdio_worker',
+            session_id: 'sess_k_work',
+          },
+        }),
+      ),
+    );
+
+    const attached = parseToolTextJson(
+      await client.callTool({
+        name: 'attach_artifact',
+        arguments: {
+          agent_id: 'stdio_worker',
+          session_id: 'sess_k_work',
+          card_id: 'k_stdio_1',
+          mime_type: 'text/plain',
+          label: 'build.log',
+          content_base64: Buffer.from('stdio artifact ok\n').toString('base64'),
+        },
+      }),
+    ) as { artifact: { id: string; storage_path: string } };
+    expect(
+      fs.existsSync(path.join(dbDir, 'artifacts', attached.artifact.storage_path)),
+    ).toBe(true);
+
+    const asked = parseToolTextJson(
+      await client.callTool({
+        name: 'ask_human',
+        arguments: {
+          agent_id: 'stdio_worker',
+          session_id: 'sess_k_work',
+          card_id: 'k_stdio_1',
+          lease_token: claimed.lease_token,
+          question: 'Confirm stdio rollout?',
+          attachment_ids: [attached.artifact.id],
+        },
+      }),
+    ) as { card: { waiting_for_human: boolean }; note: { kind: string } };
+    expect(asked.card.waiting_for_human).toBe(true);
+    expect(asked.note.kind).toBe('question');
+
+    const finished = parseToolTextJson(
+      await client.callTool({
+        name: 'finish_task',
+        arguments: {
+          card_id: 'k_stdio_1',
+          agent_id: 'stdio_worker',
+          session_id: 'sess_k_work',
+          lease_token: claimed.lease_token,
+          summary: 'Verified YOLO intermediate complete over stdio',
+          artifact_ids: [attached.artifact.id],
+          receipt: {
+            branch,
+            commit_shas: [commitSha],
+            repo_path: repoDir,
+            test_command: 'npm run test:run',
+            test_exit_code: 0,
+          },
+        },
+      }),
+    ) as {
+      result_column: string;
+      yolo_escalated: boolean;
+      yolo_outcome: string;
+      receipt: { verification_mode: string } | null;
+    };
+    expect(finished.result_column).toBe('done');
+    expect(finished.yolo_escalated).toBe(false);
+    expect(finished.yolo_outcome).toBe('auto_done');
+    expect(finished.receipt?.verification_mode).toBe('verified');
+
+    await client.close();
+    expect(stderrChunks.join('')).toBe('');
+  }, 20_000);
 });

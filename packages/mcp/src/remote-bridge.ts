@@ -664,7 +664,9 @@ export async function createRemoteMcpBridge(
       let forwardedArgs = rawArgs;
 
       if (
-        (toolName === 'complete_task' || toolName === 'request_review') &&
+        (toolName === 'complete_task' ||
+          toolName === 'request_review' ||
+          toolName === 'finish_task') &&
         rawArgs.receipt !== undefined
       ) {
         const attested = await attestReceiptArguments(rawArgs, {

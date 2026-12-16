@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,14 +129,14 @@ afterEach(async () => {
 });
 
 describe('@bates/mcp 12-tool core, project routing & resources', () => {
-  it('lists all 16 Bates tools (12 core + 3 project tools + pstack) and executes the full lifecycle end-to-end', async () => {
+  it('lists all 27 Bates tools (12 core + 3 project + 11 Kanvas + pstack) and executes the full lifecycle end-to-end', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);
     const { client, store, events } = harness;
 
-    // 1. Verify all 16 tools (12 canonical core + 3 project tools + pstack) are registered
+    // 1. Verify all 27 tools (12 canonical core + 3 project + 11 Kanvas + pstack) are registered
     const listedTools = await client.listTools();
-    expect(listedTools.tools).toHaveLength(16);
+    expect(listedTools.tools).toHaveLength(BATES_MCP_TOOL_NAMES.length);
     expect(listedTools.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
     expect(listedTools.tools.map((t) => t.name)).toEqual([...BATES_MCP_TOOL_NAMES]);
 
@@ -2050,5 +2051,607 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
       active_agents: Array<{ id: string; display_name: string }>;
     }>(await client.callTool({ name: 'board_snapshot', arguments: {} }));
     expect(snapAfterHb.active_agents.find((a) => a.id === 'core-engineer')?.display_name).toBe('Rina');
+  });
+
+  it('supports propose_task, batch_propose (atomic), edit_proposal guard, withdraw_proposal, add/remove_dependency, create_group, and add_note', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const { client, store, events } = harness;
+
+    // 1. create_group
+    const groupRes = await client.callTool({
+      name: 'create_group',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        session_id: 'sess_k1',
+        id: 'grp_auth',
+        name: 'Auth Overhaul',
+        prefix: 'auth',
+        color: '#22c55e',
+      },
+    });
+    expect(groupRes.isError).not.toBe(true);
+    const groupOut = parseToolJson<{ group: { id: string; prefix: string }; event_seq: number }>(
+      groupRes,
+    );
+    expect(groupOut.group).toMatchObject({ id: 'grp_auth', prefix: 'AUTH' });
+
+    // 2. propose_task (backlog/proposed, using group_prefix + idempotency_key)
+    const propArgs = {
+      agent_id: 'planner_kanvas',
+      session_id: 'sess_k1',
+      id: 'k_prop_1',
+      title: 'Initial auth proposal',
+      description: 'Draft OAuth2 flow',
+      group_prefix: 'AUTH',
+      priority: 'P0' as const,
+      department: 'core',
+      tags: ['auth', 'phase3b'],
+      idempotency_key: 'idem_prop_1',
+    };
+    const propRes = await client.callTool({ name: 'propose_task', arguments: propArgs });
+    expect(propRes.isError).not.toBe(true);
+    const propOut = parseToolJson<{
+      card: { id: string; column: string; display_id: string; version: number };
+      depends_on: string[];
+      event_seq: number;
+    }>(propRes);
+    expect(propOut.card.column).toBe('backlog');
+    expect(propOut.card.display_id).toBe('AUTH-01');
+
+    // Idempotent retry returns exact cached payload without duplicate events
+    const seqCountBeforeRetry = events.length;
+    const propRetry = await client.callTool({ name: 'propose_task', arguments: propArgs });
+    expect(parseToolJson(propRetry)).toEqual(propOut);
+    expect(events).toHaveLength(seqCountBeforeRetry);
+
+    // 3. batch_propose (atomic rollback on invalid DAG / duplicate prefix, then valid atomic commit)
+    const badBatchRes = await client.callTool({
+      name: 'batch_propose',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        groups: [{ id: 'grp_fail', name: 'Should Rollback', prefix: 'FAIL' }],
+        tasks: [
+          {
+            id: 'k_fail_1',
+            title: 'Should rollback',
+            group_id: 'grp_fail',
+            depends_on: ['non_existent_card'],
+          },
+        ],
+      },
+    });
+    expect(badBatchRes.isError).toBe(true);
+    expect(await store.getGroup('grp_fail')).toBeNull();
+    expect(await store.getCard('k_fail_1')).toBeNull();
+
+    const batchRes = await client.callTool({
+      name: 'batch_propose',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        groups: [{ id: 'grp_ev', name: 'Evaluation', prefix: 'EV' }],
+        tasks: [
+          {
+            id: 'k_batch_1',
+            title: 'Batch task 1',
+            description: 'First draft',
+            group_prefix: 'EV',
+            yolo_mode: 'yolo',
+          },
+          {
+            id: 'k_batch_2',
+            title: 'Batch task 2',
+            description: 'Second draft',
+            group_id: 'grp_ev',
+            depends_on: ['k_batch_1'],
+          },
+          {
+            id: 'k_batch_3',
+            title: 'Batch task 3 (withdraw candidate)',
+            group_id: 'grp_ev',
+          },
+        ],
+      },
+    });
+    expect(batchRes.isError).not.toBe(true);
+    const batchOut = parseToolJson<{
+      groups: Array<{ id: string; prefix: string }>;
+      cards: Array<{ id: string; column: string; display_id: string }>;
+      event_seq: number;
+    }>(batchRes);
+    expect(batchOut.groups.map((g) => g.prefix)).toEqual(['EV']);
+    expect(batchOut.cards.map((c) => c.display_id)).toEqual(['EV-01', 'EV-02', 'EV-03']);
+    expect(batchOut.cards.every((c) => c.column === 'backlog')).toBe(true);
+
+    // 4. edit_proposal allowed while proposed (backlog), rejected on title/description once approved (ready/todo)
+    const editDraftRes = await client.callTool({
+      name: 'edit_proposal',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_prop_1',
+        title: 'Refined auth proposal',
+        description: 'Refined OAuth2 PKCE flow',
+        tags: ['auth', 'pkce'],
+      },
+    });
+    expect(editDraftRes.isError).not.toBe(true);
+    const editedDraft = parseToolJson<{ card: { title: string; description: string; version: number } }>(
+      editDraftRes,
+    );
+    expect(editedDraft.card.title).toBe('Refined auth proposal');
+    expect(editedDraft.card.description).toBe('Refined OAuth2 PKCE flow');
+
+    const approved = await store.approveProposal({ card_id: 'k_prop_1' }, OPERATOR_ACTOR);
+    expect(approved.card.column).toBe('ready');
+
+    const editApprovedTitle = await client.callTool({
+      name: 'edit_proposal',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_prop_1',
+        expected_version: approved.card.version,
+        title: 'Tampered title after approval',
+      },
+    });
+    expect(editApprovedTitle.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string; statusCode: number } }>(editApprovedTitle)).toMatchObject({
+      error: { code: 'POLICY_DENIED', statusCode: 403 },
+    });
+
+    const editApprovedDesc = await client.callTool({
+      name: 'edit_proposal',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_prop_1',
+        description: 'Tampered description after approval',
+      },
+    });
+    expect(editApprovedDesc.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(editApprovedDesc).error.code).toBe(
+      'POLICY_DENIED',
+    );
+
+    // 5. withdraw_proposal allowed for unapproved backlog card, rejected for approved ready card
+    const withdrawApproved = await client.callTool({
+      name: 'withdraw_proposal',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_prop_1',
+      },
+    });
+    expect(withdrawApproved.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(withdrawApproved).error.code).toBe(
+      'POLICY_DENIED',
+    );
+
+    const withdrawDraft = await client.callTool({
+      name: 'withdraw_proposal',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_batch_3',
+      },
+    });
+    expect(withdrawDraft.isError).not.toBe(true);
+    expect(parseToolJson<{ withdrawn: boolean; card_id: string }>(withdrawDraft)).toMatchObject({
+      withdrawn: true,
+      card_id: 'k_batch_3',
+    });
+    expect(await store.getCard('k_batch_3')).toBeNull();
+
+    // 6. add_dependency & remove_dependency (including cycle check)
+    const addDepRes = await client.callTool({
+      name: 'add_dependency',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_batch_2',
+        depends_on_id: 'k_prop_1',
+      },
+    });
+    expect(addDepRes.isError).not.toBe(true);
+    expect(
+      parseToolJson<{ dependency: { card_id: string; depends_on_id: string } }>(addDepRes)
+        .dependency,
+    ).toMatchObject({ card_id: 'k_batch_2', depends_on_id: 'k_prop_1' });
+
+    const cycleRes = await client.callTool({
+      name: 'add_dependency',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_batch_1',
+        depends_on_id: 'k_batch_2',
+      },
+    });
+    expect(cycleRes.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(cycleRes).error.code).toBe('DAG_CYCLE');
+
+    const removeDepRes = await client.callTool({
+      name: 'remove_dependency',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_batch_2',
+        depends_on_id: 'k_prop_1',
+      },
+    });
+    expect(removeDepRes.isError).not.toBe(true);
+    expect(parseToolJson<{ removed: boolean; event_seq: number | null }>(removeDepRes)).toMatchObject({
+      removed: true,
+    });
+    expect(await store.getBlockedBy('k_batch_2')).toEqual(['k_batch_1']);
+
+    const removeMissingRes = await client.callTool({
+      name: 'remove_dependency',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_batch_2',
+        depends_on_id: 'k_prop_1',
+      },
+    });
+    expect(removeMissingRes.isError).not.toBe(true);
+    expect(
+      parseToolJson<{ removed: boolean; event_seq: number | null }>(removeMissingRes),
+    ).toMatchObject({ removed: false, event_seq: null });
+
+    // 7. add_note appends structured note without overwriting card.description
+    const noteRes = await client.callTool({
+      name: 'add_note',
+      arguments: {
+        agent_id: 'planner_kanvas',
+        card_id: 'k_prop_1',
+        kind: 'plan',
+        body: 'Step 1: verify token exchange',
+      },
+    });
+    expect(noteRes.isError).not.toBe(true);
+    const noteOut = parseToolJson<{
+      note: { kind: string; body: string };
+      card: { description: string };
+    }>(noteRes);
+    expect(noteOut.note.kind).toBe('plan');
+    expect(noteOut.card.description).toBe('Refined OAuth2 PKCE flow');
+  });
+
+  it('supports ask_human interrupt, attach_artifact validation/storage, and finish_task Verified YOLO & escalation', async () => {
+    const tmpDir = await makeTempDir('bates-mcp-kanvas-art-');
+    const artifactsDir = path.join(tmpDir, 'artifacts');
+    const store = new SqliteStore(':memory:', {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const events: EventRecord[] = [];
+    const server = createBatesMcpServer(store, {
+      artifactsDir,
+      maxArtifactBytes: 512,
+      onEvent: (event) => events.push(event),
+    });
+    const client = new Client({ name: 'kanvas-worker-client', version: '0.1.0-dev' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    activeHarnesses.push({
+      store,
+      client,
+      events,
+      close: async () => {
+        await Promise.allSettled([client.close(), server.close()]);
+        await store.close();
+      },
+    });
+
+    // Build a YOLO chain: c_yolo_mid_ok -> c_yolo_mid_fail -> c_yolo_target, plus a stop-before gate c_stop_gate
+    await store.createCard(
+      { id: 'c_yolo_mid_ok', title: 'YOLO intermediate pass', column: 'ready' },
+      OPERATOR_ACTOR,
+    );
+    await store.createCard(
+      {
+        id: 'c_yolo_mid_fail',
+        title: 'YOLO intermediate escalate',
+        column: 'ready',
+        depends_on: ['c_yolo_mid_ok'],
+      },
+      OPERATOR_ACTOR,
+    );
+    await store.createCard(
+      {
+        id: 'c_yolo_target',
+        title: 'YOLO final target',
+        column: 'ready',
+        depends_on: ['c_yolo_mid_fail'],
+        yolo_mode: 'yolo',
+      },
+      OPERATOR_ACTOR,
+    );
+    await store.createCard(
+      {
+        id: 'c_stop_gate',
+        title: 'Stop-before gate',
+        column: 'ready',
+        depends_on: ['c_yolo_mid_ok'],
+        yolo_mode: 'yolo_before',
+      },
+      OPERATOR_ACTOR,
+    );
+
+    const claim1 = parseToolJson<{ lease_token: number }>(
+      await client.callTool({
+        name: 'claim_task',
+        arguments: {
+          card_id: 'c_yolo_mid_ok',
+          agent_id: 'kanvas_worker',
+          session_id: 'sess_kw',
+        },
+      }),
+    );
+
+    // 1. attach_artifact validates mime_type, base64, and maxArtifactBytes
+    const badMime = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'not a valid mime',
+        content_base64: Buffer.from('hello').toString('base64'),
+      },
+    });
+    expect(badMime.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(badMime).error.code).toBe(
+      'VALIDATION_ERROR',
+    );
+
+    const badBase64 = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'text/plain',
+        content_base64: '!!!not-base64!!!',
+      },
+    });
+    expect(badBase64.isError).toBe(true);
+
+    const tooLarge = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'text/plain',
+        content_base64: Buffer.alloc(600, 65).toString('base64'),
+      },
+    });
+    expect(tooLarge.isError).toBe(true);
+    expect(parseToolJson<{ error: { code: string } }>(tooLarge).error.code).toBe(
+      'VALIDATION_ERROR',
+    );
+
+    // Valid attach_artifact + note_body writes content-addressed blob & creates note
+    const payload = Buffer.from('test log output\nline 2\n', 'utf8');
+    const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
+    const attachRes = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'text/plain',
+        kind: 'log',
+        label: 'run.log',
+        content_base64: payload.toString('base64'),
+        note_body: 'Attached test log',
+        idempotency_key: 'idem_attach_1',
+      },
+    });
+    expect(attachRes.isError).not.toBe(true);
+    const attachOut = parseToolJson<{
+      artifact: { id: string; sha256: string; byte_size: number; storage_path: string };
+      note?: { id: string; attachment_ids: string[] };
+      event_seq: number;
+    }>(attachRes);
+    expect(attachOut.artifact.sha256).toBe(expectedSha);
+    expect(attachOut.artifact.byte_size).toBe(payload.byteLength);
+    expect(attachOut.note?.attachment_ids).toEqual([attachOut.artifact.id]);
+    const diskBytes = await fs.readFile(path.join(artifactsDir, expectedSha));
+    expect(diskBytes.equals(payload)).toBe(true);
+
+    // Idempotent retry returns same artifact & note
+    const attachRetry = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'text/plain',
+        kind: 'log',
+        label: 'run.log',
+        content_base64: payload.toString('base64'),
+        note_body: 'Attached test log',
+        idempotency_key: 'idem_attach_1',
+      },
+    });
+    expect(parseToolJson(attachRetry)).toEqual(attachOut);
+
+    // Also test attaching an artifact directly to an existing agent-authored note via note_id
+    const agentNoteRes = await client.callTool({
+      name: 'add_note',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        card_id: 'c_yolo_mid_ok',
+        kind: 'note',
+        body: 'Initial worker note',
+      },
+    });
+    expect(agentNoteRes.isError).not.toBe(true);
+    const agentNoteId = parseToolJson<{ note: { id: string } }>(agentNoteRes).note.id;
+
+    const attachToNoteRes = await client.callTool({
+      name: 'attach_artifact',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        card_id: 'c_yolo_mid_ok',
+        mime_type: 'image/png',
+        label: 'screenshot.png',
+        content_base64: Buffer.from('PNG_BYTES').toString('base64'),
+        note_id: agentNoteId,
+      },
+    });
+    expect(attachToNoteRes.isError).not.toBe(true);
+    const attachToNoteOut = parseToolJson<{
+      artifact: { id: string; kind: string };
+      note?: { id: string; attachment_ids: string[] };
+    }>(attachToNoteRes);
+    expect(attachToNoteOut.artifact.kind).toBe('image');
+    expect(attachToNoteOut.note?.id).toBe(agentNoteId);
+    expect(attachToNoteOut.note?.attachment_ids).toEqual([attachToNoteOut.artifact.id]);
+
+    // 2. ask_human sets waiting_for_human=true, question_text, and question note
+    const askRes = await client.callTool({
+      name: 'ask_human',
+      arguments: {
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        card_id: 'c_yolo_mid_ok',
+        lease_token: claim1.lease_token,
+        question: 'Should we keep backward-compat aliases?',
+        attachment_ids: [attachOut.artifact.id],
+      },
+    });
+    expect(askRes.isError).not.toBe(true);
+    const askOut = parseToolJson<{
+      card: { waiting_for_human: boolean; question_text: string | null; asked_by: string | null };
+      note: { kind: string; body: string; attachment_ids: string[] };
+      event_seq: number;
+    }>(askRes);
+    expect(askOut.card.waiting_for_human).toBe(true);
+    expect(askOut.card.question_text).toBe('Should we keep backward-compat aliases?');
+    expect(askOut.card.asked_by).toBe('kanvas_worker');
+    expect(askOut.note.kind).toBe('question');
+    expect(askOut.note.attachment_ids).toEqual([attachOut.artifact.id]);
+
+    // 3. finish_task on Verified YOLO intermediate with passing receipt -> auto_done + reached_stop_before_ids
+    const finishOkRes = await client.callTool({
+      name: 'finish_task',
+      arguments: {
+        card_id: 'c_yolo_mid_ok',
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        lease_token: claim1.lease_token,
+        summary: 'Intermediate task passed all tests',
+        artifact_ids: [attachOut.artifact.id],
+        receipt: {
+          branch: 'feat/yolo-ok',
+          commit_shas: ['abcdef1234567890'],
+          test_command: 'npm run test:run',
+          test_exit_code: 0,
+        },
+      },
+    });
+    expect(finishOkRes.isError).not.toBe(true);
+    const finishOk = parseToolJson<{
+      card: { id: string; column: string; completion_summary?: string };
+      result_column: string;
+      yolo_escalated: boolean;
+      yolo_outcome: string;
+      reached_stop_before_ids: string[];
+      receipt: { id: string } | null;
+      event_seq: number;
+    }>(finishOkRes);
+    expect(finishOk.result_column).toBe('done');
+    expect(finishOk.card.column).toBe('done');
+    expect(finishOk.yolo_escalated).toBe(false);
+    expect(finishOk.yolo_outcome).toBe('auto_done');
+    expect(finishOk.reached_stop_before_ids).toEqual(['c_stop_gate']);
+    expect(finishOk.receipt?.id).toBeTruthy();
+
+    // 4. finish_task on Verified YOLO intermediate WITHOUT receipt -> fail-closed escalation to review
+    const claim2 = parseToolJson<{ lease_token: number }>(
+      await client.callTool({
+        name: 'claim_task',
+        arguments: {
+          card_id: 'c_yolo_mid_fail',
+          agent_id: 'kanvas_worker',
+          session_id: 'sess_kw',
+        },
+      }),
+    );
+    const finishEscalateRes = await client.callTool({
+      name: 'finish_task',
+      arguments: {
+        card_id: 'c_yolo_mid_fail',
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        lease_token: claim2.lease_token,
+        summary: 'Finished implementation without running receipt',
+      },
+    });
+    expect(finishEscalateRes.isError).not.toBe(true);
+    const finishEscalate = parseToolJson<{
+      card: { id: string; column: string };
+      result_column: string;
+      yolo_escalated: boolean;
+      yolo_outcome: string;
+      escalation_reason: string | null;
+      reached_stop_before_ids: string[];
+      receipt: unknown;
+      event_seq: number;
+    }>(finishEscalateRes);
+    expect(finishEscalate.result_column).toBe('review');
+    expect(finishEscalate.card.column).toBe('review');
+    expect(finishEscalate.yolo_escalated).toBe(true);
+    expect(finishEscalate.yolo_outcome).toBe('escalated_to_review');
+    expect(finishEscalate.escalation_reason).toContain('no proof-of-work receipt provided');
+    expect(finishEscalate.receipt).toBeNull();
+
+    // Complete c_yolo_mid_fail after review -> c_yolo_target always stops in review even with valid receipt
+    await store.completeCard(
+      {
+        card_id: 'c_yolo_mid_fail',
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        lease_token: claim2.lease_token,
+        summary: 'Completed after human review',
+        receipt: {
+          branch: 'feat/yolo-mid-fail',
+          commit_shas: ['abcdef1234567890'],
+          test_command: 'npm run test:run',
+          test_exit_code: 0,
+        },
+      },
+      { actor_type: 'agent', actor_id: 'kanvas_worker', session_id: 'sess_kw' },
+    );
+    const claim3Res = await client.callTool({
+      name: 'claim_task',
+      arguments: {
+        card_id: 'c_yolo_target',
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+      },
+    });
+    expect(claim3Res.isError).not.toBe(true);
+    const claim3 = parseToolJson<{ lease_token: number }>(claim3Res);
+    const finishTargetRes = await client.callTool({
+      name: 'finish_task',
+      arguments: {
+        card_id: 'c_yolo_target',
+        agent_id: 'kanvas_worker',
+        session_id: 'sess_kw',
+        lease_token: claim3.lease_token,
+        summary: 'Target task ready for human review',
+        receipt: {
+          branch: 'feat/yolo-target',
+          commit_shas: ['1234567890abcdef'],
+          test_command: 'npm run test:run',
+          test_exit_code: 0,
+        },
+      },
+    });
+    expect(finishTargetRes.isError).not.toBe(true);
+    const finishTarget = parseToolJson<{
+      result_column: string;
+      yolo_escalated: boolean;
+      yolo_outcome: string;
+      receipt: { id: string } | null;
+    }>(finishTargetRes);
+    expect(finishTarget.result_column).toBe('review');
+    expect(finishTarget.yolo_escalated).toBe(false);
+    expect(finishTarget.yolo_outcome).toBe('target_review');
+    expect(finishTarget.receipt?.id).toBeTruthy();
   });
 });
