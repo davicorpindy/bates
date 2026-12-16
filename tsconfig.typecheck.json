@@ -13,6 +13,7 @@
     "baseUrl": ".",
     "paths": {
       "@bates/core": ["./packages/core/src/index.ts"],
+      "@bates/graph": ["./packages/graph/src/index.ts"],
       "@bates/export": ["./packages/export/src/index.ts"],
       "@bates/policy": ["./packages/policy/src/index.ts"],
       "@bates/release": ["./packages/release/src/index.ts"],

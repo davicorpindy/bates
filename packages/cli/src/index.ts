@@ -43,7 +43,9 @@ import {
 import {
   BATES_EXPORT_VERSION,
   exportBoard,
+  exportBoardJsonFile,
   importBoard,
+  importBoardJsonFile,
   migrateProjectKanban,
 } from '@bates/export';
 import {
@@ -134,8 +136,8 @@ const HELP_TEXT = [
   '  init      Initialize a local .bates board database',
   '  serve     Start the local HTTP/SSE + stateless Streamable HTTP MCP server',
   '  mcp       Start the MCP server over stdio (or --remote stdio bridge)',
-  '  export    Deterministically export board state to disk',
-  '  import    Import exported board files or migrate /project-kanban board.json',
+  '  export    Deterministically export board state to disk (--out <dir>, --board [path], --kanvas [path])',
+  '  import    Import exported board files, bates-board.json/kanvas.json, or --from-project-kanban',
   '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
@@ -929,8 +931,40 @@ async function runExport(
     options: {
       out: { type: 'string' },
       db: { type: 'string' },
+      board: { type: 'boolean', default: false },
+      kanvas: { type: 'boolean', default: false },
     },
   });
+
+  const dbPath = values.db
+    ? path.resolve(cwd, values.db)
+    : resolveProjectLocalPaths(cwd).dbPath;
+
+  if (values.board || values.kanvas) {
+    if (positionals.length > 1) {
+      throw new Error(`Unexpected positional arguments for export: ${positionals.join(' ')}`);
+    }
+    if (values.out !== undefined && values.out.trim().length === 0) {
+      throw new Error('Option --out requires a non-empty path');
+    }
+    if (values.out !== undefined && positionals.length > 0) {
+      throw new Error('Specify either --out <path> or positional <path>, not both');
+    }
+
+    const format = values.kanvas ? 'kanvas' : 'bates';
+    const defaultName = format === 'kanvas' ? 'kanvas.json' : 'bates-board.json';
+    const outputPath = path.resolve(cwd, positionals[0] ?? values.out ?? defaultName);
+    const store = openStore(dbPath);
+    try {
+      const result = await exportBoardJsonFile(store, outputPath, { format });
+      stdout(
+        `Exported ${String(result.task_count)} tasks (${String(result.group_count)} groups) to ${result.file_path}`,
+      );
+      return 0;
+    } finally {
+      await store.close();
+    }
+  }
 
   if (positionals.length > 0) {
     throw new Error(`Unexpected positional arguments for export: ${positionals.join(' ')}`);
@@ -939,9 +973,6 @@ async function runExport(
     throw new Error('Missing required option: --out <dir>');
   }
 
-  const dbPath = values.db
-    ? path.resolve(cwd, values.db)
-    : resolveProjectLocalPaths(cwd).dbPath;
   const outDir = path.resolve(cwd, values.out);
   const store = openStore(dbPath);
 
@@ -965,17 +996,22 @@ async function runImport(
     strict: true,
     options: {
       'from-project-kanban': { type: 'string' },
+      board: { type: 'boolean', default: false },
+      kanvas: { type: 'boolean', default: false },
       db: { type: 'string' },
     },
   });
 
   const projectKanbanPath = values['from-project-kanban'];
+  if (projectKanbanPath && (values.board || values.kanvas)) {
+    throw new Error('Cannot combine --from-project-kanban with --board or --kanvas');
+  }
   if (projectKanbanPath && positionals.length > 0) {
     throw new Error('Specify either <dir> or --from-project-kanban <board.json>, not both');
   }
   if (!projectKanbanPath && positionals.length !== 1) {
     throw new Error(
-      'Usage: bates import <dir> | --from-project-kanban <board.json> [--db <path>]',
+      'Usage: bates import <dir|board.json> [--board|--kanvas] | --from-project-kanban <board.json> [--db <path>]',
     );
   }
 
@@ -985,22 +1021,34 @@ async function runImport(
   const store = openStore(dbPath);
 
   try {
-    const result = projectKanbanPath
-      ? await migrateProjectKanban(
-          store,
-          path.resolve(cwd, projectKanbanPath),
-          LOCAL_OPERATOR_ACTOR,
-        )
-      : await importBoard(
-          store,
-          path.resolve(cwd, positionals[0]!),
-          LOCAL_OPERATOR_ACTOR,
-        );
+    let drifts: Array<{ rel_path: string; reason: string }>;
+    const inputPath = positionals[0] ? path.resolve(cwd, positionals[0]) : undefined;
+    const isBoardJson =
+      !projectKanbanPath &&
+      (values.board || values.kanvas || Boolean(inputPath?.toLowerCase().endsWith('.json')));
 
-    stdout(
-      `Imported ${String(result.imported_cards)} cards, ${String(result.imported_decisions)} decisions, ${String(result.imported_releases)} releases, ${String(result.imported_departments)} departments (${String(result.drifts.length)} drifts)`,
-    );
-    for (const drift of result.drifts) {
+    if (isBoardJson && inputPath) {
+      const result = await importBoardJsonFile(store, inputPath, LOCAL_OPERATOR_ACTOR);
+      stdout(
+        `Imported ${result.format} board JSON: ${String(result.imported_groups)} new/${String(result.updated_groups)} updated groups, ${String(result.imported_cards)} new/${String(result.updated_cards)} updated cards, ${String(result.imported_notes)} notes (${String(result.drifts.length)} drifts)`,
+      );
+      drifts = result.drifts;
+    } else {
+      const result = projectKanbanPath
+        ? await migrateProjectKanban(
+            store,
+            path.resolve(cwd, projectKanbanPath),
+            LOCAL_OPERATOR_ACTOR,
+          )
+        : await importBoard(store, inputPath!, LOCAL_OPERATOR_ACTOR);
+
+      stdout(
+        `Imported ${String(result.imported_cards)} cards, ${String(result.imported_decisions)} decisions, ${String(result.imported_releases)} releases, ${String(result.imported_departments)} departments (${String(result.drifts.length)} drifts)`,
+      );
+      drifts = result.drifts;
+    }
+
+    for (const drift of drifts) {
       stdout(`  drift: ${drift.rel_path} (${drift.reason})`);
     }
     return 0;

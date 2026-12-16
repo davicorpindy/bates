@@ -14,6 +14,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@bates/core': path.resolve(packageDir, '../core/src/index.ts'),
+      '@bates/graph': path.resolve(packageDir, '../graph/src/index.ts'),
     },
   },
   build: {

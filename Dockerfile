@@ -10,6 +10,7 @@ WORKDIR /app
 FROM base AS deps
 COPY package.json package-lock.json ./
 COPY packages/core/package.json ./packages/core/package.json
+COPY packages/graph/package.json ./packages/graph/package.json
 COPY packages/export/package.json ./packages/export/package.json
 COPY packages/policy/package.json ./packages/policy/package.json
 COPY packages/release/package.json ./packages/release/package.json
@@ -23,6 +24,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 FROM base AS prod-deps
 COPY package.json package-lock.json ./
 COPY packages/core/package.json ./packages/core/package.json
+COPY packages/graph/package.json ./packages/graph/package.json
 COPY packages/export/package.json ./packages/export/package.json
 COPY packages/policy/package.json ./packages/policy/package.json
 COPY packages/release/package.json ./packages/release/package.json
@@ -79,6 +81,7 @@ RUN mkdir -p /data/.bates/artifacts /workspaces \
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=prod-deps --chown=node:node /app/package.json ./package.json
 COPY --from=prod-deps --chown=node:node /app/packages/core/package.json ./packages/core/package.json
+COPY --from=prod-deps --chown=node:node /app/packages/graph/package.json ./packages/graph/package.json
 COPY --from=prod-deps --chown=node:node /app/packages/export/package.json ./packages/export/package.json
 COPY --from=prod-deps --chown=node:node /app/packages/policy/package.json ./packages/policy/package.json
 COPY --from=prod-deps --chown=node:node /app/packages/release/package.json ./packages/release/package.json

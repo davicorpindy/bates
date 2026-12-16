@@ -193,6 +193,53 @@ describe('@bates/cli', () => {
     expect(statusOut).toContain('done=1');
   });
 
+  it('supports export --board / --kanvas and import <path> --board / --kanvas', async () => {
+    const workDir = await makeTempDir();
+    const dbPath = path.join(workDir, '.bates', 'bates.db');
+
+    await execCli(['init', '--dir', workDir, '--name', 'Board JSON CLI'], workDir);
+    const store = new SqliteStore(dbPath, { dag_engine: new DefaultDagEngine() });
+    try {
+      await store.createGroup(
+        { id: 'GR', name: 'Graph', prefix: 'GR' },
+        { actor_type: 'user', actor_id: 'cli-test' },
+      );
+      await store.createCard(
+        { id: 'GR-1', title: 'Wire graph', group_id: 'GR', column: 'ready' },
+        { actor_type: 'user', actor_id: 'cli-test' },
+      );
+    } finally {
+      await store.close();
+    }
+
+    const batesExport = await execCli(['export', '--board', '--db', dbPath], workDir);
+    expect(batesExport.code).toBe(0);
+    expect(batesExport.stdout.join('\n')).toContain('Exported 1 tasks (1 groups)');
+    const defaultBoardJson = path.join(workDir, 'bates-board.json');
+    expect(await fs.readFile(defaultBoardJson, 'utf8')).toContain('"bates": 1');
+
+    const kanvasPath = path.join(workDir, 'custom-kanvas.json');
+    const kanvasExport = await execCli(['export', '--kanvas', kanvasPath, '--db', dbPath], workDir);
+    expect(kanvasExport.code).toBe(0);
+    expect(await fs.readFile(kanvasPath, 'utf8')).toContain('"kanvas": 1');
+
+    const batesDbPath = path.join(workDir, 'reimported-bates.db');
+    const batesImport = await execCli(
+      ['import', defaultBoardJson, '--board', '--db', batesDbPath],
+      workDir,
+    );
+    expect(batesImport.code).toBe(0);
+    expect(batesImport.stdout.join('\n')).toContain('Imported bates board JSON: 1 new/0 updated groups, 1 new/0 updated cards');
+
+    const kanvasDbPath = path.join(workDir, 'reimported-kanvas.db');
+    const kanvasImport = await execCli(
+      ['import', kanvasPath, '--kanvas', '--db', kanvasDbPath],
+      workDir,
+    );
+    expect(kanvasImport.code).toBe(0);
+    expect(kanvasImport.stdout.join('\n')).toContain('Imported kanvas board JSON: 1 new/0 updated groups, 1 new/0 updated cards');
+  });
+
   it('respects --quiet on serve and shuts down cleanly on AbortSignal', async () => {
     const workDir = await makeTempDir();
     const dbPath = path.join(workDir, 'serve.db');

@@ -11,6 +11,7 @@ const WORKSPACE_ROOT = path.resolve(
 
 const WORKSPACE_PACKAGES = [
   'core',
+  'graph',
   'export',
   'policy',
   'release',

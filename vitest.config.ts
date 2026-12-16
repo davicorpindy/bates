@@ -9,6 +9,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@bates/core': path.resolve(rootDir, 'packages/core/src/index.ts'),
+      '@bates/graph': path.resolve(rootDir, 'packages/graph/src/index.ts'),
       '@bates/export': path.resolve(rootDir, 'packages/export/src/index.ts'),
       '@bates/policy': path.resolve(rootDir, 'packages/policy/src/index.ts'),
       '@bates/release': path.resolve(rootDir, 'packages/release/src/index.ts'),
