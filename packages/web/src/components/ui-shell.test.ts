@@ -58,7 +58,7 @@ describe('UI-01 Shell Chrome, Command Bar & Semantic Tokens', () => {
     expect(markup).toContain('data-testid="settings-popover"');
   });
 
-  it('contains zero raw <details> or <summary> disclosure triangles across App, Appearance, and UpdateBanner', () => {
+  it('contains zero raw <details>, <summary>, or <progress> browser elements across App, Appearance, and UpdateBanner', () => {
     const appSrc = readSource('../App.tsx');
     const appearanceSrc = readSource('./Appearance.tsx');
     const updateBannerSrc = readSource('./UpdateBanner.tsx');
@@ -66,11 +66,15 @@ describe('UI-01 Shell Chrome, Command Bar & Semantic Tokens', () => {
     for (const src of [appSrc, appearanceSrc, updateBannerSrc]) {
       expect(src).not.toMatch(/<details\b/);
       expect(src).not.toMatch(/<summary\b/);
+      expect(src).not.toMatch(/<progress\b/);
     }
+    expect(appSrc).toContain('role="progressbar"');
+    expect(appSrc).toContain('aria-label="Project completion"');
 
     const markup = renderToStaticMarkup(createElement(App));
     expect(markup).not.toMatch(/<details\b/);
     expect(markup).not.toMatch(/<summary\b/);
+    expect(markup).not.toMatch(/<progress\b/);
   });
 
   it('mounts <main> inside a flex-1 min-h-0 overflow-hidden row alongside sibling ActivityLog container', () => {

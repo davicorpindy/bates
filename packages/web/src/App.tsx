@@ -3440,12 +3440,27 @@ export function App() {
             ) : activeView === 'graph' ? (
               <section aria-label="Project progress" className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div className="flex flex-wrap items-center gap-3 border-b border-[var(--bh-border-hairline)] px-4 py-2 text-xs">
-                  <progress
+                  <div
+                    role="progressbar"
                     aria-label="Project completion"
-                    className="w-20 shrink-0 accent-[var(--bh-state-todo)]"
-                    value={attention.done}
-                    max={attention.total || 1}
-                  />
+                    aria-valuemin={0}
+                    aria-valuemax={attention.total || 1}
+                    aria-valuenow={attention.done}
+                    className="h-2 w-20 shrink-0 overflow-hidden rounded-full border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)]"
+                  >
+                    <div
+                      className="h-full rounded-full bg-[var(--bh-state-todo)] transition-[width] duration-300 motion-reduce:transition-none"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            Math.round((attention.done / (attention.total || 1)) * 100),
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
                   <span className="whitespace-nowrap tabular-nums">{attention.done}/{attention.total} done</span>
                   {([
                     ['running', 'Running', attention.running],
