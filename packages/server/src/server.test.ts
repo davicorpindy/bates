@@ -3812,4 +3812,302 @@ describe('@bates/server', () => {
       expect(cookieDiscover.status).toBe(200);
     });
   });
+
+  describe('Kanvas / Phase 4b HTTP routes & SSE broadcasts', () => {
+    it('supports /api/groups, /api/proposals, /api/proposals/approve-all, /api/cards/:id/notes, /api/cards/:id/ask, /api/cards/:id/yolo, /api/cards/:id/finish, /api/groups/:id/reorder, and /api/cards/:id/dependencies', async () => {
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-phase4b-http-'));
+      tempDirs.push(tmpDir);
+      const dbPath = path.join(tmpDir, 'board.db');
+      const artifactsDir = path.join(tmpDir, 'artifacts');
+      const sqliteStore = new SqliteStore(dbPath, {
+        dag_engine: new DefaultDagEngine(),
+      });
+      const srv = createBatesServer({
+        store: sqliteStore,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        bearerToken: 'kanvas-secret',
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+      const authHeaders = {
+        Authorization: 'Bearer kanvas-secret',
+        'Content-Type': 'application/json',
+      };
+
+      try {
+        // 1. Auth required on mutating routes
+        const unauthGroupRes = await fetch(`${addr.url}/api/groups`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Core', prefix: 'CORE' }),
+        });
+        expect(unauthGroupRes.status).toBe(401);
+
+        // 2. Create & update & list groups
+        const createGrpRes = await fetch(`${addr.url}/api/groups`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ name: 'Core Engine', prefix: 'core', color: '#2bb3a3' }),
+        });
+        expect(createGrpRes.status).toBe(201);
+        const createdGrp = (await createGrpRes.json()) as {
+          group: { id: string; prefix: string; name: string };
+        };
+        expect(createdGrp.group.prefix).toBe('CORE');
+
+        const patchGrpRes = await fetch(`${addr.url}/api/groups/${createdGrp.group.id}`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ name: 'Core Runtime' }),
+        });
+        expect(patchGrpRes.status).toBe(200);
+        const listGrpRes = await fetch(`${addr.url}/api/groups`);
+        expect(listGrpRes.status).toBe(200);
+        const grpListBody = (await listGrpRes.json()) as {
+          groups: Array<{ id: string; name: string }>;
+        };
+        expect(grpListBody.groups).toHaveLength(1);
+        expect(grpListBody.groups[0]?.name).toBe('Core Runtime');
+
+        // 3. Propose single task & batch propose & withdraw & approve & approve-all
+        const proposeOneRes = await fetch(`${addr.url}/api/proposals`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            id: 'k_1',
+            title: 'Proposed task 1',
+            group_id: createdGrp.group.id,
+          }),
+        });
+        expect(proposeOneRes.status).toBe(201);
+        const proposeOne = (await proposeOneRes.json()) as CreateCardResult;
+        expect(proposeOne.card.column).toBe('backlog');
+        expect(proposeOne.card.display_id).toBe('CORE-01');
+
+        const batchRes = await fetch(`${addr.url}/api/proposals/batch`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            groups: [{ name: 'UI Track', prefix: 'UI', color: '#6366f1' }],
+            tasks: [
+              { id: 'k_2', title: 'Proposed task 2', group_id: createdGrp.group.id },
+              { id: 'k_3', title: 'Proposed task 3', group: 'UI' },
+              { id: 'k_4', title: 'Proposed task 4 (withdraw me)', group: 'UI' },
+            ],
+          }),
+        });
+        expect(batchRes.status).toBe(201);
+        const batchBody = (await batchRes.json()) as {
+          groups: Array<{ id: string }>;
+          cards: Card[];
+        };
+        expect(batchBody.groups).toHaveLength(1);
+        expect(batchBody.cards).toHaveLength(3);
+
+        const withdrawRes = await fetch(`${addr.url}/api/cards/k_4/proposal`, {
+          method: 'DELETE',
+          headers: authHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(withdrawRes.status).toBe(200);
+        expect((await withdrawRes.json()) as { withdrawn: boolean }).toMatchObject({
+          withdrawn: true,
+          card_id: 'k_4',
+        });
+
+        const approveOneRes = await fetch(`${addr.url}/api/cards/k_1/approve`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(approveOneRes.status).toBe(200);
+        const approveOneBody = (await approveOneRes.json()) as { card: Card };
+        expect(approveOneBody.card.column).toBe('ready');
+
+        const approveAllRes = await fetch(`${addr.url}/api/proposals/approve-all`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(approveAllRes.status).toBe(200);
+        const approveAllBody = (await approveAllRes.json()) as { count: number };
+        expect(approveAllBody.count).toBe(2);
+
+        // 4. Dependencies add, cycle guard, and remove
+        const depAddRes = await fetch(`${addr.url}/api/cards/k_2/dependencies`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ depends_on_id: 'k_1' }),
+        });
+        expect(depAddRes.status).toBe(201);
+
+        const cycleRes = await fetch(`${addr.url}/api/cards/k_1/dependencies`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ depends_on_id: 'k_2' }),
+        });
+        expect(cycleRes.status).toBe(422);
+        const cycleBody = (await cycleRes.json()) as { error?: { code?: string } };
+        expect(cycleBody.error?.code).toBe('DAG_CYCLE');
+
+        const depDelRes = await fetch(`${addr.url}/api/cards/k_2/dependencies/k_1`, {
+          method: 'DELETE',
+          headers: authHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(depDelRes.status).toBe(200);
+        expect(await fetch(`${addr.url}/api/cards/k_2/dependencies`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ depends_on_id: 'k_1' }),
+        }).then((r) => r.status)).toBe(201);
+
+        // 5. Reorder group cards (manual order)
+        const reorderRes = await fetch(
+          `${addr.url}/api/groups/${createdGrp.group.id}/reorder`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ card_ids: ['k_2', 'k_1'] }),
+          },
+        );
+        expect(reorderRes.status).toBe(200);
+        const reorderBody = (await reorderRes.json()) as { cards: Card[] };
+        expect(reorderBody.cards.map((c) => c.id)).toEqual(['k_2', 'k_1']);
+
+        // 6. Ask human + task_notes CRUD (note clears waiting_for_human)
+        const askRes = await fetch(`${addr.url}/api/cards/k_1/ask`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ question: 'Which port should SSE bind?' }),
+        });
+        expect(askRes.status).toBe(200);
+        const askBody = (await askRes.json()) as {
+          card: Card;
+          note: { id: string; kind: string };
+        };
+        expect(askBody.card.waiting_for_human).toBe(true);
+        expect(askBody.note.kind).toBe('question');
+
+        const addNoteRes = await fetch(`${addr.url}/api/cards/k_1/notes`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ body: 'Use port 4242', kind: 'note' }),
+        });
+        expect(addNoteRes.status).toBe(201);
+        const addNoteBody = (await addNoteRes.json()) as {
+          card: Card;
+          note: { id: string; body: string };
+        };
+        expect(addNoteBody.card.waiting_for_human).toBe(false);
+
+        const patchNoteRes = await fetch(
+          `${addr.url}/api/cards/k_1/notes/${addNoteBody.note.id}`,
+          {
+            method: 'PATCH',
+            headers: authHeaders,
+            body: JSON.stringify({ body: 'Use port 4242 on loopback' }),
+          },
+        );
+        expect(patchNoteRes.status).toBe(200);
+
+        const listNotesRes = await fetch(`${addr.url}/api/cards/k_1/notes`);
+        expect(listNotesRes.status).toBe(200);
+        const listNotesBody = (await listNotesRes.json()) as {
+          notes: Array<{ id: string; body: string; edited_at: string | null }>;
+        };
+        expect(listNotesBody.notes).toHaveLength(2);
+        expect(listNotesBody.notes[1]?.edited_at).not.toBeNull();
+
+        const delNoteRes = await fetch(
+          `${addr.url}/api/cards/k_1/notes/${addNoteBody.note.id}`,
+          {
+            method: 'DELETE',
+            headers: authHeaders,
+            body: JSON.stringify({}),
+          },
+        );
+        expect(delNoteRes.status).toBe(200);
+
+        // 7. YOLO mode + finishTask (agent Verified YOLO auto_done)
+        const yoloRes = await fetch(`${addr.url}/api/cards/k_2/yolo`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ yolo_mode: 'yolo' }),
+        });
+        expect(yoloRes.status).toBe(200);
+        const yoloBody = (await yoloRes.json()) as { card: Card };
+        expect(yoloBody.card.yolo_mode).toBe('yolo');
+
+        const claim = await sqliteStore.claimCard(
+          {
+            card_id: 'k_1',
+            agent_id: 'worker-1',
+            session_id: 'sess-1',
+          },
+          { actor_type: 'agent', actor_id: 'worker-1' },
+        );
+
+        const finishRes = await fetch(`${addr.url}/api/cards/k_1/finish`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            agent_id: 'worker-1',
+            session_id: 'sess-1',
+            lease_token: claim.lease_token,
+            summary: 'Implemented core runtime',
+            receipt: {
+              branch: 'feat/k1',
+              commit_shas: ['abc1234'],
+              diffstat: '1 file changed, 10 insertions(+)',
+              test_command: 'npm test',
+              test_exit_code: 0,
+            },
+            actor: { actor_type: 'agent', actor_id: 'worker-1' },
+          }),
+        });
+        expect(finishRes.status).toBe(200);
+        const finishBody = (await finishRes.json()) as {
+          column: string;
+          yolo_outcome: string;
+        };
+        expect(finishBody.column).toBe('done');
+        expect(finishBody.yolo_outcome).toBe('auto_done');
+
+        // 8. Human finish on non-leased card
+        const startK3 = await sqliteStore.getCardOrThrow('k_3');
+        await sqliteStore.updateCard(
+          { id: 'k_3', expected_version: startK3.version, column: 'in_progress', started_by: 'human' },
+          { actor_type: 'user', actor_id: 'local-operator' },
+        );
+        const humanFinishRes = await fetch(`${addr.url}/api/cards/k_3/finish`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ summary: 'Verified manually by operator', target_column: 'done' }),
+        });
+        expect(humanFinishRes.status).toBe(200);
+        const humanFinishBody = (await humanFinishRes.json()) as { column: string };
+        expect(humanFinishBody.column).toBe('done');
+
+        // 9. GET /api/board with group_prefix filter & groups/dependencies projection
+        const boardFilteredRes = await fetch(
+          `${addr.url}/api/board?group_prefix=CORE&include_done=true`,
+        );
+        expect(boardFilteredRes.status).toBe(200);
+        const boardFiltered = (await boardFilteredRes.json()) as {
+          cards: Array<{ id: string }>;
+          groups: Array<{ id: string; prefix: string }>;
+          dependencies: CardDependency[];
+        };
+        expect(boardFiltered.groups).toHaveLength(2);
+        expect(boardFiltered.dependencies.some((d) => d.card_id === 'k_2' && d.depends_on_id === 'k_1')).toBe(true);
+        expect(boardFiltered.cards.map((c) => c.id).sort()).toEqual(['k_1', 'k_2']);
+      } finally {
+        await srv.stop();
+        await sqliteStore.close();
+      }
+    });
+  });
 });

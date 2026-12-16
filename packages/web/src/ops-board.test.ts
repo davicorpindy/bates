@@ -50,7 +50,7 @@ describe('Ops Board pure state & projection helpers', () => {
       cards, agents, events, agentNames, nowMs, movingCardId: null,
       onSelectCard: () => undefined, onMoveCard: () => undefined, onOpenNewCard: () => undefined,
     }));
-    expect(markup).toContain('Juno · t_007');
+    expect(markup).toContain('Juno · UI-01');
     expect(markup).toContain('Juno · Agent');
     expect(markup).toContain('85%');
     expect(markup).toContain('Mounted monospace ReceiptInspector');
@@ -462,6 +462,7 @@ describe('Ops Board pure state & projection helpers', () => {
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
+        onApproveAllProposals: () => undefined,
       }),
     );
 
@@ -486,6 +487,7 @@ describe('Ops Board pure state & projection helpers', () => {
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
+        onApproveAllProposals: () => undefined,
       }),
     );
     expect(fringeOffMarkup).toContain('data-dither-fringe="off"');
@@ -515,12 +517,14 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(celebrated).toEqual(['t_moving_done:done:3']);
   });
 
-  it('renders App primary navigation with Ops Board, Studio, Decisions, and Releases tabs, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
+  it('renders App primary navigation with Graph, Kanban, Decisions, Releases, and Studio tabs, defaulting to Graph, and mounts PixelStudio, DecisionsBoard & ReleaseTrain cleanly', () => {
     const appMarkup = renderToStaticMarkup(createElement(App));
-    expect(appMarkup).toContain('Ops Board');
+    expect(appMarkup).toContain('Graph');
+    expect(appMarkup).toContain('Kanban');
     expect(appMarkup).toContain('Studio');
     expect(appMarkup).toContain('Decisions');
     expect(appMarkup).toContain('Releases');
+    expect(appMarkup).toContain('data-testid="graph-view"');
     expect(appMarkup).toContain('Setup');
     expect(appMarkup).toContain('Projects');
     expect(appMarkup).not.toContain('+ Project');
@@ -601,14 +605,15 @@ describe('Ops Board pure state & projection helpers', () => {
     expect(hasServerOrUiMismatch('0.6.0', '0.6.0', null, 'ui-2')).toBe(false);
   });
 
-  it('includes backlog as first OpsBoard column, renders backlog cards, and supports moving into and out of backlog', () => {
+  it('includes backlog (Proposed) as first OpsBoard column in 5-column Kanban, renders proposal cards, and supports moving into and out of backlog', () => {
     expect(OPS_BOARD_COLUMNS).toEqual([
       'backlog',
       'ready',
       'in_progress',
+      'review',
       'done',
     ]);
-    expect(CARD_STATES).toEqual([...OPS_BOARD_COLUMNS, 'review', 'blocked']);
+    expect(CARD_STATES).toEqual([...OPS_BOARD_COLUMNS, 'blocked']);
 
     const state = createDemoBoardData(1_700_000_000_000);
     const backlogCard = cardToView(
@@ -650,14 +655,20 @@ describe('Ops Board pure state & projection helpers', () => {
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
+        onApproveAllProposals: () => undefined,
       }),
     );
-    expect(boardMarkup.match(/aria-label="[^"]+ column"/g)).toHaveLength(4);
+    expect(boardMarkup.match(/aria-label="[^"]+ column"/g)).toHaveLength(5);
     expect(boardMarkup).toContain('>In review<');
     expect(boardMarkup).toContain('>Blocked<');
-    expect(boardMarkup).toContain('aria-label="Backlog column"');
+    expect(boardMarkup).toContain('aria-label="Proposed column"');
+    expect(boardMarkup).toContain('aria-label="To do column"');
+    expect(boardMarkup).toContain('aria-label="Doing column"');
+    expect(boardMarkup).toContain('aria-label="Review column"');
+    expect(boardMarkup).toContain('aria-label="Done column"');
+    expect(boardMarkup).toContain('Approve all proposals');
     expect(boardMarkup).toContain('Triaged backlog item awaiting sprint slot');
-    expect(boardMarkup).toContain('QUEUED');
+    expect(boardMarkup).toContain('PROPOSED');
 
     // Moving a card out of backlog -> ready
     const moveOutPayload = buildOccMovePayload({
@@ -806,6 +817,7 @@ describe('Ops Board pure state & projection helpers', () => {
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
+        onApproveAllProposals: () => undefined,
       }),
     );
 
@@ -1179,6 +1191,7 @@ describe('Ops Board pure state & projection helpers', () => {
         onSelectCard: () => undefined,
         onMoveCard: () => undefined,
         onOpenNewCard: () => undefined,
+        onApproveAllProposals: () => undefined,
       }),
     );
     expect(unleasedOnlyMarkup).not.toContain('data-progress-freshness=');
