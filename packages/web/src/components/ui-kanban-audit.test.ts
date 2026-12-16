@@ -79,12 +79,21 @@ describe('UI-02 Kanban alignment, non-clipping badges, ActivityLog flex-sibling,
     expect(proposedHeader).toContain('Proposed');
     expect(proposedHeader).toContain('>New</button>');
     expect(proposedHeader).not.toContain('Approve all proposals');
+    // + New sits on the title line above the full-width subtitle so "Awaiting human approval" never clips
+    expect(proposedHeader).toMatch(
+      /Proposed[\s\S]*?>New<\/button>[\s\S]*?Awaiting human approval/,
+    );
 
     // Approve all proposals lives in the top controls bar, preserving baseline alignment across all 5 headers and empty Drop card here zones
     expect(markup).toContain('data-testid="approve-all-proposals-btn"');
     expect(markup).toContain('Drop card here');
     expect(markup).toContain('id="col-tabs"');
     expect(markup).toContain('bh-touch-target');
+
+    // Assignments/controls bar wraps cleanly and 5-column desktop Kanban grid enforces min-w-[1020px] inside overflow-x-auto
+    expect(markup).toContain('flex min-w-0 flex-1 basis-[280px] flex-wrap items-center gap-2');
+    expect(markup).toContain('md:min-w-[1020px] md:grid-cols-5');
+    expect(markup).not.toContain('md:grid-cols-5 lg:min-w-0');
   });
 
   it('renders non-clipping display IDs, priority pills (--bh-priority-*), and department pills without truncate/min-w-0', () => {

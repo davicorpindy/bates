@@ -47,7 +47,9 @@ describe('UI-01 Shell Chrome, Command Bar & Semantic Tokens', () => {
     expect(markup).toContain('bg-[var(--bh-state-doing)]');
     expect(markup).toContain('text-[var(--bh-on-accent)]');
     expect(markup).toContain('aria-label="Filter cards"');
-    expect(markup).toContain('Filter by ID, title, tag… (/)');
+    expect(markup).toContain('Filter cards (/)');
+    expect(markup).toContain('w-36 min-w-0 shrink-0 sm:w-44 xl:w-52');
+    expect(markup).toContain('flex min-h-[36px] flex-wrap items-center justify-between gap-2 2xl:flex-nowrap');
     expect(markup).toContain('data-testid="dept-filter-button"');
     expect(markup).toContain('data-testid="dept-filter-popover"');
     expect(markup).toContain('data-testid="priority-filter-button"');

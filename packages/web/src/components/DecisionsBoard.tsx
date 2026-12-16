@@ -2212,7 +2212,7 @@ function DecisionCard({
           className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--bh-border-hairline)] pt-2.5"
           style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
         >
-          <span className="min-w-0 flex-1 leading-snug text-[var(--bh-text-muted)] [overflow-wrap:break-word]">
+          <span className="min-w-[min(100%,150px)] flex-1 leading-snug text-[var(--bh-text-muted)]">
             {isApproved && decision.approved_by ? (
               <>
                 approved by{' '}
@@ -2246,7 +2246,7 @@ function DecisionCard({
                 type="button"
                 disabled={isMutating}
                 onClick={onApprove}
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <Check className="h-3 w-3 shrink-0" />
                 {isMutating ? 'Approving…' : 'Approve'}
@@ -2254,7 +2254,7 @@ function DecisionCard({
             )}
 
           {isConflict && (
-            <div className="flex shrink-0 flex-col items-end gap-1">
+            <div className="ml-auto flex shrink-0 flex-col items-end gap-1">
               <button
                 type="button"
                 disabled
@@ -2281,7 +2281,7 @@ function DecisionCard({
           )}
 
           {isApproved && (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <span
                 className="inline-flex items-center gap-1"
                 style={{ color: 'var(--bh-state-todo)' }}

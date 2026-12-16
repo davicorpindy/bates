@@ -4,9 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Card, Decision, Receipt, Release } from '@bates/core';
+import type { AgentIdentity, BoardSnapshotOutput, Card, Decision, Receipt, Release } from '@bates/core';
 import { DecisionsBoard, createDemoDecisions } from './DecisionsBoard.js';
 import { PixelStudio } from './PixelStudio.js';
+import {
+  resetStudioSimulationRegistry,
+  resolveStudioViewKey,
+  setStudioViewState,
+} from '../studio/simulation-registry.js';
 import {
   ReleaseTrain,
   createDemoReleaseCards,
@@ -110,11 +115,13 @@ describe('UI-05 DecisionsBoard wrapping, deduplication, and approver legibility'
     expect(markup).toContain('Raw rule');
     expect(markup).toContain('aria-expanded="false"');
 
-    // Approver identity + timestamp remain legible without truncate clipping
+    // Approver identity + timestamp remain legible without truncate clipping or mid-word squeezing
     expect(markup).toContain('approved by');
     expect(markup).toContain('local-operator');
     expect(markup).toContain('2026-12-15');
     expect(markup).not.toMatch(/<span[^>]*truncate[^>]*>approved by/);
+    expect(markup).toContain('min-w-[min(100%,150px)] flex-1 leading-snug text-[var(--bh-text-muted)]');
+    expect(markup).not.toMatch(/\[overflow-wrap:(anywhere|break-word)\][^>]*>approved by/);
 
     // Contiguous SHA-256 hash keeps overflow-wrap:anywhere
     expect(markup).toContain('[overflow-wrap:anywhere]');
@@ -195,5 +202,95 @@ describe('UI-05 PixelStudio chrome & icon alignment', () => {
     expect(markup).toContain('var(--bh-on-accent)');
     expect(markup).toContain('<svg');
     expect(markup).not.toMatch(/[→←↑↓▲▼▶◀▸▾]/);
+  });
+
+  it('separates Active Card label from long card IDs with gap-2, display_id, and [overflow-wrap:anywhere] in Crew Profile inspector', () => {
+    resetStudioSimulationRegistry();
+    const nowMs = new Date(2026, 11, 16, 10, 0, 0).getTime();
+    const longCardId = 'card_e655fc4f0d314995a1b2c3d4e5f60718';
+    const snapshot: BoardSnapshotOutput = {
+      counts: {
+        backlog: 0,
+        ready: 0,
+        in_progress: 1,
+        review: 0,
+        blocked: 0,
+        done: 0,
+        archived: 0,
+      },
+      cards: [
+        {
+          id: longCardId,
+          display_id: 'UI-99',
+          title: 'Fix PixelStudio Active Card inspector wrapping',
+          column: 'in_progress',
+          priority: 'P1',
+          rank: '000010',
+          department: 'ui',
+          repo: 'bates',
+          target_release: 'v1.3.0',
+          semver_bump: 'patch',
+          version: 1,
+          blocked_by: [],
+          active_lease_agent_id: 'ui-engineer',
+        },
+      ],
+      ready_count: 0,
+      active_agents: [
+        {
+          id: 'ui-engineer',
+          display_name: 'ui-engineer',
+          department_id: 'ui',
+          status: 'working',
+          current_card_id: longCardId,
+          role: 'subagent',
+        },
+      ],
+      latest_event_seq: 1,
+      truncated: false,
+    };
+    const agents: AgentIdentity[] = [
+      {
+        id: 'ui-engineer',
+        display_name: 'ui-engineer',
+        department_id: 'ui',
+        seat_id: null,
+        avatar_seed: 'ui-engineer',
+        avatar_config_json: '{}',
+        status: 'working',
+        current_card_id: longCardId,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T10:00:00.000Z',
+        role: 'subagent',
+      },
+    ];
+
+    setStudioViewState(resolveStudioViewKey('proj-active-card-wrap'), {
+      zoomMode: 'fit',
+      manualZoom: 1,
+      panOffset: { x: 0, y: 0 },
+      lightingMode: 'live',
+      manualHour: 10,
+      showDemoCrew: false,
+      userPaused: null,
+      pinnedTarget: { type: 'agent', agentId: 'ui-engineer' },
+    });
+
+    const markup = renderToStaticMarkup(
+      createElement(PixelStudio, {
+        projectId: 'proj-active-card-wrap',
+        nowMs,
+        snapshot,
+        agents,
+      }),
+    );
+
+    expect(markup).toContain('Active Card');
+    expect(markup).toContain('UI-99');
+    expect(markup).toContain(`data-testid="studio-active-card-id"`);
+    expect(markup).toContain(longCardId);
+    expect(markup).toContain('[overflow-wrap:anywhere] select-all');
+    expect(markup).toContain('gap-2');
+    expect(markup).not.toContain(`Active Card</span><span class="text-[var(--bh-text-secondary)]">${longCardId}`);
   });
 });

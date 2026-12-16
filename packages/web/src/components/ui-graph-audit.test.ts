@@ -149,6 +149,8 @@ describe('UI-03 GraphView toolbar, progress bar, zoom controls, empty CTA & toke
     });
 
     expect(markup).toContain('data-graph-toolbar="true"');
+    expect(markup).toContain('flex min-w-0 flex-1 basis-[280px] flex-wrap items-center gap-1.5');
+    expect(markup).toContain('flex min-w-0 max-w-full flex-wrap items-center gap-1.5');
     expect(markup).toContain('All lanes (');
     expect(markup).toContain('Suggestions (');
     expect(markup).toContain('History (');

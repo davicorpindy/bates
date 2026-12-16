@@ -3041,8 +3041,8 @@ export function App() {
           data-testid="command-bar"
           className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-1.5"
         >
-          <div className="flex min-h-[36px] items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-2 2xl:flex-nowrap">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <div className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2">
                 <FolderGit2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--bh-dept-core)]" />
                 <select
@@ -3101,7 +3101,7 @@ export function App() {
 
               {(activeView === 'graph' || activeView === 'board') && (
                 <>
-                  <div className="relative min-w-[120px] flex-1 max-w-[240px]">
+                  <div className="relative w-36 min-w-0 shrink-0 sm:w-44 xl:w-52">
                     <Search
                       aria-hidden="true"
                       className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--bh-text-muted)]"
@@ -3111,7 +3111,7 @@ export function App() {
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Filter by ID, title, tag… (/)"
+                      placeholder="Filter cards (/)"
                       aria-label="Filter cards"
                       className="h-8 w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] pl-8 pr-2.5 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-border-active)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
@@ -3330,7 +3330,7 @@ export function App() {
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 data-testid="worker-limits-button"

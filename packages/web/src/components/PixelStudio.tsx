@@ -1261,7 +1261,7 @@ export function PixelStudio({
         {/* Seat & Artifact Inspector Drawer */}
         <aside
           aria-label="Seat and Artifact Inspector"
-          className="flex w-full shrink-0 flex-col border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-l lg:border-t-0"
+          className="flex min-w-0 w-full shrink-0 flex-col border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-l lg:border-t-0"
         >
           <div
             className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5"
@@ -1369,21 +1369,39 @@ export function PixelStudio({
                 </div>
 
                 {/* Active Card Title + Repo/Branch */}
-                <div className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                <div className="min-w-0 space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
                   <div
-                    className="flex items-center justify-between uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="flex flex-wrap items-center justify-between gap-2 uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                   >
-                    <span>Active Card</span>
+                    <span className="shrink-0">Active Card</span>
                     {inspectedActor.currentCard && (
-                      <span className="text-[var(--bh-text-secondary)]">
-                        {inspectedActor.currentCard.id} · {inspectedActor.currentCard.column}
+                      <span className="shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                        {inspectedActor.currentCard.column}
                       </span>
                     )}
                   </div>
 
                   {inspectedActor.currentCard ? (
                     <>
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        {inspectedActor.currentCard.display_id && (
+                          <span
+                            className="shrink-0 text-xs font-semibold text-[var(--bh-dept-core)]"
+                            style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          >
+                            {inspectedActor.currentCard.display_id}
+                          </span>
+                        )}
+                        <span
+                          data-testid="studio-active-card-id"
+                          className="min-w-0 font-mono text-xs text-[var(--bh-text-secondary)] [overflow-wrap:anywhere] select-all"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {inspectedActor.currentCard.id}
+                        </span>
+                      </div>
+
                       <div className="text-xs font-medium leading-snug text-[var(--bh-text-primary)] [overflow-wrap:break-word]">
                         {inspectedActor.currentCard.title}
                       </div>
@@ -1473,7 +1491,7 @@ export function PixelStudio({
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
                   <div
-                    className="flex items-center justify-between uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    className="flex flex-wrap items-center justify-between gap-2 uppercase tracking-wider text-[var(--bh-text-muted)]"
                     style={{ fontSize: 'var(--bh-text-meta)' }}
                   >
                     <span className="inline-flex items-center gap-1.5">

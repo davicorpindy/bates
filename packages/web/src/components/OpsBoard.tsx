@@ -349,7 +349,7 @@ export function OpsBoard({
         aria-label="Current assignments"
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] px-4 py-2"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+        <div className="flex min-w-0 flex-1 basis-[280px] flex-wrap items-center gap-2">
           <span className="shrink-0 text-[11px] font-semibold text-[var(--bh-text-secondary)]">
             Assignments · {assignments.length}
           </span>
@@ -368,7 +368,7 @@ export function OpsBoard({
                 type="button"
                 onClick={() => onSelectCard(card)}
                 title={`${agentLabel} · ${roleLabel} · ${card.title}${update ? ` — ${update.summary}` : ''}`}
-                className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)]"
+                className="flex min-w-0 max-w-full items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)] sm:max-w-72"
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
@@ -391,7 +391,7 @@ export function OpsBoard({
         </div>
 
         <div
-          className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-xs"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
           {proposedCount > 0 && onApproveAllProposals && (
@@ -495,7 +495,7 @@ export function OpsBoard({
 
       {/* 5-Column Kanban Grid */}
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-3">
-        <div className="grid h-full min-w-0 grid-cols-1 gap-3 md:min-w-[920px] md:grid-cols-5 lg:min-w-0">
+        <div className="grid h-full min-w-0 grid-cols-1 gap-3 md:min-w-[1020px] md:grid-cols-5">
           {OPS_BOARD_COLUMNS.map((col) => {
             const meta = COLUMN_META[col];
             const columnCards = getColumnCards(col);
@@ -533,25 +533,40 @@ export function OpsBoard({
               >
                 <header className="flex min-h-[3.5rem] shrink-0 items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: meta.accent }}
-                      />
-                      <h2
-                        className="truncate text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
-                        style={{ fontFamily: 'var(--bh-font-display)' }}
-                      >
-                        {meta.title}
-                      </h2>
-                      <span
-                        className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)] tabular-nums"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
-                      >
-                        {col === 'ready' && unblockedReadyCount !== columnCards.length
-                          ? `${String(unblockedReadyCount)}/${String(columnCards.length)}`
-                          : String(columnCards.length)}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.accent }}
+                        />
+                        <h2
+                          className="truncate text-xs font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                          style={{ fontFamily: 'var(--bh-font-display)' }}
+                        >
+                          {meta.title}
+                        </h2>
+                        <span
+                          className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)] tabular-nums"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {col === 'ready' && unblockedReadyCount !== columnCards.length
+                            ? `${String(unblockedReadyCount)}/${String(columnCards.length)}`
+                            : String(columnCards.length)}
+                        </span>
+                      </div>
+
+                      {col === 'backlog' && (
+                        <button
+                          type="button"
+                          onClick={onOpenNewCard}
+                          title="Create new card"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-dept-core)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <Plus className="h-3 w-3 shrink-0" />
+                          New
+                        </button>
+                      )}
                     </div>
                     <p
                       className="mt-0.5 truncate text-[11px] text-[var(--bh-text-muted)]"
@@ -560,19 +575,6 @@ export function OpsBoard({
                       {meta.subtitle}
                     </p>
                   </div>
-
-                  {col === 'backlog' && (
-                    <button
-                      type="button"
-                      onClick={onOpenNewCard}
-                      title="Create new card"
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-dept-core)]"
-                      style={{ fontFamily: 'var(--bh-font-mono)' }}
-                    >
-                      <Plus className="h-3 w-3 shrink-0" />
-                      New
-                    </button>
-                  )}
                 </header>
 
                 <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">

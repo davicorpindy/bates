@@ -822,7 +822,7 @@ export function GraphView({
         className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
         data-graph-toolbar="true"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
+        <div className="flex min-w-0 flex-1 basis-[280px] flex-wrap items-center gap-1.5 [&>button]:shrink-0">
           <button
             type="button"
             onClick={() => setGroupFilter('all')}
@@ -881,7 +881,7 @@ export function GraphView({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
           <div
             data-testid="graph-progress"
             className="inline-flex items-center gap-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1"
