@@ -294,6 +294,10 @@ const RenameProjectBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
 });
 
+const RetireAgentBodySchema = z.object({
+  actor: ActorContextSchema.optional(),
+});
+
 function computeCompiledPreview(
   activeDecisions: ReadonlyArray<Decision>,
 ): { compiled_preview_bytes: number; budget_bytes: number } {
@@ -1768,8 +1772,61 @@ export function createBureauhausServer(
 
     if (method === 'GET' && pathname === '/api/agents') {
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
-      const agents = await ctx.store.listAgents();
+      const includeOfflineParam = requestUrl.searchParams.get('include_offline');
+      const includeOffline =
+        includeOfflineParam === '1' || includeOfflineParam === 'true';
+      const agents = await ctx.store.listAgents(undefined, { includeOffline });
       sendJson(res, 200, { agents });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/agents/retire-idle') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = RetireAgentBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid retire-idle payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      if (typeof ctx.store.retireIdleAgents !== 'function') {
+        throw errors.validation('Idle agent retirement is not supported by this store');
+      }
+      const result = await ctx.store.retireIdleAgents(
+        parsed.data.actor ?? defaultActor,
+      );
+      const sorted = [...result.events].sort((a, b) => a.seq - b.seq);
+      for (const event of sorted) {
+        ctx.sseHub.broadcast(event);
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const agentOfflineMatch = /^\/api\/agents\/([^/]+)\/offline$/.exec(pathname);
+    if (method === 'POST' && agentOfflineMatch && agentOfflineMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const agentId = decodePathParam(agentOfflineMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = RetireAgentBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid agent offline payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      if (typeof ctx.store.retireAgent !== 'function') {
+        throw errors.validation('Agent retirement is not supported by this store');
+      }
+      const result = await ctx.store.retireAgent(
+        agentId,
+        parsed.data.actor ?? defaultActor,
+      );
+      if (result.event) {
+        ctx.sseHub.broadcast(result.event);
+      }
+      sendJson(res, 200, result);
       return;
     }
 

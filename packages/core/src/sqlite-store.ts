@@ -44,12 +44,15 @@ import type {
   CreateCardInput,
   CreateCardResult,
   CreateReleaseInput,
+  ListAgentsOptions,
   ListCardsFilter,
   ListDecisionsFilter,
   ListEventsFilter,
   ListLeasesFilter,
   ProposeDecisionRecordInput,
   ReceiptVerificationResult,
+  RetireAgentResult,
+  RetireIdleAgentsResult,
   ReviewCardInput,
   ReviewCardResult,
   SaveIdempotencyRecordInput,
@@ -58,6 +61,8 @@ import type {
   Store,
   StoreDependencies,
   SweepExpiredLeasesResult,
+  SweepIdleAgentsOptions,
+  SweepIdleAgentsResult,
   UpdateCardInput,
   UpdateCardResult,
   UpdateDecisionInput,
@@ -137,11 +142,41 @@ const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
 
 const DEFAULT_LEASE_TTL_SECONDS = 300;
 const DEFAULT_AGENT_WIP_LIMIT = 1;
+const DEFAULT_SUBAGENT_IDLE_TTL_SECONDS = 600;
+const DEFAULT_PM_IDLE_TTL_SECONDS = 1800;
 const RANK_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const DEFAULT_LEASE_SWEEPER_ACTOR: ActorContext = {
   actor_type: 'system',
   actor_id: 'lease-sweeper',
 };
+const DEFAULT_IDLE_AGENT_SWEEPER_ACTOR: ActorContext = {
+  actor_type: 'system',
+  actor_id: 'idle-agent-sweeper',
+};
+
+function resolveIdleTtlSeconds(
+  explicit: number | undefined,
+  envVarName: string,
+  fallbackSeconds: number,
+  fieldName: string,
+): number {
+  if (explicit !== undefined) {
+    if (!Number.isFinite(explicit) || explicit < 0) {
+      throw validationError(`${fieldName} must be a non-negative finite number`, {
+        [fieldName]: explicit,
+      });
+    }
+    return explicit;
+  }
+  const rawEnv = process.env[envVarName]?.trim();
+  if (rawEnv !== undefined && rawEnv.length > 0) {
+    const parsed = Number(rawEnv);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return fallbackSeconds;
+}
 
 function normalizeRepoIdentifier(raw: string): {
   normalized: string;
@@ -1743,11 +1778,11 @@ export class SqliteStore implements Store {
       actor.harness ?? existing?.harness ?? null;
 
     const hasActiveLease = this.countActiveLeasesForAgentSync(actor.actor_id) > 0;
+    const fallbackStatus: AgentStatus =
+      existing?.status && existing.status !== 'offline' ? existing.status : 'idle';
     const resolvedStatus: AgentStatus =
       options.status ??
-      (hasActiveLease || resolvedRole === 'pm'
-        ? 'working'
-        : (existing?.status ?? 'idle'));
+      (hasActiveLease || resolvedRole === 'pm' ? 'working' : fallbackStatus);
 
     const resolvedCurrentCardId: string | null =
       options.current_card_id !== undefined
@@ -2050,6 +2085,7 @@ export class SqliteStore implements Store {
 
   async getBoardSnapshot(query: BoardSnapshotInput = {}): Promise<BoardSnapshotOutput> {
     this.sweepExpiredLeasesIfNeededSync();
+    this.sweepIdleAgentsIfNeededSync();
     const scopedCards = await this.listCards({
       department: query.department,
       repo: query.repo,
@@ -2727,6 +2763,7 @@ export class SqliteStore implements Store {
 
   async nextTask(input: NextTaskInput): Promise<NextTaskOutput> {
     this.sweepExpiredLeasesIfNeededSync();
+    this.sweepIdleAgentsIfNeededSync();
     const readyCards = this.computeReadySync({
       eligible_columns: ['ready'],
       department: input.department,
@@ -5885,15 +5922,280 @@ export class SqliteStore implements Store {
     return row ? rowToAgentIdentitySync(row) : null;
   }
 
-  async listAgents(departmentId?: string): Promise<AgentIdentity[]> {
-    const rows = departmentId
-      ? (this.db
-          .prepare('SELECT * FROM agents WHERE department_id = ? ORDER BY id ASC')
-          .all(departmentId) as unknown as AgentRow[])
-      : (this.db
-          .prepare('SELECT * FROM agents ORDER BY id ASC')
-          .all() as unknown as AgentRow[]);
+  async listAgents(
+    departmentId?: string,
+    options: ListAgentsOptions = {},
+  ): Promise<AgentIdentity[]> {
+    const includeOffline = options.includeOffline === true;
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (departmentId !== undefined) {
+      clauses.push('department_id = ?');
+      params.push(departmentId);
+    }
+    if (!includeOffline) {
+      clauses.push("status <> 'offline'");
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM agents ${whereSql} ORDER BY last_seen_at DESC, id ASC`)
+      .all(...params) as unknown as AgentRow[];
     return rows.map(rowToAgentIdentitySync);
+  }
+
+  private resolveIdleTtlConfig(options?: SweepIdleAgentsOptions): {
+    subagentIdleTtlSeconds: number;
+    pmIdleTtlSeconds: number;
+  } {
+    return {
+      subagentIdleTtlSeconds: resolveIdleTtlSeconds(
+        options?.subagentIdleTtlSeconds ?? this.deps.subagentIdleTtlSeconds,
+        'BUREAUHAUS_AGENT_IDLE_TTL_SECONDS',
+        DEFAULT_SUBAGENT_IDLE_TTL_SECONDS,
+        'subagentIdleTtlSeconds',
+      ),
+      pmIdleTtlSeconds: resolveIdleTtlSeconds(
+        options?.pmIdleTtlSeconds ?? this.deps.pmIdleTtlSeconds,
+        'BUREAUHAUS_PM_IDLE_TTL_SECONDS',
+        DEFAULT_PM_IDLE_TTL_SECONDS,
+        'pmIdleTtlSeconds',
+      ),
+    };
+  }
+
+  private hasStaleIdleAgentSync(
+    nowIso: string,
+    options?: SweepIdleAgentsOptions,
+  ): boolean {
+    const nowMs = Date.parse(nowIso);
+    if (Number.isNaN(nowMs)) {
+      return false;
+    }
+    const { subagentIdleTtlSeconds, pmIdleTtlSeconds } =
+      this.resolveIdleTtlConfig(options);
+    const subagentCutoffMs = nowMs - subagentIdleTtlSeconds * 1000;
+    const pmCutoffMs = nowMs - pmIdleTtlSeconds * 1000;
+    const rows = this.db
+      .prepare(
+        `SELECT role, last_seen_at FROM agents
+         WHERE status = 'idle'
+           AND current_card_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM leases
+             WHERE leases.agent_id = agents.id AND leases.status = 'active'
+           )`,
+      )
+      .all() as Array<{ role: AgentRole | null; last_seen_at: string }>;
+
+    for (const row of rows) {
+      const lastSeenMs = Date.parse(row.last_seen_at);
+      if (Number.isNaN(lastSeenMs)) {
+        continue;
+      }
+      const cutoffMs = row.role === 'pm' ? pmCutoffMs : subagentCutoffMs;
+      if (lastSeenMs <= cutoffMs) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private sweepIdleAgentsIfNeededSync(
+    nowIso?: string,
+    options?: SweepIdleAgentsOptions,
+  ): SweepIdleAgentsResult | null {
+    const effectiveNowIso = nowIso ?? this.nowIso();
+    if (!this.hasStaleIdleAgentSync(effectiveNowIso, options)) {
+      return null;
+    }
+    return this.runInWriteTx(() =>
+      this.sweepIdleAgentsInTxSync(
+        effectiveNowIso,
+        DEFAULT_IDLE_AGENT_SWEEPER_ACTOR,
+        options,
+      ),
+    );
+  }
+
+  private retireAgentRowInTx(
+    existing: AgentRow,
+    nowIso: string,
+    actor: ActorContext,
+    payload: Record<string, unknown>,
+  ): { agent: AgentIdentity; event: EventRecord } {
+    const updatedRow = this.db
+      .prepare(
+        `UPDATE agents
+         SET status = 'offline'
+         WHERE id = ?
+         RETURNING *`,
+      )
+      .get(existing.id) as unknown as AgentRow;
+    const beforeAgent = rowToAgentIdentitySync(existing);
+    const afterAgent = rowToAgentIdentitySync(updatedRow);
+    const event = this.appendEventInTx({
+      event_type: EVENT_TYPES.AGENT_OFFLINE,
+      entity_type: 'agent',
+      entity_id: afterAgent.id,
+      actor,
+      before_json: JSON.stringify(beforeAgent),
+      after_json: JSON.stringify(afterAgent),
+      payload_json: JSON.stringify({
+        id: afterAgent.id,
+        previous_status: beforeAgent.status,
+        status: afterAgent.status,
+        last_seen_at: beforeAgent.last_seen_at,
+        ...payload,
+      }),
+      created_at: nowIso,
+    });
+    return { agent: afterAgent, event };
+  }
+
+  private sweepIdleAgentsInTxSync(
+    nowIso: string,
+    systemActor: ActorContext,
+    options?: SweepIdleAgentsOptions,
+  ): SweepIdleAgentsResult {
+    const nowMs = Date.parse(nowIso);
+    if (Number.isNaN(nowMs)) {
+      throw validationError('Invalid ISO timestamp for idle agent sweep', {
+        now: nowIso,
+      });
+    }
+    const { subagentIdleTtlSeconds, pmIdleTtlSeconds } =
+      this.resolveIdleTtlConfig(options);
+    const subagentCutoffMs = nowMs - subagentIdleTtlSeconds * 1000;
+    const pmCutoffMs = nowMs - pmIdleTtlSeconds * 1000;
+
+    const candidates = this.db
+      .prepare(
+        `SELECT * FROM agents
+         WHERE status = 'idle'
+           AND current_card_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM leases
+             WHERE leases.agent_id = agents.id AND leases.status = 'active'
+           )
+         ORDER BY last_seen_at ASC, id ASC`,
+      )
+      .all() as unknown as AgentRow[];
+
+    const retiredAgentIds: string[] = [];
+    const events: EventRecord[] = [];
+
+    for (const row of candidates) {
+      const lastSeenMs = Date.parse(row.last_seen_at);
+      if (Number.isNaN(lastSeenMs)) {
+        continue;
+      }
+      const isPm = row.role === 'pm';
+      const ttlSeconds = isPm ? pmIdleTtlSeconds : subagentIdleTtlSeconds;
+      const cutoffMs = isPm ? pmCutoffMs : subagentCutoffMs;
+      if (lastSeenMs > cutoffMs) {
+        continue;
+      }
+      const retired = this.retireAgentRowInTx(row, nowIso, systemActor, {
+        reason: 'idle_ttl_expired',
+        idle_ttl_seconds: ttlSeconds,
+      });
+      retiredAgentIds.push(retired.agent.id);
+      events.push(retired.event);
+    }
+
+    return {
+      retired_agent_ids: retiredAgentIds,
+      events,
+    };
+  }
+
+  async sweepIdleAgents(
+    now?: string,
+    actor?: ActorContext,
+    options?: SweepIdleAgentsOptions,
+  ): Promise<SweepIdleAgentsResult> {
+    const nowIso = now ?? this.nowIso();
+    const systemActor = actor ?? DEFAULT_IDLE_AGENT_SWEEPER_ACTOR;
+    return this.runInWriteTx(() =>
+      this.sweepIdleAgentsInTxSync(nowIso, systemActor, options),
+    );
+  }
+
+  async retireAgent(
+    agentId: string,
+    actor?: ActorContext,
+  ): Promise<RetireAgentResult> {
+    return this.runInWriteTx(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM agents WHERE id = ?')
+        .get(agentId) as AgentRow | undefined;
+      if (!existing) {
+        throw notFoundError(`Agent '${agentId}' not found`, {
+          agent_id: agentId,
+        });
+      }
+
+      const activeLeaseCount = this.countActiveLeasesForAgentSync(agentId);
+      if (activeLeaseCount > 0 || existing.current_card_id !== null) {
+        throw alreadyClaimedError(
+          `Agent '${agentId}' has an active lease or assigned card and cannot be retired`,
+          {
+            agent_id: agentId,
+            current_card_id: existing.current_card_id,
+            active_leases: activeLeaseCount,
+          },
+        );
+      }
+
+      if (existing.status === 'offline') {
+        return {
+          agent: rowToAgentIdentitySync(existing),
+          event: null,
+        };
+      }
+
+      const nowIso = this.nowIso();
+      const effectiveActor = actor ?? DEFAULT_IDLE_AGENT_SWEEPER_ACTOR;
+      return this.retireAgentRowInTx(existing, nowIso, effectiveActor, {
+        reason: 'manual_retire',
+      });
+    });
+  }
+
+  async retireIdleAgents(
+    actor?: ActorContext,
+  ): Promise<RetireIdleAgentsResult> {
+    return this.runInWriteTx(() => {
+      const nowIso = this.nowIso();
+      const effectiveActor = actor ?? DEFAULT_IDLE_AGENT_SWEEPER_ACTOR;
+      const idleRows = this.db
+        .prepare(
+          `SELECT * FROM agents
+           WHERE status = 'idle'
+             AND current_card_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM leases
+               WHERE leases.agent_id = agents.id AND leases.status = 'active'
+             )
+           ORDER BY last_seen_at ASC, id ASC`,
+        )
+        .all() as unknown as AgentRow[];
+
+      const retiredAgentIds: string[] = [];
+      const events: EventRecord[] = [];
+      for (const row of idleRows) {
+        const retired = this.retireAgentRowInTx(row, nowIso, effectiveActor, {
+          reason: 'manual_retire_idle',
+        });
+        retiredAgentIds.push(retired.agent.id);
+        events.push(retired.event);
+      }
+
+      return {
+        retired_agent_ids: retiredAgentIds,
+        events,
+      };
+    });
   }
 
   // ==========================================================================

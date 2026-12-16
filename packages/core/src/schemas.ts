@@ -106,6 +106,7 @@ export const EVENT_TYPES = {
   RELEASE_SHIPPED: 'release.shipped',
   DEPARTMENT_UPSERTED: 'department.upserted',
   AGENT_UPSERTED: 'agent.upserted',
+  AGENT_OFFLINE: 'agent.offline',
   BOARD_UPDATED: 'board.updated',
   BOARD_EXPORTED: 'board.exported',
   BOARD_IMPORTED: 'board.imported',

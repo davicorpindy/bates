@@ -2821,4 +2821,232 @@ describe('SqliteStore', () => {
       await store.close();
     }
   });
+
+  it('retires idle agents by configurable TTL (subagent vs PM), protects active/leased agents, and restores offline agents on check-in', async () => {
+    let currentTime = new Date('2026-12-16T10:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      now: () => currentTime,
+      subagentIdleTtlSeconds: 600,
+      pmIdleTtlSeconds: 1800,
+    });
+    try {
+      await store.createCard(
+        { id: 'c_ret_1', title: 'Card 1', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_ret_2', title: 'Card 2', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_ret_3', title: 'Card 3', column: 'ready', department: 'core' },
+        USER_ACTOR,
+      );
+
+      // Subagent 1 claims and completes c_ret_1 -> becomes idle at 10:00:00
+      const claimSub1 = await store.claimCard(
+        { card_id: 'c_ret_1', agent_id: 'sub-idle', session_id: 'sess_s1' },
+        agentActor('sub-idle', 'sess_s1'),
+      );
+      await store.completeCard(
+        {
+          card_id: 'c_ret_1',
+          agent_id: 'sub-idle',
+          session_id: 'sess_s1',
+          lease_token: claimSub1.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('sub-idle', 'sess_s1'),
+      );
+
+      // PM claims and completes c_ret_2 -> becomes idle at 10:00:10 with role = 'pm'
+      currentTime = new Date('2026-12-16T10:00:10.000Z');
+      const claimPm = await store.claimCard(
+        { card_id: 'c_ret_2', agent_id: 'pm-idle', session_id: 'sess_pm', role: 'pm' },
+        { ...agentActor('pm-idle', 'sess_pm'), role: 'pm' },
+      );
+      await store.completeCard(
+        {
+          card_id: 'c_ret_2',
+          agent_id: 'pm-idle',
+          session_id: 'sess_pm',
+          lease_token: claimPm.lease_token,
+          receipt: validReceipt(),
+        },
+        { ...agentActor('pm-idle', 'sess_pm'), role: 'pm' },
+      );
+
+      // Subagent 2 holds an active lease on c_ret_3 -> working (protected) at 10:00:20
+      currentTime = new Date('2026-12-16T10:00:20.000Z');
+      await store.claimCard(
+        {
+          card_id: 'c_ret_3',
+          agent_id: 'sub-active',
+          session_id: 'sess_s2',
+          lease_ttl_seconds: 7200,
+        },
+        agentActor('sub-active', 'sess_s2'),
+      );
+
+      // Advance 650s (past subagent 600s TTL, before PM 1800s TTL) -> lazy sweep on getBoardSnapshot
+      currentTime = new Date('2026-12-16T10:10:50.000Z');
+      const snap1 = await store.getBoardSnapshot();
+      expect(snap1.active_agents.map((a) => a.id)).toEqual(['sub-active', 'pm-idle']);
+
+      // sub-idle row is preserved for audit history with status = 'offline' and original last_seen_at
+      const retiredSub = await store.getAgent('sub-idle');
+      expect(retiredSub).toMatchObject({
+        id: 'sub-idle',
+        status: 'offline',
+        current_card_id: null,
+        last_seen_at: '2026-12-16T10:00:00.000Z',
+      });
+
+      // listAgents excludes offline by default and includes when includeOffline: true
+      expect((await store.listAgents()).map((a) => a.id)).toEqual(['sub-active', 'pm-idle']);
+      expect((await store.listAgents(undefined, { includeOffline: true })).map((a) => a.id)).toEqual([
+        'sub-active',
+        'pm-idle',
+        'sub-idle',
+      ]);
+
+      const offlineEvents1 = await store.listEvents({
+        entity_type: 'agent',
+        entity_id: 'sub-idle',
+        event_type: EVENT_TYPES.AGENT_OFFLINE,
+      });
+      expect(offlineEvents1).toHaveLength(1);
+
+      // Active/leased agent cannot be retired (409)
+      await expect(store.retireAgent('sub-active', USER_ACTOR)).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      await expect(store.retireAgent('missing-agent', USER_ACTOR)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        statusCode: 404,
+      });
+
+      // Advance past PM 1800s TTL -> lazy sweep on nextTask retires pm-idle
+      currentTime = new Date('2026-12-16T10:31:00.000Z');
+      await store.nextTask({ agent_id: 'sub-active' });
+      expect((await store.getAgent('pm-idle'))?.status).toBe('offline');
+      expect((await store.getAgent('sub-active'))?.status).toBe('working');
+
+      // Re-activation on check-in: commentOnCard restores offline subagent back to 'idle'
+      currentTime = new Date('2026-12-16T10:35:00.000Z');
+      await store.commentOnCard(
+        { card_id: 'c_ret_1', body: 'Checking back in' },
+        agentActor('sub-idle', 'sess_s1_return'),
+      );
+      expect(await store.getAgent('sub-idle')).toMatchObject({
+        status: 'idle',
+        current_card_id: null,
+        last_seen_at: '2026-12-16T10:35:00.000Z',
+      });
+      expect((await store.listAgents()).map((a) => a.id)).toContain('sub-idle');
+
+      // Re-activation of offline PM via commentOnCard restores to 'working'
+      await store.commentOnCard(
+        { card_id: 'c_ret_2', body: 'PM back online' },
+        { ...agentActor('pm-idle', 'sess_pm_return'), role: 'pm' },
+      );
+      expect((await store.getAgent('pm-idle'))?.status).toBe('working');
+
+      // Re-activation via claimCard restores offline subagent directly to 'working'
+      await store.retireAgent('sub-idle', USER_ACTOR);
+      expect((await store.getAgent('sub-idle'))?.status).toBe('offline');
+      // Idempotent retireAgent when already offline emits no duplicate event
+      const idempotentRetire = await store.retireAgent('sub-idle', USER_ACTOR);
+      expect(idempotentRetire.event).toBeNull();
+      expect(idempotentRetire.agent.status).toBe('offline');
+
+      await store.createCard(
+        { id: 'c_ret_4', title: 'Card 4', column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.claimCard(
+        { card_id: 'c_ret_4', agent_id: 'sub-idle', session_id: 'sess_s1_reclaim' },
+        agentActor('sub-idle', 'sess_s1_reclaim'),
+      );
+      expect(await store.getAgent('sub-idle')).toMatchObject({
+        status: 'working',
+        current_card_id: 'c_ret_4',
+      });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('supports env-configured idle TTLs and retireIdleAgents bulk retirement', async () => {
+    const prevSubEnv = process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS;
+    const prevPmEnv = process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS;
+    process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS = '45';
+    process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS = '120';
+
+    let currentTime = new Date('2026-12-16T11:00:00.000Z');
+    const store = new SqliteStore(':memory:', {
+      now: () => currentTime,
+    });
+    try {
+      await store.upsertAgent(
+        {
+          id: 'env-sub-1',
+          display_name: 'Env Sub 1',
+          avatar_seed: 'env-sub-1',
+          status: 'idle',
+          role: 'subagent',
+          last_seen_at: '2026-12-16T11:00:00.000Z',
+        },
+        USER_ACTOR,
+      );
+      await store.upsertAgent(
+        {
+          id: 'env-sub-2',
+          display_name: 'Env Sub 2',
+          avatar_seed: 'env-sub-2',
+          status: 'idle',
+          role: 'subagent',
+          last_seen_at: '2026-12-16T11:00:30.000Z',
+        },
+        USER_ACTOR,
+      );
+      await store.upsertAgent(
+        {
+          id: 'env-pm-1',
+          display_name: 'Env PM 1',
+          avatar_seed: 'env-pm-1',
+          status: 'idle',
+          role: 'pm',
+          last_seen_at: '2026-12-16T11:00:00.000Z',
+        },
+        USER_ACTOR,
+      );
+
+      // At +50s: env-sub-1 (45s TTL) is swept, env-sub-2 (20s idle) and env-pm-1 (120s TTL) stay idle
+      currentTime = new Date('2026-12-16T11:00:50.000Z');
+      const swept = await store.sweepIdleAgents();
+      expect(swept.retired_agent_ids).toEqual(['env-sub-1']);
+      expect(swept.events).toHaveLength(1);
+      expect(swept.events[0]?.event_type).toBe(EVENT_TYPES.AGENT_OFFLINE);
+
+      // retireIdleAgents retires remaining idle agents (env-sub-2, env-pm-1)
+      const bulk = await store.retireIdleAgents(USER_ACTOR);
+      expect(bulk.retired_agent_ids).toEqual(['env-pm-1', 'env-sub-2']);
+      expect(bulk.events).toHaveLength(2);
+      expect(await store.listAgents()).toEqual([]);
+      expect(await store.listAgents(undefined, { includeOffline: true })).toHaveLength(3);
+    } finally {
+      await store.close();
+      if (prevSubEnv === undefined) {
+        delete process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS;
+      } else {
+        process.env.BUREAUHAUS_AGENT_IDLE_TTL_SECONDS = prevSubEnv;
+      }
+      if (prevPmEnv === undefined) {
+        delete process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS;
+      } else {
+        process.env.BUREAUHAUS_PM_IDLE_TTL_SECONDS = prevPmEnv;
+      }
+    }
+  });
 });
