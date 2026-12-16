@@ -3,11 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
+  getUnresolvedDependencies,
+  getUpstreamAncestors,
+  solveYoloSubgraph,
+  type YoloCardRef,
+  type YoloGraphSolution,
+} from './dag.js';
+import {
   alreadyClaimedError,
   createBatesError,
   dagCycleError,
   deadLetteredError,
   decisionApprovalRequiredError,
+  isBatesError,
   leaseExpiredError,
   leaseSupersededError,
   notFoundError,
@@ -61,6 +69,8 @@ import type {
   CreateTaskNoteInput,
   CreateTaskNoteResult,
   DeleteTaskNoteResult,
+  FinishTaskInput,
+  FinishTaskResult,
   ListAgentsOptions,
   ListCardsFilter,
   ListDecisionsFilter,
@@ -77,6 +87,8 @@ import type {
   SaveIdempotencyRecordInput,
   SendBackFeedbackInput,
   SendBackFeedbackResult,
+  SetYoloModeInput,
+  SetYoloModeResult,
   Store,
   StoreDependencies,
   SweepExpiredLeasesResult,
@@ -93,6 +105,7 @@ import type {
   UpsertBoardMetaInput,
   UpsertDepartmentInput,
   WithdrawProposalInput,
+  YoloOutcome,
 } from './store.js';
 import type {
   ActorContext,
@@ -159,6 +172,7 @@ import type {
   WorkMetricsOutput,
   WorkState,
   YoloMode,
+  YoloRole,
 } from './types.js';
 
 const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
@@ -1020,11 +1034,24 @@ export class SqliteStore implements Store {
     };
   }
 
+  private solveYoloSubgraphSync(
+    allDeps: ReadonlyArray<CardDependency> = this.listAllDependenciesSync(),
+  ): YoloGraphSolution {
+    const cardRefs = this.db
+      .prepare('SELECT id, "column", yolo_mode FROM cards')
+      .all() as unknown as YoloCardRef[];
+    if (this.deps.dag_engine?.solveYoloSubgraph) {
+      return this.deps.dag_engine.solveYoloSubgraph(cardRefs, allDeps);
+    }
+    return solveYoloSubgraph(cardRefs, allDeps);
+  }
+
   private enrichCardSync(
     card: Card,
     segments?: readonly CardWorkSegment[],
     nowMs: number = this.now().getTime(),
     unresolvedDeps?: readonly string[],
+    yoloNode?: { role: YoloRole; chain_target_ids: string[] },
   ): Card {
     const segs = segments ?? this.listCardWorkSegmentsSync(card.id);
     const timing = this.computeTimingBreakdownSync(
@@ -1036,11 +1063,15 @@ export class SqliteStore implements Store {
       nowMs,
     );
     const blockedBy = unresolvedDeps ?? this.getBlockedBySync(card.id);
+    const resolvedYolo =
+      yoloNode ?? this.solveYoloSubgraphSync().nodes.get(card.id);
     return {
       ...card,
       elapsed_ms: timing.elapsed_ms,
       active_work_ms: timing.active_work_ms,
       waiting_ms: timing.waiting_ms,
+      yolo_role: resolvedYolo?.role ?? 'none',
+      yolo_chain_target_ids: resolvedYolo?.chain_target_ids ?? [],
       derived_blocked: computeDerivedBlocked(card.column, blockedBy),
     };
   }
@@ -1060,14 +1091,15 @@ export class SqliteStore implements Store {
       }
     }
     const allDeps = this.listAllDependenciesSync();
+    const allCardRefs = this.db
+      .prepare('SELECT id, "column", yolo_mode FROM cards')
+      .all() as unknown as YoloCardRef[];
     const cardColumns = new Map<string, CardColumn>(
-      (
-        this.db.prepare('SELECT id, "column" FROM cards').all() as Array<{
-          id: string;
-          column: CardColumn;
-        }>
-      ).map((r) => [r.id, r.column]),
+      allCardRefs.map((r) => [r.id, r.column]),
     );
+    const yoloSolution = this.deps.dag_engine?.solveYoloSubgraph
+      ? this.deps.dag_engine.solveYoloSubgraph(allCardRefs, allDeps)
+      : solveYoloSubgraph(allCardRefs, allDeps);
     const unresolvedByCard = new Map<string, string[]>();
     for (const dep of allDeps) {
       const upstreamCol = cardColumns.get(dep.depends_on_id);
@@ -1086,6 +1118,7 @@ export class SqliteStore implements Store {
         byCard.get(card.id) ?? [],
         nowMs,
         unresolvedByCard.get(card.id) ?? [],
+        yoloSolution.nodes.get(card.id),
       ),
     );
   }
@@ -2084,6 +2117,9 @@ export class SqliteStore implements Store {
       if (options?.priority !== undefined && card.priority !== options.priority) {
         return false;
       }
+      if (options?.exclude_yolo_stop_before && card.yolo_mode === 'yolo_before') {
+        return false;
+      }
       const deps = depsByCard.get(card.id) ?? [];
       for (const depId of deps) {
         const upstream = cardsById.get(depId);
@@ -2254,6 +2290,7 @@ export class SqliteStore implements Store {
       .all() as Array<{ id: string }>;
     const needsSyncCardIds = new Set<string>(syncRows.map((r) => r.id));
 
+    const yoloSolution = this.solveYoloSubgraphSync();
     const cardSummaries: BoardSnapshotCardSummary[] = selectedCards.map((card) => {
       const reviewDecision = extractReviewDecisionFromMetadata(card.metadata_json);
       const showVerdict =
@@ -2263,6 +2300,7 @@ export class SqliteStore implements Store {
             needsSyncCardIds.has(card.id) &&
             reviewDecision.verdict === 'denied'));
       const blockedBy = this.getBlockedBySync(card.id);
+      const yoloNode = yoloSolution.nodes.get(card.id);
       return {
         id: card.id,
         title: card.title,
@@ -2284,6 +2322,9 @@ export class SqliteStore implements Store {
         started_by: card.started_by ?? null,
         manual_order: card.manual_order ?? 0,
         yolo_mode: card.yolo_mode ?? 'off',
+        yolo_role: yoloNode?.role ?? card.yolo_role ?? 'none',
+        yolo_chain_target_ids:
+          yoloNode?.chain_target_ids ?? card.yolo_chain_target_ids ?? [],
         derived_blocked: computeDerivedBlocked(card.column, blockedBy),
       };
     });
@@ -2509,6 +2550,13 @@ export class SqliteStore implements Store {
     const parsedYolo = YoloModeSchema.safeParse(yoloMode);
     if (!parsedYolo.success) {
       throw validationError(`Invalid yolo_mode: ${String(yoloMode)}`, {
+        yolo_mode: yoloMode,
+      });
+    }
+    if (actor.actor_type !== 'user' && column !== 'backlog' && yoloMode !== 'off') {
+      throw policyDeniedError('Only a human user can enable yolo_mode on active cards', {
+        actor_type: actor.actor_type,
+        actor_id: actor.actor_id,
         yolo_mode: yoloMode,
       });
     }
@@ -2797,6 +2845,18 @@ export class SqliteStore implements Store {
       if (!YoloModeSchema.safeParse(nextYoloMode).success) {
         throw validationError(`Invalid yolo_mode: ${String(nextYoloMode)}`, {
           yolo_mode: nextYoloMode,
+        });
+      }
+      if (
+        input.yolo_mode !== undefined &&
+        input.yolo_mode !== (existing.yolo_mode ?? 'off') &&
+        actor.actor_type !== 'user'
+      ) {
+        throw policyDeniedError('Only a human user can change yolo_mode on a card', {
+          card_id: existing.id,
+          actor_type: actor.actor_type,
+          actor_id: actor.actor_id,
+          yolo_mode: input.yolo_mode,
         });
       }
       const nextManualOrder = input.manual_order ?? existing.manual_order ?? 0;
@@ -3186,6 +3246,7 @@ export class SqliteStore implements Store {
       repo: input.repo,
       target_release: input.target_release,
       priority: input.priority,
+      exclude_yolo_stop_before: true,
     });
 
     const syncRows = this.db
@@ -3276,6 +3337,7 @@ export class SqliteStore implements Store {
   private assertCardClaimableSync(
     card: Card,
     input: ClaimTaskInput,
+    actor: ActorContext,
   ): { department: Department | null; deptActiveCount: number; agentActiveCount: number } {
     if (
       input.expected_version !== undefined &&
@@ -3353,6 +3415,18 @@ export class SqliteStore implements Store {
       );
     }
 
+    if (card.yolo_mode === 'yolo_before' && actor.actor_type !== 'user') {
+      throw policyDeniedError(
+        `Card '${card.id}' has yolo_mode='yolo_before' (stop before) and cannot be claimed by an agent until cleared or claimed by a user`,
+        {
+          card_id: card.id,
+          yolo_mode: 'yolo_before',
+          yolo_stop_before: true,
+          reason: 'YOLO_STOP_BEFORE',
+        },
+      );
+    }
+
     this.assertDecisionGateForClaimSync(card, input.department);
 
     const effectiveDeptId = card.department ?? input.department ?? null;
@@ -3387,7 +3461,7 @@ export class SqliteStore implements Store {
     if (this.deps.policy_evaluator) {
       const preCard = this.getCardOrThrowSync(input.card_id);
       const { department, deptActiveCount, agentActiveCount } =
-        this.assertCardClaimableSync(preCard, input);
+        this.assertCardClaimableSync(preCard, input, actor);
       await this.evaluatePolicyIfConfigured('claim_task', actor, preCard, {
         department,
         department_active_count: deptActiveCount,
@@ -3411,7 +3485,7 @@ export class SqliteStore implements Store {
 
       const card = this.getCardOrThrowSync(input.card_id);
       const { department, deptActiveCount, agentActiveCount } =
-        this.assertCardClaimableSync(card, input);
+        this.assertCardClaimableSync(card, input, actor);
 
       if (!this.deps.policy_evaluator) {
         if (agentActiveCount >= DEFAULT_AGENT_WIP_LIMIT) {
@@ -7901,15 +7975,884 @@ export class SqliteStore implements Store {
       kind !== undefined
         ? this.db
             .prepare(
-              'SELECT * FROM task_notes WHERE card_id = ? AND kind = ? ORDER BY created_at ASC, id ASC',
+              'SELECT * FROM task_notes WHERE card_id = ? AND kind = ? ORDER BY created_at ASC, rowid ASC',
             )
             .all(cardId, kind)
         : this.db
             .prepare(
-              'SELECT * FROM task_notes WHERE card_id = ? ORDER BY created_at ASC, id ASC',
+              'SELECT * FROM task_notes WHERE card_id = ? ORDER BY created_at ASC, rowid ASC',
             )
             .all(cardId)
     ) as unknown as TaskNoteRow[];
     return rows.map(mapTaskNoteRow);
+  }
+
+  async solveYoloSubgraph(): Promise<YoloGraphSolution> {
+    return this.solveYoloSubgraphSync();
+  }
+
+  async setYoloMode(
+    input: SetYoloModeInput,
+    actor: ActorContext,
+  ): Promise<SetYoloModeResult> {
+    if (actor.actor_type !== 'user') {
+      throw policyDeniedError('Only a human user can configure YOLO mode on tasks', {
+        card_id: input.card_id,
+        actor_type: actor.actor_type,
+        actor_id: actor.actor_id,
+        yolo_mode: input.yolo_mode,
+      });
+    }
+
+    const parsedYolo = YoloModeSchema.safeParse(input.yolo_mode);
+    if (!parsedYolo.success) {
+      throw validationError(`Invalid yolo_mode: ${String(input.yolo_mode)}`, {
+        yolo_mode: input.yolo_mode,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<SetYoloModeResult>(
+      input.idempotency_key,
+      'set_yolo_mode',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<SetYoloModeResult>(
+        input.idempotency_key,
+        'set_yolo_mode',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const existing = this.getCardOrThrowSync(input.card_id);
+      if (
+        input.expected_version !== undefined &&
+        existing.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${existing.id}' version mismatch: expected ${input.expected_version}, actual ${existing.version}`,
+          {
+            card_id: existing.id,
+            expected_version: input.expected_version,
+            actual_version: existing.version,
+          },
+        );
+      }
+
+      if (
+        input.yolo_mode !== 'off' &&
+        (existing.column === 'done' || existing.column === 'archived')
+      ) {
+        throw policyDeniedError(
+          `Cannot enable yolo_mode '${input.yolo_mode}' on card '${existing.id}' in column '${existing.column}'`,
+          {
+            card_id: existing.id,
+            column: existing.column,
+            yolo_mode: input.yolo_mode,
+          },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      const events: EventRecord[] = [];
+      const approvedIds: string[] = [];
+      const clearedYoloCardIds: string[] = [];
+
+      let targetBefore = existing;
+      if (input.yolo_mode === 'yolo' && targetBefore.column === 'backlog') {
+        const approvedTarget = this.approveProposalRowInTx(
+          targetBefore,
+          false,
+          actor,
+          nowIso,
+        );
+        targetBefore = approvedTarget.card;
+        approvedIds.push(targetBefore.id);
+        events.push(approvedTarget.event);
+      }
+
+      if ((targetBefore.yolo_mode ?? 'off') !== input.yolo_mode) {
+        const updatedTargetRow = this.db
+          .prepare(
+            `UPDATE cards
+             SET yolo_mode = ?,
+                 version = version + 1,
+                 updated_at = ?
+             WHERE id = ? AND version = ?
+             RETURNING *`,
+          )
+          .get(
+            input.yolo_mode,
+            nowIso,
+            targetBefore.id,
+            targetBefore.version,
+          ) as unknown as CardRow | undefined;
+
+        if (!updatedTargetRow) {
+          throw versionConflictError(`Card '${targetBefore.id}' updated concurrently`, {
+            card_id: targetBefore.id,
+          });
+        }
+
+        const afterTarget = this.enrichCardSync(mapCardRow(updatedTargetRow));
+        const yoloEvent = this.appendEventInTx({
+          event_type: EVENT_TYPES.CARD_UPDATED,
+          entity_type: 'card',
+          entity_id: afterTarget.id,
+          actor,
+          idempotency_key: input.idempotency_key ?? null,
+          before_json: JSON.stringify(targetBefore),
+          after_json: JSON.stringify(afterTarget),
+          payload_json: JSON.stringify({
+            action: 'set_yolo_mode',
+            yolo_mode: input.yolo_mode,
+            previous_yolo_mode: targetBefore.yolo_mode ?? 'off',
+          }),
+          created_at: nowIso,
+        });
+        events.push(yoloEvent);
+      }
+
+      if (input.yolo_mode === 'yolo' || input.yolo_mode === 'yolo_before') {
+        const allDeps = this.listAllDependenciesSync();
+        const depsByCard = new Map<string, string[]>();
+        for (const dep of allDeps) {
+          const list = depsByCard.get(dep.card_id);
+          if (list) {
+            list.push(dep.depends_on_id);
+          } else {
+            depsByCard.set(dep.card_id, [dep.depends_on_id]);
+          }
+        }
+
+        const visited = new Set<string>([existing.id]);
+        const stack = [...(depsByCard.get(existing.id) ?? [])];
+        while (stack.length > 0) {
+          const ancId = stack.pop()!;
+          if (visited.has(ancId)) {
+            continue;
+          }
+          visited.add(ancId);
+
+          let ancCard = this.getCardSync(ancId);
+          if (!ancCard || ancCard.column === 'done' || ancCard.column === 'archived') {
+            continue;
+          }
+
+          if (ancCard.yolo_mode === 'yolo_before') {
+            // Respect upstream stop boundaries: never auto-approve or strip yolo_before.
+            if (ancCard.column !== 'backlog') {
+              for (const parentId of depsByCard.get(ancId) ?? []) {
+                if (!visited.has(parentId)) {
+                  stack.push(parentId);
+                }
+              }
+            }
+            continue;
+          }
+
+          for (const parentId of depsByCard.get(ancId) ?? []) {
+            if (!visited.has(parentId)) {
+              stack.push(parentId);
+            }
+          }
+
+          if (ancCard.column === 'backlog') {
+            const approvedAnc = this.approveProposalRowInTx(
+              ancCard,
+              false,
+              actor,
+              nowIso,
+            );
+            ancCard = approvedAnc.card;
+            approvedIds.push(ancCard.id);
+            events.push(approvedAnc.event);
+          }
+
+          if (ancCard.yolo_mode === 'yolo') {
+            const clearedRow = this.db
+              .prepare(
+                `UPDATE cards
+                 SET yolo_mode = 'off',
+                     version = version + 1,
+                     updated_at = ?
+                 WHERE id = ? AND version = ?
+                 RETURNING *`,
+              )
+              .get(nowIso, ancCard.id, ancCard.version) as unknown as
+              | CardRow
+              | undefined;
+            if (!clearedRow) {
+              throw versionConflictError(`Card '${ancCard.id}' updated concurrently`, {
+                card_id: ancCard.id,
+              });
+            }
+            const clearedCard = this.enrichCardSync(mapCardRow(clearedRow));
+            clearedYoloCardIds.push(clearedCard.id);
+            events.push(
+              this.appendEventInTx({
+                event_type: EVENT_TYPES.CARD_UPDATED,
+                entity_type: 'card',
+                entity_id: clearedCard.id,
+                actor,
+                idempotency_key: null,
+                before_json: JSON.stringify(ancCard),
+                after_json: JSON.stringify(clearedCard),
+                payload_json: JSON.stringify({
+                  action: 'clear_inner_yolo_mode',
+                  covered_by_card_id: existing.id,
+                }),
+                created_at: nowIso,
+              }),
+            );
+          }
+        }
+      }
+
+      const finalCard = this.getCardOrThrowSync(existing.id);
+      const approvedCards = approvedIds.map((id) => this.getCardOrThrowSync(id));
+      const result: SetYoloModeResult = {
+        card: finalCard,
+        approved_cards: approvedCards,
+        cleared_yolo_card_ids: clearedYoloCardIds,
+        events,
+      };
+
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'set_yolo_mode',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
+  }
+
+  private async evaluatePolicyNonThrowingForYolo(
+    actor: ActorContext,
+    card: Card,
+    receipt: ReceiptSubmission,
+    verification: ReceiptVerificationResult | undefined,
+  ): Promise<string | null> {
+    if (!this.deps.policy_evaluator) {
+      return null;
+    }
+    const dept = card.department ? this.getDepartmentSync(card.department) : null;
+    const ctx: AdmissionContext = {
+      action: 'complete_task',
+      actor,
+      card,
+      active_decisions: this.listActiveDecisionsSync(),
+      department: dept,
+      receipt,
+      ...(verification !== undefined ? { verification } : {}),
+    };
+    try {
+      const decision = await this.deps.policy_evaluator.evaluate(ctx);
+      if (!decision.allowed) {
+        return decision.reason ?? `Policy denied auto-completion on card '${card.id}'`;
+      }
+      return null;
+    } catch (err) {
+      if (isBatesError(err)) {
+        return err.message;
+      }
+      throw err;
+    }
+  }
+
+  private findReachedStopBeforeIdsSync(completedCardId: string): string[] {
+    const allCardRows = this.db
+      .prepare('SELECT id, "column", yolo_mode FROM cards')
+      .all() as unknown as YoloCardRef[];
+    const allDeps = this.listAllDependenciesSync();
+    const cardsById = new Map<string, Pick<Card, 'id' | 'column'>>(
+      allCardRows.map((c) => [c.id, c]),
+    );
+    const reached: string[] = [];
+    for (const candidate of allCardRows) {
+      if (
+        candidate.yolo_mode !== 'yolo_before' ||
+        (candidate.column !== 'ready' && candidate.column !== 'blocked')
+      ) {
+        continue;
+      }
+      const upstream = getUpstreamAncestors(candidate.id, allDeps);
+      if (!upstream.has(completedCardId)) {
+        continue;
+      }
+      if (getUnresolvedDependencies(candidate.id, cardsById, allDeps).length === 0) {
+        reached.push(candidate.id);
+      }
+    }
+    return reached;
+  }
+
+  async finishTask(
+    input: FinishTaskInput,
+    actor: ActorContext,
+  ): Promise<FinishTaskResult> {
+    const trimmedSummary = input.summary.trim();
+    if (trimmedSummary.length === 0) {
+      throw validationError('finish_task requires a non-empty summary', {
+        card_id: input.card_id,
+      });
+    }
+
+    const cached = this.getIdempotencyHit<FinishTaskResult>(
+      input.idempotency_key,
+      'finish_task',
+    );
+    if (cached) {
+      return cached;
+    }
+
+    const preCardRow = this.getCardRowOrThrowSync(input.card_id);
+    const preCard = mapCardRow(preCardRow);
+    if (preCard.column !== 'in_progress') {
+      throw policyDeniedError(
+        `Card '${preCard.id}' is in column '${preCard.column}'; only 'in_progress' tasks can be finished`,
+        { card_id: preCard.id, column: preCard.column },
+      );
+    }
+    if (
+      input.expected_version !== undefined &&
+      preCard.version !== input.expected_version
+    ) {
+      throw versionConflictError(
+        `Card '${preCard.id}' version mismatch: expected ${input.expected_version}, actual ${preCard.version}`,
+        {
+          card_id: preCard.id,
+          expected_version: input.expected_version,
+          actual_version: preCard.version,
+        },
+      );
+    }
+
+    const preLeaseRow = this.validateActiveLeaseRowTokenSync(
+      input.card_id,
+      input.lease_token,
+      input.agent_id,
+      this.nowIso(),
+    );
+    this.assertCardAckedForSubmitSync(
+      preCardRow,
+      preLeaseRow,
+      input.ack_card_version,
+      input.last_seen_seq,
+    );
+
+    const preYoloSolution = this.solveYoloSubgraphSync();
+    const preYoloNode = preYoloSolution.nodes.get(preCard.id);
+    const preIsIntermediate = preYoloNode?.role === 'intermediate';
+
+    let parsedReceipt: ReceiptSubmission | undefined;
+    let verification: ReceiptVerificationResult | undefined;
+    const preEscalationReasons: string[] = [];
+
+    const hasReceiptObject =
+      input.receipt !== undefined &&
+      input.receipt !== null &&
+      !(typeof input.receipt === 'object' && Object.keys(input.receipt).length === 0);
+
+    if (input.receipt !== undefined && !hasReceiptObject) {
+      if (!preIsIntermediate) {
+        throw receiptInvalidError('Invalid receipt submission', {
+          card_id: input.card_id,
+        });
+      }
+      preEscalationReasons.push('no proof-of-work receipt provided');
+    } else if (hasReceiptObject) {
+      const parsed = ReceiptSubmissionSchema.safeParse(input.receipt);
+      if (!parsed.success) {
+        throw receiptInvalidError('Invalid receipt submission', {
+          card_id: input.card_id,
+          issues: parsed.error.issues,
+        });
+      }
+      parsedReceipt = parsed.data;
+      if (this.deps.receipt_verifier) {
+        const remoteGit = this.getRemoteGitConfigSync();
+        verification = await this.deps.receipt_verifier.verify({
+          card: preCard,
+          submission: parsedReceipt,
+          repo_path: parsedReceipt.repo_path,
+          worktree_path:
+            parsedReceipt.worktree_path ?? preCard.worktree_path ?? undefined,
+          ...(remoteGit !== undefined ? { remote_git: remoteGit } : {}),
+        });
+      }
+    }
+
+    if (!preIsIntermediate) {
+      if (verification && !verification.valid) {
+        throw receiptInvalidError(
+          verification.error_message ?? 'Receipt verification failed',
+          {
+            card_id: input.card_id,
+            verification_details: verification.verification_details,
+          },
+        );
+      }
+      if (parsedReceipt) {
+        this.assertReceiptTrustPolicySync(
+          preCard.id,
+          verification?.verification_mode ?? 'agent_asserted',
+        );
+      }
+      if (this.deps.policy_evaluator) {
+        const dept = preCard.department
+          ? this.getDepartmentSync(preCard.department)
+          : null;
+        await this.evaluatePolicyIfConfigured('request_review', actor, preCard, {
+          department: dept,
+          receipt: parsedReceipt,
+          verification,
+        });
+      }
+    } else {
+      if (!parsedReceipt && preEscalationReasons.length === 0) {
+        preEscalationReasons.push('no proof-of-work receipt provided');
+      } else if (parsedReceipt) {
+        if (verification && !verification.valid) {
+          preEscalationReasons.push(
+            verification.error_message ?? 'receipt verification failed',
+          );
+        }
+        if (parsedReceipt.test_exit_code !== 0) {
+          preEscalationReasons.push(
+            `test command exited with non-zero code ${parsedReceipt.test_exit_code}`,
+          );
+        }
+        if (preEscalationReasons.length === 0) {
+          const policyDenial = await this.evaluatePolicyNonThrowingForYolo(
+            actor,
+            preCard,
+            parsedReceipt,
+            verification,
+          );
+          if (policyDenial !== null) {
+            preEscalationReasons.push(policyDenial);
+          }
+        }
+      }
+    }
+
+    return this.runInWriteTx(() => {
+      const txCached = this.getIdempotencyHit<FinishTaskResult>(
+        input.idempotency_key,
+        'finish_task',
+      );
+      if (txCached) {
+        return txCached;
+      }
+
+      const cardRow = this.getCardRowOrThrowSync(input.card_id);
+      const card = mapCardRow(cardRow);
+      if (card.column !== 'in_progress') {
+        throw policyDeniedError(
+          `Card '${card.id}' is in column '${card.column}'; only 'in_progress' tasks can be finished`,
+          { card_id: card.id, column: card.column },
+        );
+      }
+      if (
+        input.expected_version !== undefined &&
+        card.version !== input.expected_version
+      ) {
+        throw versionConflictError(
+          `Card '${card.id}' version mismatch: expected ${input.expected_version}, actual ${card.version}`,
+          {
+            card_id: card.id,
+            expected_version: input.expected_version,
+            actual_version: card.version,
+          },
+        );
+      }
+
+      const nowIso = this.nowIso();
+      const leaseRow = this.validateActiveLeaseRowTokenSync(
+        input.card_id,
+        input.lease_token,
+        input.agent_id,
+        nowIso,
+      );
+      const lease = mapLeaseRow(leaseRow);
+      this.assertCardAckedForSubmitSync(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
+      this.recordSubmitAckInTx(
+        cardRow,
+        leaseRow,
+        input.ack_card_version,
+        input.last_seen_seq,
+      );
+
+      const artifactIds = input.artifact_ids ?? [];
+      for (const artifactId of artifactIds) {
+        this.ensureArtifactExistsSync(artifactId);
+      }
+      for (const receiptArtifactId of parsedReceipt?.artifact_ids ?? []) {
+        this.ensureArtifactExistsSync(receiptArtifactId);
+      }
+
+      const yoloSolution = this.solveYoloSubgraphSync();
+      const yoloNode = yoloSolution.nodes.get(card.id);
+      const yoloRole: YoloRole = yoloNode?.role ?? 'none';
+      const yoloTargetIds = yoloNode?.chain_target_ids ?? [];
+      const isIntermediate = yoloRole === 'intermediate';
+      const isTarget = yoloRole === 'target';
+
+      const escalationReasons = isIntermediate ? [...preEscalationReasons] : [];
+      if (isIntermediate) {
+        if (parsedReceipt) {
+          const effectiveMode: VerificationMode =
+            verification && verification.valid
+              ? verification.verification_mode
+              : 'agent_asserted';
+          const receiptPolicy = this.getReceiptTrustPolicySync();
+          if (receiptPolicy && !receiptPolicy.allowed_modes.includes(effectiveMode)) {
+            escalationReasons.push(
+              `receipt verification_mode '${effectiveMode}' failed repo receipt_policy (allowed_modes: ${receiptPolicy.allowed_modes.join(', ')})`,
+            );
+          }
+        }
+        if (card.requires_approval) {
+          const reviewDecision = extractReviewDecisionFromMetadata(card.metadata_json);
+          if (reviewDecision?.verdict !== 'approved') {
+            escalationReasons.push('card requires explicit human approval');
+          }
+        }
+        const pendingDecisions = this.findBlockingPendingDecisionsForCardSync(card);
+        if (pendingDecisions.length > 0) {
+          escalationReasons.push(
+            `pending decision(s) await approval: ${pendingDecisions.map((d) => d.id).join(', ')}`,
+          );
+        }
+      } else if (parsedReceipt) {
+        this.assertReceiptTrustPolicySync(
+          card.id,
+          verification?.verification_mode ?? 'agent_asserted',
+        );
+      }
+
+      const shouldAutoComplete = isIntermediate && escalationReasons.length === 0;
+      const yoloOutcome: YoloOutcome = shouldAutoComplete
+        ? 'auto_done'
+        : isIntermediate
+          ? 'escalated_to_review'
+          : isTarget
+            ? 'target_review'
+            : 'none';
+      const escalationReason =
+        yoloOutcome === 'escalated_to_review' ? escalationReasons.join('; ') : null;
+
+      let receipt: Receipt | null = null;
+      if (parsedReceipt) {
+        const storedVerification: ReceiptVerificationResult | undefined =
+          verification && !verification.valid
+            ? {
+                ...verification,
+                verification_mode: 'agent_asserted',
+                verified_at: null,
+                verification_details: {
+                  ...verification.verification_details,
+                  verification_valid: false,
+                  attempted_mode: verification.verification_mode,
+                  error_message: verification.error_message ?? null,
+                },
+              }
+            : verification;
+        receipt = this.insertReceiptInTx(
+          card.id,
+          input.agent_id,
+          lease.lease_token,
+          parsedReceipt,
+          storedVerification,
+          nowIso,
+        );
+      }
+
+      const noteAttachments = Array.from(
+        new Set([...artifactIds, ...(parsedReceipt?.artifact_ids ?? [])]),
+      );
+
+      if (shouldAutoComplete) {
+        this.db
+          .prepare("UPDATE leases SET status = 'completed' WHERE id = ?")
+          .run(lease.id);
+        this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+
+        const updatedCardRow = this.db
+          .prepare(
+            `UPDATE cards
+             SET "column" = 'done',
+                 pr_url = ?,
+                 completion_summary = ?,
+                 needs_agent_sync = 0,
+                 waiting_for_human = 0,
+                 question_text = NULL,
+                 asked_at = NULL,
+                 asked_by = NULL,
+                 started_at = COALESCE(started_at, ?),
+                 completed_at = ?,
+                 version = version + 1,
+                 updated_at = ?
+             WHERE id = ? AND version = ?
+             RETURNING *`,
+          )
+          .get(
+            input.pr_url ?? card.pr_url,
+            trimmedSummary,
+            lease.created_at,
+            nowIso,
+            nowIso,
+            card.id,
+            card.version,
+          ) as unknown as CardRow | undefined;
+
+        if (!updatedCardRow) {
+          throw versionConflictError(`Card '${card.id}' updated concurrently`, {
+            card_id: card.id,
+          });
+        }
+
+        this.insertTaskNoteRowInTx({
+          card_id: card.id,
+          author_type: actor.actor_type,
+          author_id: actor.actor_id,
+          kind: 'summary',
+          body: trimmedSummary,
+          attachment_ids: noteAttachments,
+          created_at: nowIso,
+        });
+
+        const afterCard = this.enrichCardSync(mapCardRow(updatedCardRow));
+        this.releaseAgentFromCardInTx(input.agent_id, card.id, nowIso, 'idle', actor);
+
+        if (receipt && receipt.verification_mode !== 'agent_asserted') {
+          this.appendEventInTx({
+            event_type: EVENT_TYPES.RECEIPT_VERIFIED,
+            entity_type: 'receipt',
+            entity_id: receipt.id,
+            actor,
+            idempotency_key: null,
+            before_json: null,
+            after_json: JSON.stringify(receipt),
+            payload_json: JSON.stringify({
+              card_id: card.id,
+              lease_token: lease.lease_token,
+            }),
+            created_at: nowIso,
+          });
+        }
+
+        const event = this.appendEventInTx({
+          event_type: EVENT_TYPES.CARD_COMPLETED,
+          entity_type: 'card',
+          entity_id: card.id,
+          actor,
+          idempotency_key: input.idempotency_key ?? null,
+          before_json: JSON.stringify(card),
+          after_json: JSON.stringify(afterCard),
+          payload_json: JSON.stringify({
+            lease_id: lease.id,
+            lease_token: lease.lease_token,
+            receipt_id: receipt?.id ?? null,
+            summary: trimmedSummary,
+            pr_url: afterCard.pr_url,
+            yolo_outcome: yoloOutcome,
+            yolo_role: yoloRole,
+            yolo_target_ids: yoloTargetIds,
+          }),
+          created_at: nowIso,
+        });
+
+        const reachedStopBeforeIds = this.findReachedStopBeforeIdsSync(card.id);
+        const result: FinishTaskResult = {
+          card_id: card.id,
+          column: afterCard.column,
+          version: afterCard.version,
+          lease_token: lease.lease_token,
+          lease_status: 'completed',
+          receipt,
+          receipt_id: receipt?.id ?? null,
+          yolo_outcome: yoloOutcome,
+          escalation_reason: null,
+          yolo_role: yoloRole,
+          yolo_target_ids: yoloTargetIds,
+          reached_stop_before_ids: reachedStopBeforeIds,
+          event_seq: event.seq,
+        };
+
+        this.saveIdempotencyInTx(
+          input.idempotency_key,
+          'finish_task',
+          actor.actor_id,
+          result,
+          nowIso,
+        );
+        return result;
+      }
+
+      if (artifactIds.length > 0) {
+        const lastArtifactId = artifactIds[artifactIds.length - 1];
+        if (lastArtifactId !== undefined) {
+          this.db
+            .prepare(
+              'UPDATE leases SET latest_artifact_id = ?, last_heartbeat_at = ? WHERE id = ?',
+            )
+            .run(lastArtifactId, nowIso, lease.id);
+        }
+      }
+
+      const cleanedMetadataJson = withReviewDecisionInMetadata(card.metadata_json, null);
+      const updatedRow = this.db
+        .prepare(
+          `UPDATE cards
+           SET "column" = 'review',
+               pr_url = ?,
+               completion_summary = ?,
+               metadata_json = ?,
+               needs_agent_sync = 0,
+               waiting_for_human = 0,
+               question_text = NULL,
+               asked_at = NULL,
+               asked_by = NULL,
+               version = version + 1,
+               updated_at = ?
+           WHERE id = ? AND version = ?
+           RETURNING *`,
+        )
+        .get(
+          input.pr_url ?? card.pr_url,
+          trimmedSummary,
+          cleanedMetadataJson,
+          nowIso,
+          card.id,
+          card.version,
+        ) as unknown as CardRow | undefined;
+
+      if (!updatedRow) {
+        throw versionConflictError(`Card '${card.id}' updated concurrently`, {
+          card_id: card.id,
+        });
+      }
+
+      this.insertTaskNoteRowInTx({
+        card_id: card.id,
+        author_type: actor.actor_type,
+        author_id: actor.actor_id,
+        kind: 'summary',
+        body: trimmedSummary,
+        attachment_ids: noteAttachments,
+        created_at: nowIso,
+      });
+
+      if (yoloOutcome === 'escalated_to_review' && escalationReason !== null) {
+        this.insertTaskNoteRowInTx({
+          card_id: card.id,
+          author_type: 'system',
+          author_id: 'verified-yolo',
+          kind: 'system',
+          body: `Verified YOLO halted in review: ${escalationReason}`,
+          attachment_ids: [],
+          created_at: nowIso,
+        });
+      }
+
+      this.closeOpenWorkSegmentsInTx(card.id, nowIso);
+      this.openWorkSegmentInTx({
+        card_id: card.id,
+        agent_id: input.agent_id,
+        session_id: input.session_id,
+        lease_token: lease.lease_token,
+        kind: 'review',
+        started_at: nowIso,
+        note: trimmedSummary,
+      });
+
+      const afterCard = this.enrichCardSync(mapCardRow(updatedRow));
+      const lastArtifactId =
+        artifactIds.length > 0 ? artifactIds[artifactIds.length - 1] ?? null : null;
+      this.upsertAgentActivitySync(
+        {
+          ...actor,
+          actor_type: 'agent',
+          actor_id: input.agent_id,
+        },
+        {
+          status: 'working',
+          current_card_id: card.id,
+          latest_artifact_id: lastArtifactId,
+          nowIso,
+        },
+      );
+
+      this.appendEventInTx({
+        event_type: EVENT_TYPES.CARD_REVIEW_REQUESTED,
+        entity_type: 'card',
+        entity_id: card.id,
+        actor,
+        idempotency_key: input.idempotency_key ?? null,
+        before_json: JSON.stringify(card),
+        after_json: JSON.stringify(afterCard),
+        payload_json: JSON.stringify({
+          lease_token: lease.lease_token,
+          receipt_id: receipt?.id ?? null,
+          summary: trimmedSummary,
+          pr_url: afterCard.pr_url,
+          artifact_ids: artifactIds,
+          yolo_outcome: yoloOutcome,
+          escalation_reason: escalationReason,
+          yolo_role: yoloRole,
+          yolo_target_ids: yoloTargetIds,
+        }),
+        created_at: nowIso,
+      });
+
+      const systemProgressEvent = this.emitSystemProgressInTx({
+        card_id: card.id,
+        actor,
+        summary:
+          yoloOutcome === 'escalated_to_review' && escalationReason !== null
+            ? `Verified YOLO halted in review: ${escalationReason}`
+            : 'Submitted for review',
+        lease_token: lease.lease_token,
+        created_at: nowIso,
+      });
+
+      const result: FinishTaskResult = {
+        card_id: card.id,
+        column: afterCard.column,
+        version: afterCard.version,
+        lease_token: lease.lease_token,
+        lease_status: 'active',
+        receipt,
+        receipt_id: receipt?.id ?? null,
+        yolo_outcome: yoloOutcome,
+        escalation_reason: escalationReason,
+        yolo_role: yoloRole,
+        yolo_target_ids: yoloTargetIds,
+        reached_stop_before_ids: [],
+        event_seq: systemProgressEvent.seq,
+      };
+
+      this.saveIdempotencyInTx(
+        input.idempotency_key,
+        'finish_task',
+        actor.actor_id,
+        result,
+        nowIso,
+      );
+      return result;
+    });
   }
 }
