@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -580,7 +581,7 @@ describe('@bates/cli update-checker', () => {
   });
 
   it('resolves installed version, global cache path, and configurable TTL', async () => {
-    expect(resolveInstalledVersion('0.1.0-dev')).toBe('1.0.0-bates');
+    expect(resolveInstalledVersion('0.1.0-dev')).toBe((JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version);
 
     const pkgDir = await makeTempDir('bates-ver-');
     await fs.writeFile(
@@ -643,9 +644,9 @@ describe('@bates/cli update-checker', () => {
       cachePath,
       JSON.stringify({
         current_version: BATES_CLI_VERSION,
-        latest_version: '1.0.0',
+        latest_version: '99.0.0',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v1.0.0',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v99.0.0',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -666,7 +667,7 @@ describe('@bates/cli update-checker', () => {
       expect(code).toBe(0);
       expect(stderr).toEqual([]);
       expect(stdout.join('\n')).toContain(
-        `Update available: v${BATES_CLI_VERSION} -> v1.0.0`,
+        `Update available: v${BATES_CLI_VERSION} -> v99.0.0`,
       );
     } finally {
       if (prevDisable !== undefined) {

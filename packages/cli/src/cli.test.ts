@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -633,7 +634,7 @@ describe('@bates/cli', () => {
     expect(verRes.code).toBe(0);
     expect(verRes.stdout[0]).toBe(BATES_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
-    expect(verRes.stdout[0]).toBe('1.0.0-bates');
+    expect(verRes.stdout[0]).toBe((JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version);
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -907,9 +908,9 @@ describe('@bates/cli', () => {
       cachePath,
       JSON.stringify({
         current_version: BATES_CLI_VERSION,
-        latest_version: '1.1.0-rc.1',
+        latest_version: '99.0.0-rc.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v1.1.0-rc.1',
+        release_url: 'https://github.com/davicorpindy/bates/releases/tag/v99.0.0-rc.1',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -939,7 +940,7 @@ describe('@bates/cli', () => {
       expect(parsed.exitCode).toBe(0);
       expect(parsed.updated).toBe(false);
       expect(parsed.check.current_version).toBe(BATES_CLI_VERSION);
-      expect(parsed.check.latest_version).toBe('1.1.0-rc.1');
+      expect(parsed.check.latest_version).toBe('99.0.0-rc.1');
       expect(parsed.check.update_available).toBe(true);
       expect(parsed.check.source).toBe('cache');
     } finally {
@@ -976,7 +977,7 @@ describe('@bates/cli', () => {
       const addr = await server.start();
       const healthRes = await fetch(`${addr.url}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, version: '1.0.0-bates' });
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: (JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version });
 
       const sseRes = await fetch(`${addr.url}/api/events`, {
         headers: { Authorization: 'Bearer sse-update-token' },
