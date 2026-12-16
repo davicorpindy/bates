@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0] - 2026-12-16
+
+- **UI & Accessibility Overhaul (`UI-01`–`UI-06`)**: Enforced WCAG AA contrast across all 7 themes in `tokens.css` (removing global `text-[9px..11px]` overrides, adding `44px` touch targets and `--bh-scrim`), upgraded to a flex `<aside>` rail with footer version/SHA lockup, added a single-row wrapping command bar and inline `Proposed + New` workflow, fixed non-clipping Kanban badges and horizontal scroll grid (`ActivityLog` flex sibling), introduced a right-docked `TaskDrawer`, updated `GraphView` with custom progress tracks, zoom icons, and empty-state CTAs, and fixed layout/wrapping in `DecisionsBoard`, `ReleaseTrain`, and `PixelStudio`.
+- **Caveman & Ponytail Token Compression (`TOKENS-01`–`TOKENS-03`)**: Vendored offline `JuliusBrussee/caveman` (Apache-2.0) & `DietrichGebert/ponytail` (MIT) compression skills via `b8s skills list|install`, implemented deterministic `@bates/policy` instruction compression (`~32.5%` reduction on the live policy bundle), added `b8s policy preview --style off|caveman|ponytail|both` and `GET /api/policy/preview`, added `DecisionsBoard` compression telemetry + preview panel, and fixed `propose_task` / `batch_propose` `group` alias handling.
+- **Configurable Department Worker Limits (`AGENT-02`, `UI-07`)**: Standardized `wip_limit: 0` = Unlimited across core and policy admission (default `0`), added `GET`/`PATCH /api/departments` capacity API (`active_count`, `at_capacity`), `b8s workers list|set`, MCP `board_snapshot`/`next_task` capacity fields, `WorkerLimitsModal`, command-bar capacity pill, and `Waiting · {dept}` indicators.
+
 ## [1.2.1] - 2026-12-16
 
 - **Remove Redundant `NeedsYou` Header Button & Modal (`web`)**: Removed the redundant `NeedsYou` header button and modal while preserving `InboxBell` and desktop notification deduplication (`collectNotificationKeys`).
