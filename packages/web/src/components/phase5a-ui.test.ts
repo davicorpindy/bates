@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Artifact } from '@bates/core';
-import { getAdjacentProjectId } from '../App.js';
+import type { Artifact, PendingDecisionSummary } from '@bates/core';
+import { App, collectNotificationKeys, getAdjacentProjectId } from '../App.js';
 import { type InboxItem, cardToView } from '../api/client.js';
 import { InboxBell, sortInboxItems } from './InboxBell.js';
 import { MarkdownView, sanitizeMarkdownImageUrl } from './MarkdownView.js';
@@ -327,5 +327,131 @@ describe('Phase 5a @bates/web Image Attachments, InboxBell, Shift+Arrow Switchin
     expect(modalMarkup).toContain('Host: studio.tailnet.ts.net');
     expect(modalMarkup).toContain(handoffUrl);
     expect(modalMarkup).toContain('<svg');
+  });
+
+  it('renders App header with InboxBell and without the removed Needs you button', () => {
+    const appMarkup = renderToStaticMarkup(createElement(App));
+    expect(appMarkup).toContain('data-testid="inbox-bell-button"');
+    expect(appMarkup).toContain('Inbox');
+    expect(appMarkup).not.toContain('Needs you');
+  });
+
+  it('collectNotificationKeys produces deduplicated alert keys for waiting_for_human, review, and pendingDecisions while ignoring done/archived/blocked/backlog', () => {
+    const baseCard = {
+      description: '',
+      priority: 'P1' as const,
+      rank: '000010',
+      department: 'core',
+      repo: 'bates',
+      branch: null,
+      worktree_path: null,
+      pr_url: null,
+      target_release: null,
+      semver_bump: 'patch' as const,
+      version: 1,
+      reclaim_count: 0,
+      max_reclaims: 3,
+      tags: [],
+      metadata_json: '{}',
+      created_at: '2026-12-16T00:00:00.000Z',
+      updated_at: '2026-12-16T00:00:00.000Z',
+    };
+
+    const cards = [
+      cardToView({
+        ...baseCard,
+        id: 'c_ask_ts',
+        title: 'Question with asked_at',
+        column: 'in_progress',
+        waiting_for_human: true,
+        asked_at: '2026-12-16T01:00:00.000Z',
+        question_text: 'Ship this?',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_ask_text',
+        title: 'Question with text only',
+        column: 'in_progress',
+        waiting_for_human: true,
+        asked_at: null,
+        question_text: 'Use dark theme?',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_ask_fallback',
+        title: 'Question without asked_at or text',
+        column: 'review',
+        waiting_for_human: true,
+        asked_at: null,
+        question_text: '',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_review',
+        title: 'Ready for review',
+        column: 'review',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_review',
+        title: 'Duplicate review entry',
+        column: 'review',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_done',
+        title: 'Done card',
+        column: 'done',
+        waiting_for_human: true,
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_archived',
+        title: 'Archived card',
+        column: 'archived',
+        waiting_for_human: true,
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_blocked',
+        title: 'Blocked card',
+        column: 'blocked',
+      }),
+      cardToView({
+        ...baseCard,
+        id: 'c_backlog',
+        title: 'Proposal card',
+        column: 'backlog',
+      }),
+    ];
+
+    const decisions: PendingDecisionSummary[] = [
+      {
+        id: 'dec_1',
+        title: 'Approve policy',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      },
+      {
+        id: 'dec_1',
+        title: 'Approve policy',
+        scope: 'global',
+        scope_target: null,
+        status: 'proposed',
+        rule_kind: 'require',
+        rule_key: 'tests',
+      },
+    ];
+
+    expect(collectNotificationKeys(cards, decisions)).toEqual([
+      'decision:dec_1',
+      'Question:c_ask_ts:2026-12-16T01:00:00.000Z',
+      'Question:c_ask_text:Use dark theme?',
+      'Question:c_ask_fallback:Open the task to reply',
+      'Review:c_review',
+    ]);
   });
 });

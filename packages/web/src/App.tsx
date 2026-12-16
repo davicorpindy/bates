@@ -1,5 +1,4 @@
 import { Appearance, resolveTheme, type ThemeName } from './components/Appearance.js';
-import { NeedsYou, collectAttention } from './components/NeedsYou.js';
 import { IDENTITY_CHANGED, resolveAgentNames } from './studio/identity.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -152,6 +151,33 @@ export function getAdjacentProjectId(
   const delta = direction === 'next' ? 1 : -1;
   const nextIndex = (currentIndex + delta + projects.length) % projects.length;
   return projects[nextIndex]?.id ?? null;
+}
+
+/**
+ * Collects stable deduplication keys for desktop attention alerts (`waiting_for_human`, `review`,
+ * and `pendingDecisions`), ignoring `done`, `archived`, `blocked`, and `backlog` items.
+ */
+export function collectNotificationKeys(
+  cards: readonly BoardCardView[],
+  pendingDecisions: readonly PendingDecisionSummary[],
+): string[] {
+  const keys = new Set<string>();
+  for (const decision of pendingDecisions) {
+    keys.add(`decision:${decision.id}`);
+  }
+  for (const card of cards) {
+    if (card.column === 'archived' || card.column === 'done') {
+      continue;
+    }
+    if (card.waiting_for_human) {
+      keys.add(
+        `Question:${card.id}:${card.asked_at ?? (card.question_text || 'Open the task to reply')}`,
+      );
+    } else if (card.column === 'review') {
+      keys.add(`Review:${card.id}`);
+    }
+  }
+  return Array.from(keys);
 }
 
 export const STORAGE_ACTIVE_VIEW = 'bates.activeView';
@@ -2607,7 +2633,7 @@ export function App() {
     const blocked = active.filter(c => c.column === 'blocked' || c.derived_blocked);
     const running = active.filter(c => c.column === 'in_progress' && !c.waiting_for_human && !c.derived_blocked);
     const done = boardState.cards.filter(c => c.column === 'done').length;
-    const keys = collectAttention(boardState.cards, pendingDecisions).filter(item => item.kind !== 'Blocked' && item.kind !== 'Proposal').map(item => item.key);
+    const keys = collectNotificationKeys(boardState.cards, pendingDecisions);
     return { blocked, running, done, total: active.length + done, keys };
   }, [boardState.cards, pendingDecisions]);
   const previousAttention = useRef<{ key: string; ids: Set<string> } | null>(null);
@@ -2876,12 +2902,6 @@ export function App() {
               </span>
             )}
 
-            <NeedsYou
-              cards={boardState.cards}
-              decisions={pendingDecisions}
-              onSelectCard={handleSelectCard}
-              onOpenDecisions={() => setActiveView('decisions')}
-            />
             <InboxBell
               items={inboxItems}
               loading={inboxLoading}
