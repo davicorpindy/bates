@@ -97,29 +97,62 @@ const COLUMN_META: Record<
   backlog: {
     title: 'Proposed',
     subtitle: 'Awaiting human approval',
-    accent: '#8d97a8',
+    accent: 'var(--bh-state-proposed)',
   },
   ready: {
     title: 'To do',
     subtitle: 'Approved & ready',
-    accent: '#2bb3a3',
+    accent: 'var(--bh-state-todo)',
   },
   in_progress: {
     title: 'Doing',
     subtitle: 'Active work',
-    accent: '#6fa8dc',
+    accent: 'var(--bh-state-doing)',
   },
   review: {
     title: 'Review',
     subtitle: 'Receipt audit',
-    accent: '#e0a63e',
+    accent: 'var(--bh-state-review)',
   },
   done: {
     title: 'Done',
     subtitle: 'Accepted & completed',
-    accent: '#9aa3b2',
+    accent: 'var(--bh-state-done)',
   },
 };
+
+const DEPT_VAR_BY_ID: Readonly<Record<string, string>> = {
+  core: 'var(--bh-dept-core)',
+  qa: 'var(--bh-dept-qa)',
+  art: 'var(--bh-dept-art)',
+  sound: 'var(--bh-dept-sound)',
+  release: 'var(--bh-dept-release)',
+  ui: 'var(--bh-dept-core)',
+  policy: 'var(--bh-dept-sound)',
+  cli: 'var(--bh-dept-release)',
+};
+
+function resolveDepartmentColor(departmentId: string | null): string {
+  if (!departmentId) {
+    return 'var(--bh-dept-release)';
+  }
+  return DEPT_VAR_BY_ID[departmentId.toLowerCase()] ?? getDepartmentHue(departmentId);
+}
+
+function getPriorityBadgeStyle(priority: string): {
+  color: string;
+  backgroundColor: string;
+  borderColor: string;
+} {
+  const key = priority.toLowerCase();
+  const token =
+    key === 'p0' || key === 'p1' || key === 'p2' || key === 'p3' ? key : 'p3';
+  return {
+    color: `var(--bh-priority-${token})`,
+    backgroundColor: `var(--bh-priority-${token}-bg)`,
+    borderColor: `color-mix(in srgb, var(--bh-priority-${token}) 45%, transparent)`,
+  };
+}
 
 export function shouldCelebrateCardDone(
   prevColumn: string | undefined,
@@ -328,11 +361,11 @@ export function OpsBoard({
                 type="button"
                 onClick={() => onSelectCard(card)}
                 title={`${agentLabel} · ${roleLabel} · ${card.title}${update ? ` — ${update.summary}` : ''}`}
-                className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)]"
+                className="flex max-w-72 shrink-0 items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)]"
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: getDepartmentHue(card.department) }}
+                  style={{ backgroundColor: resolveDepartmentColor(card.department) }}
                 />
                 <span className="min-w-0 text-left">
                   <span className="block truncate font-medium">
@@ -351,20 +384,33 @@ export function OpsBoard({
         </div>
 
         <div
-          className="flex shrink-0 items-center gap-1.5 text-[11px]"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
+          {proposedCount > 0 && onApproveAllProposals && (
+            <button
+              type="button"
+              onClick={() => void onApproveAllProposals()}
+              data-testid="approve-all-proposals-btn"
+              title="Approve all pending proposals into To do"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90"
+            >
+              <CheckCheck className="h-3.5 w-3.5 shrink-0" />
+              Approve all proposals
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setBlockedOnly((v) => !v)}
             aria-pressed={blockedOnly}
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-1 transition-colors ${
               blockedOnly
-                ? 'border-[var(--bh-state-blocked)] bg-[rgba(224,122,99,0.16)] text-[var(--bh-state-blocked)]'
-                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                ? 'border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_16%,transparent)] text-[var(--bh-state-blocked)]'
+                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
             }`}
           >
-            <Lock className="h-3 w-3" />
+            <Lock className="h-3 w-3 shrink-0" />
             Blocked ({String(blockedCount)})
           </button>
 
@@ -374,13 +420,13 @@ export function OpsBoard({
               onClick={() => setTouchSelectMode((v) => !v)}
               aria-pressed={touchSelectMode}
               title="Toggle multi-select mode"
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-1 transition-colors ${
                 touchSelectMode
-                  ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] text-[var(--bh-dept-core)]'
-                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                  ? 'border-[var(--bh-dept-core)] bg-[color-mix(in_srgb,var(--bh-dept-core)_16%,transparent)] text-[var(--bh-dept-core)]'
+                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
               }`}
             >
-              <CheckSquare className="h-3 w-3" />
+              <CheckSquare className="h-3 w-3 shrink-0" />
               Select
             </button>
           )}
@@ -390,9 +436,9 @@ export function OpsBoard({
               type="button"
               onClick={() => setShowArchived((v) => !v)}
               aria-pressed={showArchived}
-              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
             >
-              <Archive className="h-3 w-3" />
+              <Archive className="h-3 w-3 shrink-0" />
               Archived ({String(archivedCards.length)})
             </button>
           )}
@@ -423,18 +469,18 @@ export function OpsBoard({
                 setDropColumn(col);
               }}
               onDrop={(e) => handleColumnDrop(e, col)}
-              className={`bh-touch-target inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] transition-colors ${
+              className={`bh-touch-target inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs transition-colors ${
                 active
-                  ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] text-[var(--bh-text-primary)]'
-                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-muted)]'
+                  ? 'border-[var(--bh-dept-core)] bg-[color-mix(in_srgb,var(--bh-dept-core)_16%,transparent)] text-[var(--bh-text-primary)]'
+                  : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)]'
               }`}
             >
               <span
-                className="h-2 w-2 rounded-full"
+                className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: meta.accent }}
               />
               {meta.title}
-              <span className="tabular-nums text-[10px]">{String(count)}</span>
+              <span className="tabular-nums text-xs">{String(count)}</span>
             </button>
           );
         })}
@@ -442,7 +488,7 @@ export function OpsBoard({
 
       {/* 5-Column Kanban Grid */}
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-3">
-        <div className="grid h-full min-w-0 grid-cols-1 gap-3 md:min-w-[1180px] md:grid-cols-5">
+        <div className="grid h-full min-w-0 grid-cols-1 gap-3 md:min-w-[920px] md:grid-cols-5 lg:min-w-0">
           {OPS_BOARD_COLUMNS.map((col) => {
             const meta = COLUMN_META[col];
             const columnCards = getColumnCards(col);
@@ -472,14 +518,14 @@ export function OpsBoard({
                 onDrop={(e) => handleColumnDrop(e, col)}
                 className={`${
                   mobileActiveCol === col ? 'flex' : 'hidden md:flex'
-                } h-full min-h-0 min-w-[220px] flex-col rounded-md border transition-colors ${
+                } h-full min-h-0 min-w-0 flex-col rounded-md border transition-colors ${
                   isDropActive
-                    ? 'border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.05)]'
+                    ? 'border-[var(--bh-dept-core)] bg-[color-mix(in_srgb,var(--bh-dept-core)_8%,transparent)]'
                     : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]'
                 }`}
               >
-                <header className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
-                  <div className="min-w-0">
+                <header className="flex min-h-[3.5rem] shrink-0 items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
@@ -492,7 +538,7 @@ export function OpsBoard({
                         {meta.title}
                       </h2>
                       <span
-                        className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
+                        className="shrink-0 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--bh-text-secondary)] tabular-nums"
                         style={{ fontFamily: 'var(--bh-font-mono)' }}
                       >
                         {col === 'ready' && unblockedReadyCount !== columnCards.length
@@ -501,7 +547,7 @@ export function OpsBoard({
                       </span>
                     </div>
                     <p
-                      className="mt-0.5 truncate text-[10px] text-[var(--bh-text-muted)]"
+                      className="mt-0.5 truncate text-[11px] text-[var(--bh-text-muted)]"
                       style={{ fontFamily: 'var(--bh-font-mono)' }}
                     >
                       {meta.subtitle}
@@ -509,31 +555,16 @@ export function OpsBoard({
                   </div>
 
                   {col === 'backlog' && (
-                    <div className="flex max-w-full flex-wrap items-center gap-1">
-                      {proposedCount > 0 && onApproveAllProposals && (
-                        <button
-                          type="button"
-                          onClick={() => void onApproveAllProposals()}
-                          data-testid="approve-all-proposals-btn"
-                          title="Approve all pending proposals into To do"
-                          className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2 py-1 text-[10px] font-semibold text-[var(--bh-dept-core)] transition-colors hover:bg-[rgba(43,179,163,0.28)]"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
-                        >
-                          <CheckCheck className="h-3 w-3" />
-                          Approve all proposals
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={onOpenNewCard}
-                        title="Create new card"
-                        className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-dept-core)]"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
-                      >
-                        <Plus className="h-3 w-3" />
-                        New
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenNewCard}
+                      title="Create new card"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-dept-core)]"
+                      style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    >
+                      <Plus className="h-3 w-3 shrink-0" />
+                      New
+                    </button>
                   )}
                 </header>
 
@@ -649,17 +680,17 @@ export function OpsBoard({
       {multiSelectedCards.length > 0 && (
         <div
           data-testid="multi-select-bar"
-          className="multi-bar fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-[var(--bh-dept-core)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs shadow-2xl"
+          className="multi-bar fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs shadow-2xl"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
-          <span className="font-semibold text-[var(--bh-text-primary)]">
+          <span className="whitespace-nowrap font-semibold text-[var(--bh-text-primary)] tabular-nums">
             {String(multiSelectedCards.length)} selected
           </span>
           {onBatchApprove && multiSelectedCards.some((c) => c.column === 'backlog') && (
             <button
               type="button"
               onClick={() => void onBatchApprove(multiSelectedCards)}
-              className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2.5 py-1 text-[11px] text-[var(--bh-dept-core)] hover:bg-[rgba(43,179,163,0.28)]"
+              className="whitespace-nowrap rounded border border-[var(--bh-dept-core)] bg-[var(--bh-dept-core)] px-2.5 py-1 text-xs font-semibold text-[var(--bh-on-accent)] hover:opacity-90"
             >
               Approve {String(multiSelectedCards.filter((c) => c.column === 'backlog').length)}
             </button>
@@ -668,7 +699,7 @@ export function OpsBoard({
             <button
               type="button"
               onClick={() => void onBatchMarkDone(multiSelectedCards)}
-              className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+              className="whitespace-nowrap rounded border border-[var(--bh-border-strong)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)] hover:bg-[var(--bh-surface-hover)]"
             >
               Mark {String(multiSelectedCards.length)} done
             </button>
@@ -677,7 +708,7 @@ export function OpsBoard({
             <button
               type="button"
               onClick={() => void onBatchDeleteOrWithdraw(multiSelectedCards)}
-              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-2.5 py-1 text-[11px] text-[#e07a63] hover:bg-[rgba(224,122,99,0.22)]"
+              className="whitespace-nowrap rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_12%,transparent)] px-2.5 py-1 text-xs text-[var(--bh-state-blocked)] hover:bg-[color-mix(in_srgb,var(--bh-state-blocked)_22%,transparent)]"
             >
               Delete / Withdraw
             </button>
@@ -687,7 +718,7 @@ export function OpsBoard({
               type="button"
               onClick={onClearMultiSelect}
               aria-label="Clear selection"
-              className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+              className="rounded p-1 text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -864,7 +895,8 @@ function OpsCardSurface({
   const [showDenyForm, setShowDenyForm] = useState(false);
   const [denyNote, setDenyNote] = useState('');
 
-  const deptHue = getDepartmentHue(card.department);
+  const deptColor = resolveDepartmentColor(card.department);
+  const priorityStyle = getPriorityBadgeStyle(card.priority);
   const readyUnclaimed = isCardReadyAndUnclaimed(card);
   const isDerivedBlocked =
     column === 'blocked' ||
@@ -926,7 +958,7 @@ function OpsCardSurface({
           ? 'ring-2 ring-[var(--bh-dept-core)] border-[var(--bh-dept-core)]'
           : isDropBefore
             ? 'border-t-2 border-[var(--bh-dept-core)]'
-            : 'border-[var(--bh-border-hairline)] hover:border-[var(--bh-text-muted)]'
+            : 'border-[var(--bh-border-hairline)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]'
       } ${isDragging || isMoving ? 'opacity-50' : 'opacity-100'}`}
     >
       <DitherTransition
@@ -944,64 +976,57 @@ function OpsCardSurface({
       >
         <div
           className="absolute inset-y-2 left-0 w-0.5 rounded-r"
-          style={{ backgroundColor: deptHue }}
+          style={{ backgroundColor: deptColor }}
         />
 
         <div
-          className="flex items-center justify-between gap-2 text-[10px]"
+          className="flex flex-wrap items-center justify-between gap-1.5 text-xs"
           style={{ fontFamily: 'var(--bh-font-mono)' }}
         >
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <GripVertical className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)] opacity-60 group-hover:opacity-100" />
-            <span title={card.display_id ?? card.id} className="truncate font-medium text-[var(--bh-text-secondary)]">
+            <span
+              title={card.display_id ?? card.id}
+              data-testid="card-display-id"
+              className="whitespace-nowrap shrink-0 text-xs font-medium text-[var(--bh-text-secondary)] tabular-nums"
+            >
               {card.display_id ?? card.id}
             </span>
-            <span className="text-[var(--bh-text-muted)] tabular-nums">
+            <span className="whitespace-nowrap shrink-0 text-xs text-[var(--bh-text-muted)] tabular-nums">
               v{String(card.version)}
             </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
             {card.department && (
               <span
-                className="truncate rounded px-1.5 py-0.5 text-[9px] font-medium uppercase"
+                data-testid="card-department-pill"
+                className="whitespace-nowrap shrink-0 rounded border px-1.5 py-0.5 text-xs font-medium uppercase tabular-nums"
                 style={{
-                  backgroundColor: `${deptHue}1c`,
-                  color: deptHue,
+                  borderColor: `color-mix(in srgb, ${deptColor} 38%, transparent)`,
+                  backgroundColor: `color-mix(in srgb, ${deptColor} 14%, transparent)`,
+                  color: deptColor,
                 }}
               >
                 {card.department}
               </span>
             )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
             {card.yolo_mode === 'yolo' && (
-              <span className="inline-flex items-center gap-0.5 rounded border border-[rgba(245,185,66,0.5)] bg-[rgba(245,185,66,0.16)] px-1 py-0.5 text-[9px] font-semibold text-[var(--bh-state-yolo)]">
-                <Flame className="h-2.5 w-2.5" />
+              <span className="inline-flex whitespace-nowrap shrink-0 items-center gap-0.5 rounded border border-[var(--bh-state-yolo)] bg-[color-mix(in_srgb,var(--bh-state-yolo)_16%,transparent)] px-1.5 py-0.5 text-xs font-semibold text-[var(--bh-state-yolo)] tabular-nums">
+                <Flame className="h-3 w-3 shrink-0" />
                 YOLO
               </span>
             )}
             {card.yolo_mode === 'yolo_before' && (
-              <span className="inline-flex items-center gap-0.5 rounded border border-[rgba(245,185,66,0.5)] bg-[rgba(245,185,66,0.16)] px-1 py-0.5 text-[9px] font-semibold text-[var(--bh-state-yolo)]">
-                <OctagonAlert className="h-2.5 w-2.5" />
+              <span className="inline-flex whitespace-nowrap shrink-0 items-center gap-0.5 rounded border border-[var(--bh-state-yolo)] bg-[color-mix(in_srgb,var(--bh-state-yolo)_16%,transparent)] px-1.5 py-0.5 text-xs font-semibold text-[var(--bh-state-yolo)] tabular-nums">
+                <OctagonAlert className="h-3 w-3 shrink-0" />
                 STOP
               </span>
             )}
             <span
-              className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
-              style={{
-                borderColor:
-                  card.priority === 'P0'
-                    ? 'rgba(224, 122, 99, 0.45)'
-                    : card.priority === 'P1'
-                      ? 'rgba(224, 166, 62, 0.4)'
-                      : 'var(--bh-border-hairline)',
-                color:
-                  card.priority === 'P0'
-                    ? '#e07a63'
-                    : card.priority === 'P1'
-                      ? '#e0a63e'
-                      : 'var(--bh-text-muted)',
-                backgroundColor: 'var(--bh-bg-canvas)',
-              }}
+              data-testid="card-priority-pill"
+              className="whitespace-nowrap shrink-0 rounded border px-1.5 py-0.5 text-xs font-medium tabular-nums"
+              style={priorityStyle}
             >
               {card.priority}
             </span>
@@ -1009,15 +1034,15 @@ function OpsCardSurface({
         </div>
 
         {card.waiting_for_human && (
-          <div className="mt-2 inline-flex items-center gap-1 rounded border border-[var(--bh-state-ask)] bg-[rgba(240,98,93,0.15)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--bh-state-ask)]">
-            <AlertOctagon className="h-3 w-3" />
+          <div className="mt-2 inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-ask)] bg-[color-mix(in_srgb,var(--bh-state-ask)_15%,transparent)] px-1.5 py-0.5 text-xs font-semibold text-[var(--bh-state-ask)] tabular-nums">
+            <AlertOctagon className="h-3 w-3 shrink-0" />
             Waiting for you
           </div>
         )}
 
         {(column === 'review' || column === 'blocked' || card.requires_approval) && (
           <div
-            className="mt-2 flex items-center gap-1 text-[11px] font-semibold"
+            className="mt-2 flex items-center gap-1 text-xs font-semibold"
             style={{
               color:
                 column === 'blocked'
@@ -1036,22 +1061,17 @@ function OpsCardSurface({
           </div>
         )}
 
-        <h3 className="mt-2 line-clamp-2 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)]">
+        <h3 className="mt-2 min-w-0 line-clamp-2 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)]">
           {card.title}
         </h3>
 
         {column === 'backlog' && (
           <div
-            className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[10px]"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-xs"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             <span
-              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5"
-              style={{
-                borderColor: 'var(--bh-border-hairline)',
-                backgroundColor: 'var(--bh-bg-canvas)',
-                color: 'var(--bh-text-muted)',
-              }}
+              className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-xs text-[var(--bh-text-muted)] tabular-nums"
             >
               {card.blocked_by.length > 0
                 ? `PROPOSED · ${String(card.blocked_by.length)} DEP${card.blocked_by.length === 1 ? '' : 'S'}`
@@ -1064,7 +1084,7 @@ function OpsCardSurface({
                   e.stopPropagation();
                   void onApproveProposal(card);
                 }}
-                className="rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.12)] px-2 py-0.5 text-[10px] font-medium text-[#2bb3a3] hover:bg-[rgba(43,179,163,0.24)]"
+                className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-todo)] bg-[color-mix(in_srgb,var(--bh-state-todo)_14%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-todo)] hover:bg-[color-mix(in_srgb,var(--bh-state-todo)_24%,transparent)]"
               >
                 Approve
               </button>
@@ -1074,19 +1094,19 @@ function OpsCardSurface({
 
         {column === 'ready' && (
           <div
-            className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]"
+            className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             <span
-              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5"
+              className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs tabular-nums"
               style={{
                 borderColor: readyUnclaimed
-                  ? 'rgba(43, 179, 163, 0.35)'
-                  : 'rgba(224, 122, 99, 0.45)',
+                  ? 'color-mix(in srgb, var(--bh-state-todo) 40%, transparent)'
+                  : 'color-mix(in srgb, var(--bh-state-blocked) 45%, transparent)',
                 backgroundColor: readyUnclaimed
-                  ? 'rgba(43, 179, 163, 0.1)'
-                  : 'rgba(224, 122, 99, 0.12)',
-                color: readyUnclaimed ? '#2bb3a3' : '#e07a63',
+                  ? 'color-mix(in srgb, var(--bh-state-todo) 12%, transparent)'
+                  : 'color-mix(in srgb, var(--bh-state-blocked) 12%, transparent)',
+                color: readyUnclaimed ? 'var(--bh-state-todo)' : 'var(--bh-state-blocked)',
               }}
             >
               {readyUnclaimed
@@ -1094,7 +1114,7 @@ function OpsCardSurface({
                 : `BLOCKED · ${String(card.blocked_by.length)} DEP${card.blocked_by.length === 1 ? '' : 'S'}`}
             </span>
             {card.target_release && (
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-muted)]">
+              <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-xs text-[var(--bh-text-muted)] tabular-nums">
                 {card.target_release}
               </span>
             )}
@@ -1104,12 +1124,12 @@ function OpsCardSurface({
         {(column === 'in_progress' ||
           ((column === 'review' || column === 'blocked') && (agentName || card.started_by))) && (
           <div
-            className="mt-2.5 space-y-1.5 text-[10px]"
+            className="mt-2.5 space-y-1.5 text-xs"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span
-                className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)]"
+                className="inline-flex min-w-0 items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-xs text-[var(--bh-text-primary)]"
                 title={
                   card.active_lease_agent_id
                     ? `${agentName ?? card.active_lease_agent_id} · ${agentRoleLabel ?? resolveRoleLabel(card.active_lease_agent_id)}`
@@ -1132,18 +1152,18 @@ function OpsCardSurface({
 
               {countdown && (
                 <span
-                  className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums"
+                  className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs tabular-nums"
                   style={{
                     borderColor: countdown.urgent
-                      ? 'rgba(224, 122, 99, 0.45)'
-                      : 'rgba(43, 179, 163, 0.35)',
+                      ? 'color-mix(in srgb, var(--bh-state-blocked) 45%, transparent)'
+                      : 'color-mix(in srgb, var(--bh-state-todo) 40%, transparent)',
                     backgroundColor: countdown.urgent
-                      ? 'rgba(224, 122, 99, 0.12)'
-                      : 'rgba(43, 179, 163, 0.1)',
-                    color: countdown.urgent ? '#e07a63' : '#2bb3a3',
+                      ? 'color-mix(in srgb, var(--bh-state-blocked) 12%, transparent)'
+                      : 'color-mix(in srgb, var(--bh-state-todo) 12%, transparent)',
+                    color: countdown.urgent ? 'var(--bh-state-blocked)' : 'var(--bh-state-todo)',
                   }}
                 >
-                  <Clock className="h-2.5 w-2.5" />
+                  <Clock className="h-3 w-3 shrink-0" />
                   {countdown.label}
                 </span>
               )}
@@ -1156,9 +1176,9 @@ function OpsCardSurface({
               const isPulsing = Number.isFinite(parsedAt) && ageMs < PROGRESS_PULSE_MS;
               const freshnessColorClass =
                 freshness === 'cold'
-                  ? 'text-[#e07a63]'
+                  ? 'text-[var(--bh-state-blocked)]'
                   : freshness === 'stale'
-                    ? 'text-[#e0a63e]'
+                    ? 'text-[var(--bh-state-review)]'
                     : 'text-[var(--bh-text-muted)]';
               const freshnessLabel =
                 freshness === 'cold'
@@ -1167,7 +1187,7 @@ function OpsCardSurface({
 
               return (
                 <div className="space-y-1 text-[var(--bh-text-secondary)]" aria-live="polite">
-                  <p className="line-clamp-3 break-words text-[11px]" title={progress.summary}>
+                  <p className="min-w-0 line-clamp-3 break-words text-xs" title={progress.summary}>
                     {progress.summary}
                   </p>
                   {progress.percent !== null && (
@@ -1181,11 +1201,11 @@ function OpsCardSurface({
                         className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bh-bg-canvas)]"
                       >
                         <div
-                          className="h-full rounded-full bg-[#2bb3a3] transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                          className="h-full rounded-full bg-[var(--bh-state-todo)] transition-[width] duration-500 ease-out motion-reduce:transition-none"
                           style={{ width: `${String(progress.percent)}%` }}
                         />
                       </div>
-                      <span className="tabular-nums">{progress.percent}%</span>
+                      <span className="whitespace-nowrap shrink-0 tabular-nums">{progress.percent}%</span>
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
@@ -1193,7 +1213,7 @@ function OpsCardSurface({
                       <span
                         aria-hidden="true"
                         data-testid="progress-pulse-dot"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2bb3a3] animate-pulse motion-reduce:animate-none"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--bh-state-todo)] animate-pulse motion-reduce:animate-none"
                       />
                     )}
                     <time
@@ -1211,7 +1231,7 @@ function OpsCardSurface({
             {card.latest_artifact && (
               <div className="flex items-center gap-1.5 truncate rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-1 text-[var(--bh-text-secondary)]">
                 <FileCode2 className="h-3 w-3 shrink-0 text-[var(--bh-dept-release)]" />
-                <span className="truncate">
+                <span className="min-w-0 truncate">
                   {card.latest_artifact.label ?? card.latest_artifact.kind}
                 </span>
               </div>
@@ -1223,12 +1243,12 @@ function OpsCardSurface({
 
         {column === 'review' && (
           <div
-            className="mt-2.5 space-y-1.5 text-[10px]"
+            className="mt-2.5 space-y-1.5 text-xs"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             {receiptBadge ? (
               <>
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   {(() => {
                     const tier = getVerificationTierMeta(receiptBadge.mode);
                     return (
@@ -1236,7 +1256,7 @@ function OpsCardSurface({
                         aria-label={`Receipt trust tier: ${tier.label}`}
                         title={tier.description}
                         data-verification-mode={receiptBadge.mode}
-                        className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium"
+                        className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-xs font-medium tabular-nums"
                         style={{
                           borderColor: tier.border,
                           backgroundColor: tier.bg,
@@ -1244,9 +1264,9 @@ function OpsCardSurface({
                         }}
                       >
                         {receiptBadge.mode === 'agent_asserted' ? (
-                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                         ) : (
-                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                         )}
                         {tier.label}
                       </span>
@@ -1254,12 +1274,12 @@ function OpsCardSurface({
                   })()}
 
                   <span
-                    className="rounded border px-1.5 py-0.5 tabular-nums"
+                    className="whitespace-nowrap shrink-0 rounded border px-1.5 py-0.5 text-xs tabular-nums"
                     style={{
                       borderColor: receiptBadge.passing
-                        ? 'rgba(43, 179, 163, 0.3)'
-                        : 'rgba(224, 122, 99, 0.45)',
-                      color: receiptBadge.passing ? '#2bb3a3' : '#e07a63',
+                        ? 'color-mix(in srgb, var(--bh-state-todo) 40%, transparent)'
+                        : 'color-mix(in srgb, var(--bh-state-blocked) 45%, transparent)',
+                      color: receiptBadge.passing ? 'var(--bh-state-todo)' : 'var(--bh-state-blocked)',
                       backgroundColor: 'var(--bh-bg-canvas)',
                     }}
                   >
@@ -1267,17 +1287,17 @@ function OpsCardSurface({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] tabular-nums">
-                  <span className="inline-flex items-center gap-1">
-                    <GitCommit className="h-3 w-3 text-[var(--bh-text-muted)]" />
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-xs text-[var(--bh-text-secondary)] tabular-nums">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <GitCommit className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)]" />
                     {String(receiptBadge.commitCount)}{' '}
                     {receiptBadge.commitCount === 1 ? 'commit' : 'commits'}
                   </span>
-                  <span>{receiptBadge.diffstatSummary}</span>
+                  <span className="whitespace-nowrap">{receiptBadge.diffstatSummary}</span>
                 </div>
               </>
             ) : (
-              <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-muted)]">
+              <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-xs text-[var(--bh-text-muted)]">
                 Awaiting receipt inspection
               </div>
             )}
@@ -1287,15 +1307,15 @@ function OpsCardSurface({
             {isReviewApproved && (
               <div
                 data-testid="review-approved-badge"
-                className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-1.5 py-0.5 text-[9px] font-medium text-[#2bb3a3]"
+                className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[color-mix(in_srgb,var(--bh-state-todo)_14%,transparent)] px-1.5 py-0.5 text-xs font-medium text-[var(--bh-state-todo)] tabular-nums"
               >
-                <CheckCircle2 className="h-2.5 w-2.5" />
+                <CheckCircle2 className="h-3 w-3 shrink-0" />
                 APPROVED · AGENT NOTIFIED
               </div>
             )}
 
             <div
-              className="flex items-center gap-1.5 pt-0.5"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
             >
@@ -1307,9 +1327,9 @@ function OpsCardSurface({
                   setShowDenyForm(false);
                   void onReviewCard?.(card, 'approve');
                 }}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.12)] px-2 py-1 text-[10px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.22)] disabled:opacity-50"
+                className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[color-mix(in_srgb,var(--bh-state-todo)_14%,transparent)] px-2 py-1 text-xs font-medium text-[var(--bh-state-todo)] transition-colors hover:bg-[color-mix(in_srgb,var(--bh-state-todo)_24%,transparent)] disabled:opacity-50"
               >
-                <CheckCircle2 className="h-3 w-3" />
+                <CheckCircle2 className="h-3 w-3 shrink-0" />
                 {isReviewing ? 'Working...' : 'Approve'}
               </button>
               <button
@@ -1319,16 +1339,16 @@ function OpsCardSurface({
                   e.stopPropagation();
                   setShowDenyForm((prev) => !prev);
                 }}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-2 py-1 text-[10px] font-medium text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-50"
+                className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_14%,transparent)] px-2 py-1 text-xs font-medium text-[var(--bh-state-blocked)] transition-colors hover:bg-[color-mix(in_srgb,var(--bh-state-blocked)_24%,transparent)] disabled:opacity-50"
               >
-                <XCircle className="h-3 w-3" />
+                <XCircle className="h-3 w-3 shrink-0" />
                 Deny
               </button>
             </div>
 
             {showDenyForm && (
               <div
-                className="space-y-1.5 rounded border border-[rgba(224,122,99,0.4)] bg-[var(--bh-bg-canvas)] p-2"
+                className="space-y-1.5 rounded border border-[var(--bh-state-blocked)] bg-[var(--bh-bg-canvas)] p-2"
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -1342,7 +1362,7 @@ function OpsCardSurface({
                   onMouseDown={(e) => e.stopPropagation()}
                   placeholder="Denial reason (optional)..."
                   aria-label={`Denial reason for ${card.id}`}
-                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[10px] text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[#e07a63]"
+                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)] placeholder:text-[var(--bh-text-muted)] outline-none focus:border-[var(--bh-state-blocked)]"
                 />
                 <div className="flex items-center justify-end gap-1.5">
                   <button
@@ -1353,7 +1373,7 @@ function OpsCardSurface({
                       setShowDenyForm(false);
                       setDenyNote('');
                     }}
-                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-xs text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                   >
                     Cancel
                   </button>
@@ -1371,7 +1391,7 @@ function OpsCardSurface({
                         trimmed.length > 0 ? trimmed : undefined,
                       );
                     }}
-                    className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.2)] px-2 py-0.5 text-[10px] font-medium text-[#e07a63] hover:bg-[rgba(224,122,99,0.3)] disabled:opacity-50"
+                    className="rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_20%,transparent)] px-2 py-0.5 text-xs font-medium text-[var(--bh-state-blocked)] hover:bg-[color-mix(in_srgb,var(--bh-state-blocked)_30%,transparent)] disabled:opacity-50"
                   >
                     Confirm Deny
                   </button>
@@ -1383,7 +1403,7 @@ function OpsCardSurface({
 
         {column === 'blocked' && (
           <div
-            className="mt-2.5 space-y-1.5 text-[10px]"
+            className="mt-2.5 space-y-1.5 text-xs"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
             {card.blocked_by.length > 0 && (
@@ -1391,22 +1411,22 @@ function OpsCardSurface({
                 {card.blocked_by.map((depId) => (
                   <span
                     key={depId}
-                    className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.4)] bg-[rgba(224,122,99,0.12)] px-1.5 py-0.5 text-[#e07a63]"
+                    className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_12%,transparent)] px-1.5 py-0.5 text-xs text-[var(--bh-state-blocked)] tabular-nums"
                   >
-                    <Lock className="h-2.5 w-2.5" />
+                    <Lock className="h-2.5 w-2.5 shrink-0" />
                     {depId}
                   </span>
                 ))}
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 text-[var(--bh-text-muted)] tabular-nums">
-              <span className="inline-flex items-center gap-1">
-                <AlertOctagon className="h-3 w-3" />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--bh-text-muted)] tabular-nums">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <AlertOctagon className="h-3 w-3 shrink-0" />
                 reclaims {String(card.reclaim_count)}/{String(card.max_reclaims)}
               </span>
               {deadLettered && (
-                <span className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.16)] px-1.5 py-0.5 font-medium text-[#e07a63]">
+                <span className="whitespace-nowrap shrink-0 rounded border border-[var(--bh-state-blocked)] bg-[color-mix(in_srgb,var(--bh-state-blocked)_16%,transparent)] px-1.5 py-0.5 font-medium text-[var(--bh-state-blocked)]">
                   DEAD-LETTER
                 </span>
               )}
@@ -1418,15 +1438,15 @@ function OpsCardSurface({
 
         {column === 'done' && (
           <div
-            className="mt-2.5 space-y-1.5 text-[10px] tabular-nums"
+            className="mt-2.5 space-y-1.5 text-xs tabular-nums"
             style={{ fontFamily: 'var(--bh-font-mono)' }}
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
-                <CheckCircle2 className="h-3 w-3" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex whitespace-nowrap shrink-0 items-center gap-1 text-[var(--bh-state-todo)]">
+                <CheckCircle2 className="h-3 w-3 shrink-0" />
                 {receiptBadge ? receiptBadge.label : 'COMPLETED'}
               </span>
-              <span className="text-[var(--bh-text-muted)]">
+              <span className="whitespace-nowrap shrink-0 text-[var(--bh-text-muted)]">
                 {card.target_release ?? card.semver_bump}
               </span>
             </div>

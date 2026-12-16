@@ -1171,13 +1171,13 @@ describe('Ops Board pure state & projection helpers', () => {
     const staleMarkup = renderWithAge(4 * 60_000);
     expect(staleMarkup).toContain('Updated 4m ago');
     expect(staleMarkup).toContain('data-progress-freshness="stale"');
-    expect(staleMarkup).toContain('text-[#e0a63e]');
+    expect(staleMarkup).toContain('text-[var(--bh-state-review)]');
     expect(staleMarkup).not.toContain('data-testid="progress-pulse-dot"');
 
     const coldMarkup = renderWithAge(8 * 60_000);
     expect(coldMarkup).toContain('No update for 8 min');
     expect(coldMarkup).toContain('data-progress-freshness="cold"');
-    expect(coldMarkup).toContain('text-[#e07a63]');
+    expect(coldMarkup).toContain('text-[var(--bh-state-blocked)]');
     expect(coldMarkup).not.toContain('data-testid="progress-pulse-dot"');
 
     const unleasedOnlyMarkup = renderToStaticMarkup(
