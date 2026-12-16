@@ -116,6 +116,8 @@ import {
 } from './hooks/useProjectSync.js';
 import { UNDO_LIMIT, useUndoStack } from './hooks/useUndoStack.js';
 
+declare const __BATES_BUILD__: string;
+
 function emptyBoard(): OpsBoardState {
   return {
     snapshot: {
@@ -2667,7 +2669,7 @@ export function App() {
                     className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
-                    OPS
+                    {typeof __BATES_BUILD__ === 'string' ? __BATES_BUILD__ : 'OPS'}
                   </span>
                 </div>
               </div>
