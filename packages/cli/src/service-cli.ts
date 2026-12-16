@@ -15,6 +15,12 @@ import {
   readServerRuntime,
   resolveServerRuntimePath,
 } from './server-runtime.js';
+import {
+  discoverTailscaleStatus,
+  resolveTailscaleServeNetworkOptions,
+  type TailscaleStatusInfo,
+  type TailscaleStatusProvider,
+} from './tailscale.js';
 
 export const MACOS_SERVICE_LABEL = 'com.bates.server';
 export const LINUX_SERVICE_UNIT = 'bates.service';
@@ -61,6 +67,7 @@ export interface RenderLaunchdPlistOptions {
   dbPath: string;
   artifactsDir: string;
   staticDir?: string | undefined;
+  tailscale?: boolean | undefined;
   logPath: string;
   errLogPath: string;
   pathEnv?: string | undefined;
@@ -75,6 +82,7 @@ export interface RenderSystemdUnitOptions {
   dbPath: string;
   artifactsDir: string;
   staticDir?: string | undefined;
+  tailscale?: boolean | undefined;
   logPath: string;
   pathEnv?: string | undefined;
   workingDirectory?: string | undefined;
@@ -88,6 +96,7 @@ export interface RenderWindowsLauncherOptions {
   dbPath: string;
   artifactsDir: string;
   staticDir?: string | undefined;
+  tailscale?: boolean | undefined;
   logPath: string;
   errLogPath: string;
   workingDirectory?: string | undefined;
@@ -217,6 +226,7 @@ export interface ServiceCliOptions {
     | undefined;
   loadAuthTokenFn?: (() => Promise<string | null> | string | null) | undefined;
   sleepFn?: ((ms: number) => Promise<void>) | undefined;
+  tailscaleDiscover?: TailscaleStatusProvider | undefined;
 }
 
 export interface LegacyServiceDetection {
@@ -254,6 +264,7 @@ const SERVICE_HELP = [
   '  --db <path>         SQLite DB path (default: ~/.bates/bates.db)',
   '  --artifacts <path>  Artifacts directory (default: ~/.bates/artifacts)',
   '  --static-dir <path> Static web UI directory passed to serve',
+  '  --tailscale         Auto-configure Tailscale bind, allowed hosts & auth',
   '  --dry-run           Print target path and rendered service definition only',
   '',
   'Uninstall options:',
@@ -359,6 +370,7 @@ function buildServeArguments(options: {
   dbPath: string;
   artifactsDir: string;
   staticDir?: string | undefined;
+  tailscale?: boolean | undefined;
 }): string[] {
   const args = [
     options.nodeExecPath,
@@ -375,6 +387,9 @@ function buildServeArguments(options: {
   ];
   if (options.staticDir) {
     args.push('--static-dir', options.staticDir);
+  }
+  if (options.tailscale) {
+    args.push('--tailscale');
   }
   return args;
 }
@@ -436,6 +451,7 @@ export function renderLaunchdPlist(options: RenderLaunchdPlistOptions): string {
     dbPath: options.dbPath,
     artifactsDir: options.artifactsDir,
     staticDir: options.staticDir,
+    tailscale: options.tailscale,
   });
   const workingDir = options.workingDirectory ?? path.dirname(options.dbPath);
   const pathEnv = options.pathEnv ?? process.env.PATH ?? DEFAULT_PATH_ENV;
@@ -488,6 +504,7 @@ export function renderSystemdUnit(options: RenderSystemdUnitOptions): string {
     dbPath: options.dbPath,
     artifactsDir: options.artifactsDir,
     staticDir: options.staticDir,
+    tailscale: options.tailscale,
   });
   const workingDir = assertSingleLine(
     options.workingDirectory ?? path.dirname(options.dbPath),
@@ -546,6 +563,7 @@ export function renderWindowsHiddenLauncher(options: RenderWindowsLauncherOption
     dbPath: options.dbPath,
     artifactsDir: options.artifactsDir,
     staticDir: options.staticDir,
+    tailscale: options.tailscale,
   });
   const serveCommand = programArguments.map(quoteCmdArg).join(' ');
   const cmdLine = `cmd.exe /d /c "${serveCommand} >> "${logPath}" 2>> "${errLogPath}""`;
@@ -1792,6 +1810,7 @@ async function runServiceInstall(
     staticDir?: string | undefined;
     pathEnv: string;
     execRunner: ServiceExecRunner;
+    tailscaleDiscover?: TailscaleStatusProvider | undefined;
     stdout: (line: string) => void;
     stderr: (line: string) => void;
   },
@@ -1802,10 +1821,11 @@ async function runServiceInstall(
     strict: true,
     options: {
       port: { type: 'string', default: String(DEFAULT_SERVER_PORT) },
-      host: { type: 'string', default: DEFAULT_SERVER_HOST },
+      host: { type: 'string' },
       db: { type: 'string' },
       artifacts: { type: 'string' },
       'static-dir': { type: 'string' },
+      tailscale: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
   });
@@ -1817,9 +1837,19 @@ async function runServiceInstall(
   }
 
   const port = parseServicePort(values.port);
-  const host = values.host.trim();
-  if (host.length === 0) {
+  const rawHost = values.host !== undefined ? values.host.trim() : undefined;
+  if (rawHost !== undefined && rawHost.length === 0) {
     throw new Error('Invalid --host: value cannot be empty');
+  }
+  let tailscaleInfo: TailscaleStatusInfo | undefined;
+  let host = rawHost ?? DEFAULT_SERVER_HOST;
+  if (values.tailscale) {
+    tailscaleInfo = await (context.tailscaleDiscover ?? discoverTailscaleStatus)();
+    const resolvedNet = resolveTailscaleServeNetworkOptions({
+      explicitHost: rawHost,
+      tailscale: tailscaleInfo,
+    });
+    host = resolvedNet.host;
   }
 
   const pathApi = getPathApi(context.platform, context.paths.stateDir);
@@ -1863,6 +1893,7 @@ async function runServiceInstall(
       dbPath,
       artifactsDir,
       staticDir,
+      tailscale: values.tailscale,
       logPath: context.paths.logPath,
       errLogPath: context.paths.errLogPath,
       pathEnv: context.pathEnv,
@@ -1881,6 +1912,7 @@ async function runServiceInstall(
       dbPath,
       artifactsDir,
       staticDir,
+      tailscale: values.tailscale,
       logPath: context.paths.logPath,
       errLogPath: context.paths.errLogPath,
       workingDirectory,
@@ -1899,6 +1931,7 @@ async function runServiceInstall(
       dbPath,
       artifactsDir,
       staticDir,
+      tailscale: values.tailscale,
       logPath: context.paths.logPath,
       pathEnv: context.pathEnv,
     });
@@ -1981,6 +2014,10 @@ async function runServiceInstall(
   const serviceUrl = `http://${host}:${String(port)}`;
   context.stdout(`Installed Bates service (${context.platform})`);
   context.stdout(`  url: ${serviceUrl}`);
+  if (tailscaleInfo) {
+    context.stdout(`  tailscale: http://${tailscaleInfo.primaryHost}:${String(port)}/`);
+    context.stdout(`  allowed_hosts: ${tailscaleInfo.allowedHosts.join(',')}`);
+  }
   context.stdout(`  unit: ${context.paths.unitPath}`);
   context.stdout(`  log: ${context.paths.logPath}`);
   return 0;
@@ -2343,6 +2380,7 @@ export async function runServiceCommand(
         staticDir: options.staticDir,
         pathEnv,
         execRunner,
+        tailscaleDiscover: options.tailscaleDiscover,
         stdout,
         stderr,
       });

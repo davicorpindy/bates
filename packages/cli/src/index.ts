@@ -32,6 +32,7 @@ import {
   loadProjectsRegistry,
   readBatesEnv,
   registerProject,
+  renderQrTerminalText,
   resolveDefaultBatesStateDir,
   resolveProjectLocalPaths,
   resolveProjectsRegistryPath,
@@ -90,6 +91,12 @@ import {
 } from './server-runtime.js';
 import { runServiceCommand } from './service-cli.js';
 import {
+  discoverTailscaleStatus,
+  resolveTailscaleServeNetworkOptions,
+  type TailscaleStatusInfo,
+  type TailscaleStatusProvider,
+} from './tailscale.js';
+import {
   checkForUpdates,
   formatUpdateNotice,
   resolveGlobalUpdateCachePath,
@@ -117,6 +124,7 @@ export interface CliIo {
   stderr?: ((line: string) => void) | undefined;
   stdin?: string | undefined;
   signal?: AbortSignal | undefined;
+  tailscaleDiscover?: TailscaleStatusProvider | undefined;
 }
 
 const DEFAULT_DB_REL = path.join('.bates', 'bates.db');
@@ -175,6 +183,7 @@ const HELP_TEXT = [
   '  --allow-origin <csv>     Allowed Origins: url, lan, same-host (env: BATES_ALLOWED_ORIGINS)',
   '  --trust-proxy            Trust X-Forwarded-* headers from proxy (env: BATES_TRUST_PROXY)',
   '  --require-auth-read      Require Bearer/cookie auth on /api/* reads (env: BATES_REQUIRE_AUTH_READ)',
+  '  --tailscale              Auto-configure Tailscale bind, Host allowlist, read auth & mobile QR',
 ].join('\n');
 
 function resolveVerifierOptionsFromEnv(): GitReceiptVerifierOptions | undefined {
@@ -380,6 +389,7 @@ async function runServe(
   cwd: string,
   stdout: (line: string) => void,
   signal: AbortSignal | undefined,
+  tailscaleDiscover?: TailscaleStatusProvider,
 ): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -393,6 +403,7 @@ async function runServe(
       'allow-origin': { type: 'string' },
       'trust-proxy': { type: 'boolean' },
       'require-auth-read': { type: 'boolean' },
+      tailscale: { type: 'boolean' },
       db: { type: 'string' },
       artifacts: { type: 'string' },
       'static-dir': { type: 'string' },
@@ -406,24 +417,48 @@ async function runServe(
   }
 
   const port = parsePort(values.port);
-  const host =
-    values.host?.trim() ||
-    readBatesEnv('BATES_HOST', 'BUREAUHAUS_HOST')?.trim() ||
-    DEFAULT_SERVER_HOST;
-  const allowNonLoopback =
-    values['allow-non-loopback'] ??
-    isTruthyEnv(readBatesEnv('BATES_ALLOW_NON_LOOPBACK', 'BUREAUHAUS_ALLOW_NON_LOOPBACK'));
-  const allowedHosts = parseCsvOption(
+  const envHost = readBatesEnv('BATES_HOST', 'BUREAUHAUS_HOST')?.trim();
+  const explicitAllowHost = parseCsvOption(
     values['allow-host'] ?? readBatesEnv('BATES_ALLOWED_HOSTS', 'BUREAUHAUS_ALLOWED_HOSTS'),
   );
+  const tailscaleEnabled =
+    values.tailscale ??
+    isTruthyEnv(readBatesEnv('BATES_TAILSCALE', 'BUREAUHAUS_TAILSCALE'));
+  const envRequireAuthReadRaw = readBatesEnv('BATES_REQUIRE_AUTH_READ', 'BUREAUHAUS_REQUIRE_AUTH_READ');
+  const explicitRequireAuthRead =
+    values['require-auth-read'] ??
+    (envRequireAuthReadRaw !== undefined ? isTruthyEnv(envRequireAuthReadRaw) : undefined);
+
+  let tailscaleInfo: TailscaleStatusInfo | undefined;
+  let host = values.host?.trim() || envHost || DEFAULT_SERVER_HOST;
+  let allowNonLoopback =
+    values['allow-non-loopback'] ??
+    isTruthyEnv(readBatesEnv('BATES_ALLOW_NON_LOOPBACK', 'BUREAUHAUS_ALLOW_NON_LOOPBACK'));
+  let allowedHosts = explicitAllowHost;
+  let requireAuthRead = explicitRequireAuthRead ?? false;
+  let qrHost: string | undefined;
+
+  if (tailscaleEnabled) {
+    tailscaleInfo = await (tailscaleDiscover ?? discoverTailscaleStatus)();
+    const tsOpts = resolveTailscaleServeNetworkOptions({
+      explicitHost: values.host,
+      envHost,
+      explicitAllowHost,
+      explicitRequireAuthRead,
+      tailscale: tailscaleInfo,
+    });
+    host = tsOpts.host;
+    allowNonLoopback = tsOpts.allowNonLoopback;
+    allowedHosts = tsOpts.allowedHosts;
+    requireAuthRead = tsOpts.requireAuthRead;
+    qrHost = tsOpts.qrHost;
+  }
+
   const allowedOrigins = parseCsvOption(
     values['allow-origin'] ?? readBatesEnv('BATES_ALLOWED_ORIGINS', 'BUREAUHAUS_ALLOWED_ORIGINS'),
   );
   const trustProxy =
     values['trust-proxy'] ?? isTruthyEnv(readBatesEnv('BATES_TRUST_PROXY', 'BUREAUHAUS_TRUST_PROXY'));
-  const requireAuthRead =
-    values['require-auth-read'] ??
-    isTruthyEnv(readBatesEnv('BATES_REQUIRE_AUTH_READ', 'BUREAUHAUS_REQUIRE_AUTH_READ'));
   const defaultLocal = resolveProjectLocalPaths(cwd);
   const dbPath = values.db ? path.resolve(cwd, values.db) : defaultLocal.dbPath;
   const artifactsDir = values.artifacts
@@ -545,6 +580,7 @@ async function runServe(
     pathMappings: verifierEnvOptions?.pathMappings,
     attestationSecret: verifierEnvOptions?.attestationSecret,
     remoteGit: verifierEnvOptions?.remoteGit,
+    qrHost,
     onShutdown: triggerShutdown,
   });
 
@@ -595,6 +631,14 @@ async function runServe(
       stdout(`  mcp: ${address.url}/mcp`);
       stdout(`  events: ${address.url}/api/events`);
       stdout(`  token: ${server.getToken()}`);
+      if (tailscaleInfo) {
+        const handoff = server.mintQrHandoff({ host: tailscaleInfo.primaryHost });
+        stdout(`  tailscale: http://${tailscaleInfo.primaryHost}:${String(address.port)}/`);
+        stdout(`  tailscale_ipv4: ${tailscaleInfo.ipv4}`);
+        stdout(`  allowed_hosts: ${tailscaleInfo.allowedHosts.join(',')}`);
+        stdout(`  mobile_qr_url: ${handoff.url} (single-use, expires ${handoff.expires_at})`);
+        stdout(renderQrTerminalText(handoff.url));
+      }
     }
 
     await waitForShutdownSignal(shutdownController.signal);
@@ -1402,7 +1446,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
       case 'init':
         return await runInit(rest, cwd, stdout);
       case 'serve':
-        return await runServe(rest, cwd, stdout, io.signal);
+        return await runServe(rest, cwd, stdout, io.signal, io.tailscaleDiscover);
       case 'mcp':
         return await runMcp(rest, cwd, io.signal);
       case 'export':
@@ -1426,6 +1470,7 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<number> {
           stderr,
           cliEntryPath: resolveCliEntryPath(),
           staticDir: resolveAutoStaticDir(cwd),
+          tailscaleDiscover: io.tailscaleDiscover,
         });
       case 'skills':
         return await runSkills(rest, cwd, stdout);

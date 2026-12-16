@@ -13,6 +13,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
+      '@bates/core/qr': path.resolve(packageDir, '../core/src/qr.ts'),
       '@bates/core': path.resolve(packageDir, '../core/src/index.ts'),
       '@bates/graph': path.resolve(packageDir, '../graph/src/index.ts'),
     },

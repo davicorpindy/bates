@@ -1078,6 +1078,13 @@ describe('@bates/server', () => {
   const tempDirs: string[] = [];
 
   async function createTestServer(overrides?: {
+    host?: string;
+    allowNonLoopback?: boolean;
+    allowedHosts?: ReadonlyArray<string>;
+    requireAuthRead?: boolean;
+    maxBodyBytes?: number;
+    qrHost?: string;
+    qrHandoffTtlMs?: number;
     bearerToken?: string;
     maxArtifactBytes?: number;
     keepaliveIntervalMs?: number;
@@ -1100,8 +1107,14 @@ describe('@bates/server', () => {
     const srv = createBatesServer({
       store,
       artifactsDir,
-      host: '127.0.0.1',
+      host: overrides?.host ?? '127.0.0.1',
       port: 0,
+      allowNonLoopback: overrides?.allowNonLoopback,
+      allowedHosts: overrides?.allowedHosts,
+      requireAuthRead: overrides?.requireAuthRead,
+      maxBodyBytes: overrides?.maxBodyBytes,
+      qrHost: overrides?.qrHost,
+      qrHandoffTtlMs: overrides?.qrHandoffTtlMs,
       bearerToken: overrides?.bearerToken,
       maxArtifactBytes: overrides?.maxArtifactBytes,
       keepaliveIntervalMs: overrides?.keepaliveIntervalMs ?? 5000,
@@ -1976,7 +1989,10 @@ describe('@bates/server', () => {
       });
       const baseUrl = `http://127.0.0.1:${String(port)}`;
 
-      const payloadBytes = Buffer.from('PNG_BINARY_STUB_\x00\x01\x02\xff', 'binary');
+      const payloadBytes = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.from('PNG_BINARY_STUB_\x00\x01\x02\xff', 'binary'),
+      ]);
       const expectedSha256 = crypto
         .createHash('sha256')
         .update(payloadBytes)
@@ -2014,6 +2030,9 @@ describe('@bates/server', () => {
       expect(downloadRes.status).toBe(200);
       expect(downloadRes.headers.get('content-type')).toBe('image/png');
       expect(downloadRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(downloadRes.headers.get('content-security-policy')).toBe(
+        "default-src 'none'; sandbox",
+      );
       const downloadedBytes = Buffer.from(await downloadRes.arrayBuffer());
       expect(downloadedBytes.equals(payloadBytes)).toBe(true);
 
@@ -4108,6 +4127,554 @@ describe('@bates/server', () => {
         await srv.stop();
         await sqliteStore.close();
       }
+    });
+  });
+
+  describe('Phase 5a: Magic-Byte Image Validation, Cross-Board SSE Inbox, Tray Close & Single-Use QR Handoff', () => {
+    it('enforces magic-byte raster image validation (PNG/JPEG/GIF/WebP pass, SVG/spoof/mismatched ext/>10MiB fail), preserves non-images, and serves CSP sandbox', async () => {
+      const { port, token } = await createTestServer({
+        maxBodyBytes: 20 * 1024 * 1024,
+      });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      };
+
+      const validSamples: Array<{
+        mime: string;
+        label: string;
+        bytes: Buffer;
+      }> = [
+        {
+          mime: 'image/png',
+          label: 'shot.png',
+          bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+        },
+        {
+          mime: 'image/jpeg',
+          label: 'photo.jpg',
+          bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+        },
+        {
+          mime: 'image/gif',
+          label: 'anim.gif',
+          bytes: Buffer.from('GIF89a\x01\x00\x01\x00', 'binary'),
+        },
+        {
+          mime: 'image/webp',
+          label: 'pic.webp',
+          bytes: Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'binary'),
+        },
+      ];
+
+      for (const sample of validSamples) {
+        const res = await fetch(`${baseUrl}/api/artifacts`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            card_id: 'card_0001',
+            agent_id: 'operator',
+            kind: 'image',
+            mime_type: sample.mime,
+            label: sample.label,
+            content_base64: sample.bytes.toString('base64'),
+          }),
+        });
+        expect(res.status).toBe(201);
+        const body = (await res.json()) as { artifact: Artifact };
+        expect(body.artifact.mime_type).toBe(sample.mime);
+
+        const getRes = await fetch(
+          `${baseUrl}/api/artifacts/${encodeURIComponent(body.artifact.id)}`,
+        );
+        expect(getRes.status).toBe(200);
+        expect(getRes.headers.get('content-security-policy')).toBe(
+          "default-src 'none'; sandbox",
+        );
+        expect(getRes.headers.get('x-content-type-options')).toBe('nosniff');
+      }
+
+      // List card artifacts
+      const listRes = await fetch(`${baseUrl}/api/cards/card_0001/artifacts`);
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as { artifacts: Artifact[] };
+      expect(listJson.artifacts.length).toBe(4);
+
+      // Non-image text/diff log remains accepted
+      const logRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'agent-ci',
+          kind: 'diff',
+          mime_type: 'text/plain',
+          label: 'patch.diff',
+          content_base64: Buffer.from('diff --git a/a b/a\n', 'utf8').toString('base64'),
+        }),
+      });
+      expect(logRes.status).toBe(201);
+
+      // SVG rejected (by mime, by .svg extension, and by XML/SVG content)
+      const svgMimeRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'operator',
+          kind: 'image',
+          mime_type: 'image/svg+xml',
+          label: 'xss.svg',
+          content_base64: Buffer.from('<svg onload="alert(1)"></svg>', 'utf8').toString(
+            'base64',
+          ),
+        }),
+      });
+      expect(svgMimeRes.status).toBe(415);
+
+      const svgDisguisedRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'operator',
+          kind: 'file',
+          mime_type: 'text/plain',
+          label: 'innocent.txt',
+          content_base64: Buffer.from('<?xml version="1.0"?><svg></svg>', 'utf8').toString(
+            'base64',
+          ),
+        }),
+      });
+      expect(svgDisguisedRes.status).toBe(415);
+
+      // Spoofed PNG magic bytes rejected
+      const spoofRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'operator',
+          kind: 'image',
+          mime_type: 'image/png',
+          label: 'fake.png',
+          content_base64: Buffer.from('NOT_A_PNG_FILE', 'utf8').toString('base64'),
+        }),
+      });
+      expect(spoofRes.status).toBe(415);
+
+      // Mismatched extension (.jpg with PNG bytes) rejected
+      const mismatchExtRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'operator',
+          kind: 'image',
+          mime_type: 'image/png',
+          label: 'wrong.jpg',
+          content_base64: Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00,
+          ]).toString('base64'),
+        }),
+      });
+      expect(mismatchExtRes.status).toBe(415);
+
+      // >10 MiB image rejected
+      const hugePng = Buffer.alloc(10 * 1024 * 1024 + 16, 0);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(hugePng, 0);
+      const hugeRes = await fetch(`${baseUrl}/api/artifacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          card_id: 'card_0001',
+          agent_id: 'operator',
+          kind: 'image',
+          mime_type: 'image/png',
+          label: 'huge.png',
+          content_base64: hugePng.toString('base64'),
+        }),
+      });
+      expect(hugeRes.status).toBe(400);
+    });
+
+    it('aggregates cross-board GET /api/inbox, streams /api/inbox/events + /api/events?scope=all, and closes tray board without deleting DB', async () => {
+      const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bates-inbox-'));
+      tempDirs.push(rootDir);
+      const regPath = path.join(rootDir, 'projects.json');
+      const repoA = path.join(rootDir, 'alpha');
+      const repoB = path.join(rootDir, 'beta');
+      await fs.mkdir(path.join(repoA, '.bates'), { recursive: true });
+      await fs.mkdir(path.join(repoB, '.bates'), { recursive: true });
+      const dbPathA = path.join(repoA, '.bates', 'bates.db');
+      const artifactsA = path.join(repoA, '.bates', 'artifacts');
+
+      const storeA = new SqliteStore(dbPathA, {
+        dag_engine: new DefaultDagEngine(),
+        receipt_verifier: new GitReceiptVerifier(),
+      });
+      await storeA.upsertBoardMeta({ id: 'default', name: 'Alpha Board' }, {
+        actor_type: 'user',
+        actor_id: 'local-operator',
+      });
+      await storeA.createCard(
+        { id: 'a_rev', title: 'Alpha review card', column: 'review' },
+        { actor_type: 'user', actor_id: 'local-operator' },
+      );
+
+      const srv = createBatesServer({
+        store: storeA,
+        artifactsDir: artifactsA,
+        bearerToken: 'test-inbox-token',
+        enableProjectRegistry: true,
+        projectsRegistryPath: regPath,
+        defaultRepoPath: repoA,
+        defaultDbPath: dbPathA,
+        defaultProjectName: 'Alpha Board',
+        walPollIntervalMs: 40,
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+      const authHeaders = {
+        Authorization: 'Bearer test-inbox-token',
+        'Content-Type': 'application/json',
+      };
+
+      try {
+        // Register second project Beta Board
+        const addBRes = await fetch(`${addr.url}/api/projects`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ repo_path: repoB, name: 'Beta Board', activate: false }),
+        });
+        expect(addBRes.status).toBe(201);
+        const addedB = (await addBRes.json()) as { project: { id: string; db_path: string } };
+
+        // Create proposal + ask question on Beta Board while Alpha remains active
+        const propB = await fetch(
+          `${addr.url}/api/proposals?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ id: 'b_prop', title: 'Beta proposal' }),
+          },
+        );
+        expect(propB.status).toBe(201);
+
+        const cardBAsk = await fetch(
+          `${addr.url}/api/cards?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ id: 'b_ask', title: 'Beta question card', column: 'in_progress' }),
+          },
+        );
+        expect(cardBAsk.status).toBe(201);
+        const askRes = await fetch(
+          `${addr.url}/api/cards/b_ask/ask?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ question: 'Use PNG or WebP?' }),
+          },
+        );
+        expect(askRes.status).toBe(200);
+
+        // GET /api/inbox returns all open attention items pinned with waiting_for_human first
+        const inboxRes = await fetch(`${addr.url}/api/inbox`);
+        expect(inboxRes.status).toBe(200);
+        const inboxBody = (await inboxRes.json()) as {
+          items: Array<{
+            project_id: string;
+            project_name: string;
+            card_id: string;
+            attention_type: string;
+            question_text: string | null;
+          }>;
+          counts: { total: number; waiting_for_human: number; review: number; proposed: number };
+        };
+        expect(inboxBody.counts).toEqual({
+          total: 3,
+          waiting_for_human: 1,
+          review: 1,
+          proposed: 1,
+        });
+        expect(inboxBody.items[0]?.attention_type).toBe('waiting_for_human');
+        expect(inboxBody.items[0]?.card_id).toBe('b_ask');
+        expect(inboxBody.items[0]?.project_name).toBe('Beta Board');
+        expect(inboxBody.items[0]?.question_text).toBe('Use PNG or WebP?');
+        expect(inboxBody.items[1]?.attention_type).toBe('review');
+        expect(inboxBody.items[2]?.attention_type).toBe('proposed');
+
+        // Subscribe to /api/inbox/events AND /api/events?scope=all
+        const abortInbox = new AbortController();
+        const abortScopeAll = new AbortController();
+        const inboxSseRes = await fetch(`${addr.url}/api/inbox/events`, {
+          signal: abortInbox.signal,
+        });
+        const scopeAllSseRes = await fetch(`${addr.url}/api/events?scope=all`, {
+          signal: abortScopeAll.signal,
+        });
+        expect(inboxSseRes.status).toBe(200);
+        expect(scopeAllSseRes.status).toBe(200);
+
+        const inboxReader = inboxSseRes.body!.getReader();
+        const scopeReader = scopeAllSseRes.body!.getReader();
+        const decoder = new TextDecoder();
+
+        // Trigger proposal_created, task_started, task_finished, agent_asked on Beta Board
+        await fetch(
+          `${addr.url}/api/proposals?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ id: 'b_live', title: 'Live cross-board card' }),
+          },
+        );
+        await fetch(
+          `${addr.url}/api/cards/b_live/approve?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ expected_version: 1 }),
+          },
+        );
+        await fetch(
+          `${addr.url}/api/cards/b_live?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'PATCH',
+            headers: authHeaders,
+            body: JSON.stringify({ expected_version: 2, column: 'in_progress' }),
+          },
+        );
+        await fetch(
+          `${addr.url}/api/cards/b_live/ask?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ question: 'Confirm cross-board toast?' }),
+          },
+        );
+        await fetch(
+          `${addr.url}/api/cards/b_live?project=${encodeURIComponent(addedB.project.id)}`,
+          {
+            method: 'PATCH',
+            headers: authHeaders,
+            body: JSON.stringify({ expected_version: 4, column: 'review' }),
+          },
+        );
+
+        const readEventsUntil = async (
+          reader: ReadableStreamDefaultReader<Uint8Array>,
+          expectedNames: string[],
+        ): Promise<SseFrame[]> => {
+          let buf = '';
+          const collected: SseFrame[] = [];
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const frames = parseSseFrames(buf);
+            for (const f of frames) {
+              if (!collected.some((x) => x.event === f.event && x.data === f.data)) {
+                collected.push(f);
+              }
+            }
+            if (expectedNames.every((name) => collected.some((f) => f.event === name))) {
+              break;
+            }
+          }
+          return collected;
+        };
+
+        const inboxFrames = await readEventsUntil(inboxReader, [
+          'proposal_created',
+          'task_started',
+          'agent_asked',
+          'task_finished',
+        ]);
+        const scopeFrames = await readEventsUntil(scopeReader, [
+          'proposal_created',
+          'agent_asked',
+        ]);
+        abortInbox.abort();
+        abortScopeAll.abort();
+
+        const askedFrame = inboxFrames.find((f) => f.event === 'agent_asked');
+        expect(askedFrame).toBeDefined();
+        const askedPayload = JSON.parse(askedFrame!.data) as {
+          project_id: string;
+          project_name: string;
+          card_id: string;
+          question_text: string;
+        };
+        expect(askedPayload.project_id).toBe(addedB.project.id);
+        expect(askedPayload.project_name).toBe('Beta Board');
+        expect(askedPayload.card_id).toBe('b_live');
+        expect(askedPayload.question_text).toBe('Confirm cross-board toast?');
+        expect(scopeFrames.some((f) => f.event === 'agent_asked')).toBe(true);
+
+        // Tray close unregisters Beta Board without deleting its DB file
+        const closeRes = await fetch(
+          `${addr.url}/api/projects/${encodeURIComponent(addedB.project.id)}/close`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+          },
+        );
+        expect(closeRes.status).toBe(200);
+        const closeJson = (await closeRes.json()) as {
+          closed_project: { id: string };
+          db_preserved: boolean;
+          registry: { projects: Array<{ id: string }> };
+        };
+        expect(closeJson.closed_project.id).toBe(addedB.project.id);
+        expect(closeJson.db_preserved).toBe(true);
+        expect(closeJson.registry.projects.some((p) => p.id === addedB.project.id)).toBe(
+          false,
+        );
+        const betaDbStat = await fs.stat(addedB.project.db_path);
+        expect(betaDbStat.isFile()).toBe(true);
+      } finally {
+        await srv.stop();
+        await storeA.close();
+      }
+    });
+
+    it('mints single-use QR handoff codes, sets HttpOnly SameSite=Lax Path=/ session cookie, rejects replay/expiry, and enforces BATES_ALLOWED_HOSTS', async () => {
+      const { port, token } = await createTestServer({
+        host: '0.0.0.0',
+        allowNonLoopback: true,
+        allowedHosts: ['100.64.9.9', 'bates.tailnet.ts.net'],
+        requireAuthRead: true,
+        qrHost: 'bates.tailnet.ts.net',
+        qrHandoffTtlMs: 250,
+      });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+      // Unauthenticated mint rejected
+      const unauthMint = await fetch(`${baseUrl}/api/auth/qr-handoff`, {
+        method: 'POST',
+      });
+      expect(unauthMint.status).toBe(401);
+
+      // Remote/non-loopback Host header rejected on mint
+      const remoteMint = await sendRawRequest({
+        port,
+        method: 'POST',
+        path: '/api/auth/qr-handoff',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Host: `bates.tailnet.ts.net:${String(port)}`,
+        },
+      });
+      expect(remoteMint.statusCode).toBe(403);
+
+      // Local authenticated operator mint succeeds and never leaks bearer token
+      const mintRes = await fetch(`${baseUrl}/api/auth/qr-handoff`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+      });
+      expect(mintRes.status).toBe(200);
+      const minted = (await mintRes.json()) as {
+        url: string;
+        expires_at: string;
+        host: string;
+      };
+      expect(minted.host).toBe('bates.tailnet.ts.net');
+      expect(minted.url).toContain(`http://bates.tailnet.ts.net:${String(port)}/auth/qr?code=`);
+      expect(minted.url).not.toContain(token);
+
+      const parsedUrl = new URL(minted.url);
+      const codeParam = parsedUrl.searchParams.get('code')!;
+      expect(codeParam.length).toBeGreaterThan(20);
+
+      // Forbidden Host header still blocked by BATES_ALLOWED_HOSTS
+      const evilHostRes = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: `/auth/qr?code=${encodeURIComponent(codeParam)}`,
+        headers: { Host: `evil.attacker.com:${String(port)}` },
+      });
+      expect(evilHostRes.statusCode).toBe(403);
+
+      // Valid Tailscale Host exchanges single-use code for HttpOnly session cookie & redirects to /
+      const redeemRes = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: `/auth/qr?code=${encodeURIComponent(codeParam)}`,
+        headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
+      });
+      expect(redeemRes.statusCode).toBe(302);
+      expect(redeemRes.headers.location).toBe('/');
+      const rawSetCookie = redeemRes.headers['set-cookie'];
+      const setCookie = Array.isArray(rawSetCookie) ? (rawSetCookie[0] ?? '') : (rawSetCookie ?? '');
+      expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).toContain('SameSite=Lax');
+      expect(setCookie).toContain('Path=/');
+      expect(setCookie).not.toContain(token);
+
+      // Cookie grants read access under requireAuthRead while raw unauth read is 401
+      const cookiePair = setCookie.split(';')[0]!;
+      const unauthRead = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: '/api/board',
+        headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
+      });
+      expect(unauthRead.statusCode).toBe(401);
+
+      const authedRead = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: '/api/board',
+        headers: {
+          Host: `bates.tailnet.ts.net:${String(port)}`,
+          Cookie: cookiePair,
+        },
+      });
+      expect(authedRead.statusCode).toBe(200);
+
+      // Replay rejected with 410
+      const replayRes = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: `/auth/qr?code=${encodeURIComponent(codeParam)}`,
+        headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
+      });
+      expect(replayRes.statusCode).toBe(410);
+
+      // Unknown code rejected with 401
+      const bogusRes = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: '/auth/qr?code=bogus_invalid_code',
+        headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
+      });
+      expect(bogusRes.statusCode).toBe(401);
+
+      // Expired code rejected with 410
+      const mintExpireRes = await fetch(`${baseUrl}/api/auth/qr-handoff`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const mintedExpire = (await mintExpireRes.json()) as { url: string };
+      const expireCode = new URL(mintedExpire.url).searchParams.get('code')!;
+      await new Promise((r) => setTimeout(r, 300));
+      const expiredRes = await sendRawRequest({
+        port,
+        method: 'GET',
+        path: `/auth/qr?code=${encodeURIComponent(expireCode)}`,
+        headers: { Host: `bates.tailnet.ts.net:${String(port)}` },
+      });
+      expect(expiredRes.statusCode).toBe(410);
     });
   });
 });

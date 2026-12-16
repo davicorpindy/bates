@@ -18,9 +18,12 @@ import {
   translateHostToContainerPath,
   unregisterProject,
   type ActorContext,
+  type CardColumn,
   type ColumnCounts,
+  type EventRecord,
   type GitReceiptVerifierOptions,
   type PathMapping,
+  type Priority,
   type ProjectEntry,
   type ProjectsRegistry,
   type RemoteGitConfig,
@@ -34,7 +37,12 @@ import {
   syncHarnessInstructionFiles,
 } from '@bates/policy';
 import { ArtifactStorage } from './artifacts.js';
-import { SseHub } from './sse.js';
+import {
+  DEFAULT_SSE_KEEPALIVE_MS,
+  SseHub,
+  formatSseCustomEvent,
+  formatSseHelloEvent,
+} from './sse.js';
 
 export const DEFAULT_WAL_POLL_INTERVAL_MS = 400;
 export const DEFAULT_LEASE_SWEEP_INTERVAL_MS = 30_000;
@@ -130,6 +138,133 @@ export interface DiscoveredWorkspaceCandidate {
 export interface WorkspaceDiscoveryResult {
   roots: string[];
   candidates: DiscoveredWorkspaceCandidate[];
+}
+
+export type InboxAttentionType = 'waiting_for_human' | 'review' | 'proposed';
+
+export interface InboxItem {
+  project_id: string;
+  project_name: string;
+  card_id: string;
+  display_id: string | null;
+  title: string;
+  column: CardColumn;
+  priority: Priority;
+  attention_type: InboxAttentionType;
+  question_text: string | null;
+  asked_at: string | null;
+  asked_by: string | null;
+  started_by: string | null;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface InboxResponse {
+  items: InboxItem[];
+  counts: {
+    total: number;
+    waiting_for_human: number;
+    review: number;
+    proposed: number;
+  };
+  projects_scanned: number;
+}
+
+export interface CloseProjectResult {
+  closed_project: ProjectEntry;
+  active_project_id: string | null;
+  db_preserved: boolean;
+  registry: ProjectsRegistry;
+}
+
+export type CrossBoardInboxEventName =
+  | 'proposal_created'
+  | 'task_started'
+  | 'task_finished'
+  | 'agent_asked';
+
+export interface CrossBoardInboxEventPayload {
+  kind: CrossBoardInboxEventName | string;
+  project_id: string;
+  project_name: string;
+  card_id: string;
+  display_id: string | null;
+  title: string | null;
+  column: string | null;
+  question_text: string | null;
+  started_by: string | null;
+  actor_id: string;
+  event_type: string;
+  seq: number;
+  created_at: string;
+  event: EventRecord;
+}
+
+interface CrossBoardSseClient {
+  res: ServerResponse;
+  closed: boolean;
+}
+
+function safeParseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStringField(
+  obj: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  if (!obj) return null;
+  const val = obj[key];
+  return typeof val === 'string' && val.length > 0 ? val : null;
+}
+
+function classifyCrossBoardEvent(
+  event: EventRecord,
+  afterObj: Record<string, unknown> | null,
+  beforeObj: Record<string, unknown> | null,
+): CrossBoardInboxEventName | null {
+  const afterCol = readStringField(afterObj, 'column');
+  const beforeCol = readStringField(beforeObj, 'column');
+
+  if (event.event_type === 'card.asked') {
+    return 'agent_asked';
+  }
+  if (
+    event.event_type === 'proposal.proposed' ||
+    event.event_type === 'card.proposed' ||
+    (event.event_type === 'card.created' && afterCol === 'backlog')
+  ) {
+    return 'proposal_created';
+  }
+  if (
+    event.event_type === 'card.claimed' ||
+    ((event.event_type === 'card.moved' || event.event_type === 'card.updated') &&
+      afterCol === 'in_progress' &&
+      beforeCol !== 'in_progress')
+  ) {
+    return 'task_started';
+  }
+  if (
+    event.event_type === 'card.review_requested' ||
+    event.event_type === 'card.completed' ||
+    ((event.event_type === 'card.moved' || event.event_type === 'card.updated') &&
+      (afterCol === 'review' || afterCol === 'done') &&
+      beforeCol !== afterCol)
+  ) {
+    return 'task_finished';
+  }
+  return null;
 }
 
 export const DEFAULT_WORKSPACES_ROOT = '/workspaces' as const;
@@ -471,6 +606,8 @@ export class ProjectStoreManager {
   private registryPolling = false;
   private leaseSweepTimer: NodeJS.Timeout | null = null;
   private leaseSweeping = false;
+  private readonly crossBoardClients = new Set<CrossBoardSseClient>();
+  private crossBoardKeepaliveTimer: NodeJS.Timeout | null = null;
   private closed = false;
 
   constructor(options: ProjectStoreManagerOptions) {
@@ -550,13 +687,109 @@ export class ProjectStoreManager {
     this.lastActiveProjectId = sig.activeProjectId;
   }
 
+  private hasCrossBoardSseClients(): boolean {
+    return this.crossBoardClients.size > 0;
+  }
+
   private hasAnySseClients(): boolean {
+    if (this.crossBoardClients.size > 0) {
+      return true;
+    }
     for (const ctx of this.openedContexts.values()) {
       if (ctx.sseHub.getClientCount() > 0) {
         return true;
       }
     }
     return false;
+  }
+
+  private removeCrossBoardClient(client: CrossBoardSseClient): void {
+    if (client.closed) {
+      return;
+    }
+    client.closed = true;
+    this.crossBoardClients.delete(client);
+    if (this.crossBoardClients.size === 0 && this.crossBoardKeepaliveTimer !== null) {
+      clearInterval(this.crossBoardKeepaliveTimer);
+      this.crossBoardKeepaliveTimer = null;
+    }
+  }
+
+  private writeCrossBoardFrame(client: CrossBoardSseClient, frame: string): boolean {
+    if (client.closed || client.res.writableEnded || client.res.destroyed) {
+      this.removeCrossBoardClient(client);
+      return false;
+    }
+    try {
+      client.res.write(frame);
+      return true;
+    } catch {
+      this.removeCrossBoardClient(client);
+      return false;
+    }
+  }
+
+  private broadcastCrossBoardFrame(eventType: string, payload: unknown): void {
+    if (this.closed || this.crossBoardClients.size === 0) {
+      return;
+    }
+    const frame = formatSseCustomEvent(eventType, payload);
+    for (const client of this.crossBoardClients) {
+      this.writeCrossBoardFrame(client, frame);
+    }
+  }
+
+  private broadcastCrossBoardEvent(ctx: ProjectContext, event: EventRecord): void {
+    if (this.closed || this.crossBoardClients.size === 0) {
+      return;
+    }
+    const afterObj = safeParseJsonObject(event.after_json);
+    const beforeObj = safeParseJsonObject(event.before_json);
+    const payloadObj = safeParseJsonObject(event.payload_json);
+
+    const semanticName = classifyCrossBoardEvent(event, afterObj, beforeObj);
+    const cardId =
+      readStringField(afterObj, 'id') ??
+      readStringField(payloadObj, 'card_id') ??
+      event.entity_id;
+    const payload: CrossBoardInboxEventPayload = {
+      kind: semanticName ?? event.event_type,
+      project_id: ctx.id,
+      project_name: ctx.name,
+      card_id: cardId,
+      display_id:
+        readStringField(afterObj, 'display_id') ??
+        readStringField(payloadObj, 'display_id'),
+      title:
+        readStringField(afterObj, 'title') ??
+        readStringField(payloadObj, 'title'),
+      column:
+        readStringField(afterObj, 'column') ??
+        readStringField(payloadObj, 'column'),
+      question_text:
+        readStringField(afterObj, 'question_text') ??
+        readStringField(payloadObj, 'question_text') ??
+        readStringField(payloadObj, 'question'),
+      started_by:
+        readStringField(afterObj, 'started_by') ??
+        readStringField(payloadObj, 'started_by'),
+      actor_id: event.actor_id,
+      event_type: event.event_type,
+      seq: event.seq,
+      created_at: event.created_at,
+      event,
+    };
+
+    if (semanticName !== null) {
+      this.broadcastCrossBoardFrame(semanticName, payload);
+    }
+    if (
+      event.entity_type === 'card' ||
+      event.entity_type === 'task_note' ||
+      event.event_type.startsWith('proposal.')
+    ) {
+      this.broadcastCrossBoardFrame('inbox.update', payload);
+    }
   }
 
   private broadcastRegistryEvent(
@@ -576,6 +809,7 @@ export class ProjectStoreManager {
       seenHubs.add(ctx.sseHub);
       ctx.sseHub.broadcastCustomEvent(eventType, enrichedPayload);
     }
+    this.broadcastCrossBoardFrame(eventType, enrichedPayload);
   }
 
   private startRegistryWatcher(): void {
@@ -685,6 +919,7 @@ export class ProjectStoreManager {
         ) {
           tailerState.lastSeenEventSeq = event.seq;
         }
+        this.broadcastCrossBoardEvent(ctx, event);
       },
     });
     const artifacts = new ArtifactStorage(params.artifactsDir, {
@@ -769,7 +1004,7 @@ export class ProjectStoreManager {
     if (state.stopped || state.polling) {
       return;
     }
-    if (ctx.sseHub.getClientCount() <= 0) {
+    if (ctx.sseHub.getClientCount() <= 0 && !this.hasCrossBoardSseClients()) {
       return;
     }
     state.polling = true;
@@ -778,7 +1013,7 @@ export class ProjectStoreManager {
         await state.initPromise;
         state.initPromise = null;
       }
-      if (state.stopped || ctx.sseHub.getClientCount() <= 0) {
+      if (state.stopped || (ctx.sseHub.getClientCount() <= 0 && !this.hasCrossBoardSseClients())) {
         return;
       }
       if (state.lastSeenEventSeq === null) {
@@ -1508,6 +1743,245 @@ export class ProjectStoreManager {
     return nextRegistry;
   }
 
+  private async ensureAllRegisteredContextsOpen(): Promise<void> {
+    if (!this.useRegistry || this.closed) {
+      return;
+    }
+    const registry = await this.loadSyncedRegistry();
+    for (const entry of registry.projects) {
+      if (this.closed) {
+        return;
+      }
+      if (this.openedContexts.has(entry.id) || this.matchesDefaultEntry(entry)) {
+        if (!this.openedContexts.has(entry.id)) {
+          this.openedContexts.set(entry.id, this.defaultContext);
+        }
+        continue;
+      }
+      if (entry.db_path.length > 0 && fsSync.existsSync(entry.db_path)) {
+        await this.getOrOpenContext(entry).catch(() => undefined);
+      }
+    }
+  }
+
+  async handleCrossBoardSseConnection(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (this.closed) {
+      res.statusCode = 503;
+      res.end();
+      return;
+    }
+
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    const client: CrossBoardSseClient = { res, closed: false };
+    this.crossBoardClients.add(client);
+
+    const effectiveKeepalive = this.keepaliveIntervalMs ?? DEFAULT_SSE_KEEPALIVE_MS;
+    if (this.crossBoardKeepaliveTimer === null && effectiveKeepalive > 0) {
+      this.crossBoardKeepaliveTimer = setInterval(() => {
+        for (const c of this.crossBoardClients) {
+          this.writeCrossBoardFrame(c, ': keepalive\n\n');
+        }
+      }, effectiveKeepalive);
+      this.crossBoardKeepaliveTimer.unref();
+    }
+
+    const onDisconnect = () => {
+      this.removeCrossBoardClient(client);
+    };
+    req.on('close', onDisconnect);
+    res.on('close', onDisconnect);
+    res.on('error', onDisconnect);
+
+    if (!this.writeCrossBoardFrame(client, ': connected\n\n')) {
+      return;
+    }
+
+    if (this.serverVersion && this.serverVersion.length > 0) {
+      if (
+        !this.writeCrossBoardFrame(
+          client,
+          formatSseHelloEvent(this.serverVersion, this.uiBuildId),
+        )
+      ) {
+        return;
+      }
+    }
+
+    void this.ensureAllRegisteredContextsOpen();
+  }
+
+  async getInboxSummary(): Promise<InboxResponse> {
+    const contextsToScan: Array<{ id: string; name: string; store: Store; transient: boolean }> = [];
+
+    if (!this.useRegistry) {
+      contextsToScan.push({
+        id: this.defaultContext.id,
+        name: this.defaultContext.name,
+        store: this.defaultContext.store,
+        transient: false,
+      });
+    } else {
+      const registry = await this.loadSyncedRegistry();
+      for (const entry of registry.projects) {
+        const openCtx =
+          this.openedContexts.get(entry.id) ??
+          (this.matchesDefaultEntry(entry) ? this.defaultContext : undefined);
+        if (openCtx !== undefined) {
+          contextsToScan.push({
+            id: entry.id,
+            name: entry.name,
+            store: openCtx.store,
+            transient: false,
+          });
+        } else if (entry.db_path.length > 0 && fsSync.existsSync(entry.db_path)) {
+          const transientStore = openSqliteProjectStore(entry.db_path, this.verifierOptions);
+          contextsToScan.push({
+            id: entry.id,
+            name: entry.name,
+            store: transientStore,
+            transient: true,
+          });
+        }
+      }
+    }
+
+    const items: InboxItem[] = [];
+    let waitingCount = 0;
+    let reviewCount = 0;
+    let proposedCount = 0;
+
+    try {
+      for (const target of contextsToScan) {
+        const cards = await target.store.listCards();
+        for (const card of cards) {
+          if (card.column === 'done' || card.column === 'archived') {
+            continue;
+          }
+          let attentionType: InboxAttentionType | null = null;
+          if (card.waiting_for_human) {
+            attentionType = 'waiting_for_human';
+            waitingCount += 1;
+          } else if (card.column === 'review') {
+            attentionType = 'review';
+            reviewCount += 1;
+          } else if (card.column === 'backlog') {
+            attentionType = 'proposed';
+            proposedCount += 1;
+          }
+          if (attentionType === null) {
+            continue;
+          }
+          items.push({
+            project_id: target.id,
+            project_name: target.name,
+            card_id: card.id,
+            display_id: card.display_id ?? null,
+            title: card.title,
+            column: card.column,
+            priority: card.priority,
+            attention_type: attentionType,
+            question_text: card.question_text ?? null,
+            asked_at: card.asked_at ?? null,
+            asked_by: card.asked_by ?? null,
+            started_by: card.started_by ?? null,
+            updated_at: card.updated_at,
+            created_at: card.created_at,
+          });
+        }
+      }
+    } finally {
+      await Promise.allSettled(
+        contextsToScan.filter((t) => t.transient).map((t) => t.store.close()),
+      );
+    }
+
+    const attentionOrder: Readonly<Record<InboxAttentionType, number>> = {
+      waiting_for_human: 0,
+      review: 1,
+      proposed: 2,
+    };
+    items.sort((a, b) => {
+      const tierDiff = attentionOrder[a.attention_type] - attentionOrder[b.attention_type];
+      if (tierDiff !== 0) {
+        return tierDiff;
+      }
+      const aTime = a.asked_at ?? a.updated_at;
+      const bTime = b.asked_at ?? b.updated_at;
+      return bTime.localeCompare(aTime);
+    });
+
+    return {
+      items,
+      counts: {
+        total: items.length,
+        waiting_for_human: waitingCount,
+        review: reviewCount,
+        proposed: proposedCount,
+      },
+      projects_scanned: contextsToScan.length,
+    };
+  }
+
+  async closeProject(projectId: string): Promise<CloseProjectResult> {
+    if (!this.useRegistry) {
+      throw errors.validation(
+        'Multi-project registry is disabled on this server instance',
+      );
+    }
+
+    const normalizedId = normalizeOptional(projectId);
+    if (normalizedId === undefined) {
+      throw errors.validation('project_id must be a non-empty string');
+    }
+
+    const current = await this.loadSyncedRegistry();
+    const matched = current.projects.find((entry) => entry.id === normalizedId);
+    if (!matched) {
+      throw errors.notFound(`Project "${normalizedId}" is not registered`, {
+        project_id: normalizedId,
+      });
+    }
+
+    const nextRegistry = await unregisterProject(
+      normalizedId,
+      this.projectsRegistryPath,
+    );
+
+    const ctx = this.openedContexts.get(normalizedId);
+    if (ctx !== undefined) {
+      this.openedContexts.delete(normalizedId);
+      if (ctx.ownsStore) {
+        this.stopWalTailer(ctx);
+        ctx.sseHub.close();
+        await ctx.store.close();
+      }
+    }
+
+    this.recordRegistryState(nextRegistry);
+    this.broadcastRegistryEvent('projects.changed', {
+      active_project_id: nextRegistry.active_project_id,
+      removed_project_id: normalizedId,
+      projects: nextRegistry.projects,
+      source: 'api',
+    });
+
+    return {
+      closed_project: matched,
+      active_project_id: nextRegistry.active_project_id,
+      db_preserved: matched.db_path.length > 0 && fsSync.existsSync(matched.db_path),
+      registry: nextRegistry,
+    };
+  }
+
   private startLeaseSweeper(): void {
     this.leaseSweepTimer = setInterval(() => {
       void this.sweepOpenProjectLeases();
@@ -1579,6 +2053,21 @@ export class ProjectStoreManager {
       clearInterval(this.leaseSweepTimer);
       this.leaseSweepTimer = null;
     }
+    if (this.crossBoardKeepaliveTimer !== null) {
+      clearInterval(this.crossBoardKeepaliveTimer);
+      this.crossBoardKeepaliveTimer = null;
+    }
+    for (const client of Array.from(this.crossBoardClients)) {
+      client.closed = true;
+      if (!client.res.writableEnded && !client.res.destroyed) {
+        try {
+          client.res.end();
+        } catch {
+          // Ignore close write errors
+        }
+      }
+    }
+    this.crossBoardClients.clear();
 
     const seenHubs = new Set<SseHub>();
     const storesToClose: Store[] = [];

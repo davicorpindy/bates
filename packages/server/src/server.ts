@@ -7,11 +7,13 @@ import http, {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import {
   ActorContextSchema,
   AgentRoleSchema,
+  BatesError,
   BoardSnapshotInputSchema,
   CardColumnSchema,
   CommentKindSchema,
@@ -76,6 +78,7 @@ import {
   formatSessionCookieHeader,
   generateBearerToken,
   injectLocalAuthBootstrapMeta,
+  isLanOrPrivateHostname,
   isLoopbackBindHost,
   isLoopbackRemoteAddress,
   requiresBearerAuth,
@@ -140,12 +143,21 @@ export interface BatesServerOptions {
   workspaceRoots?: string[] | undefined;
   attestationSecret?: string | undefined;
   remoteGit?: RemoteGitConfig | undefined;
+  qrHost?: string | undefined;
+  qrProtocol?: 'http' | 'https' | undefined;
+  qrHandoffTtlMs?: number | undefined;
 }
 
 export interface BatesServerAddress {
   host: string;
   port: number;
   url: string;
+}
+
+export interface QrHandoffResult {
+  url: string;
+  expires_at: string;
+  host: string;
 }
 
 export interface BatesServer {
@@ -155,6 +167,12 @@ export interface BatesServer {
   stop(): Promise<void>;
   broadcastEvent(event: EventRecord): void;
   broadcastCustomEvent(eventType: string, payload: unknown): void;
+  mintQrHandoff(overrides?: {
+    host?: string | undefined;
+    port?: number | undefined;
+    protocol?: 'http' | 'https' | undefined;
+    ttlSeconds?: number | undefined;
+  }): QrHandoffResult;
   getPort(): number | null;
   getToken(): string;
 }
@@ -448,6 +466,47 @@ const RenameProjectBodySchema = z.object({
 const RetireAgentBodySchema = z.object({
   actor: ActorContextSchema.optional(),
 });
+
+const QrHandoffBodySchema = z.object({
+  host: z.string().trim().min(1).max(253).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  protocol: z.enum(['http', 'https']).optional(),
+  ttl_seconds: z.number().int().min(10).max(900).optional(),
+});
+
+const DEFAULT_QR_HANDOFF_TTL_MS = 5 * 60 * 1000;
+const MAX_PENDING_QR_HANDOFFS = 1000;
+
+function isTailscaleIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  return parts.length === 4 && parts[0] === 100 && (parts[1] ?? -1) >= 64 && (parts[1] ?? -1) <= 127;
+}
+
+function discoverBestNetworkIpv4(): string | null {
+  try {
+    const interfaces = os.networkInterfaces();
+    let fallbackLan: string | null = null;
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (entry.family !== 'IPv4' || entry.internal) continue;
+        if (isTailscaleIpv4(entry.address)) {
+          return entry.address;
+        }
+        if (fallbackLan === null && isLanOrPrivateHostname(entry.address)) {
+          fallbackLan = entry.address;
+        }
+      }
+    }
+    return fallbackLan;
+  } catch {
+    return null;
+  }
+}
+
+function formatHostForUrl(host: string): string {
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+}
 
 function computeCompiledPreview(
   activeDecisions: ReadonlyArray<Decision>,
@@ -1092,6 +1151,115 @@ export function createBatesServer(
   let boundPort: number | null = null;
   let started = false;
   let shutdownTriggered = false;
+  const qrHandoffs = new Map<string, { expiresAtMs: number; consumed: boolean }>();
+
+  const pruneQrHandoffs = (nowMs: number) => {
+    for (const [key, entry] of qrHandoffs) {
+      if (entry.expiresAtMs <= nowMs) {
+        qrHandoffs.delete(key);
+      }
+    }
+    while (qrHandoffs.size >= MAX_PENDING_QR_HANDOFFS) {
+      const oldestKey = qrHandoffs.keys().next().value;
+      if (oldestKey === undefined) break;
+      qrHandoffs.delete(oldestKey);
+    }
+  };
+
+  const resolveQrTargetHost = (
+    requestedHost: string | undefined,
+    fallbackHostname?: string,
+  ): string => {
+    if (requestedHost !== undefined) {
+      const trimmed = requestedHost.trim();
+      if (trimmed.length === 0 || /[\s/\\@?#]/.test(trimmed)) {
+        throw errors.validation(`Invalid QR handoff host "${requestedHost}"`);
+      }
+      if (
+        options.allowedHosts &&
+        options.allowedHosts.length > 0 &&
+        !isLoopbackBindHost(trimmed) &&
+        !options.allowedHosts.some((h) => h.trim().toLowerCase() === trimmed.toLowerCase()) &&
+        !isLanOrPrivateHostname(trimmed)
+      ) {
+        throw errors.forbiddenOrigin(
+          `Host "${trimmed}" is not permitted by allowedHosts`,
+          { host: trimmed },
+        );
+      }
+      return trimmed;
+    }
+
+    const configured = options.qrHost?.trim();
+    if (configured && configured.length > 0) {
+      return configured;
+    }
+
+    if (options.allowedHosts) {
+      for (const candidate of options.allowedHosts) {
+        const trimmed = candidate.trim();
+        if (
+          trimmed.length > 0 &&
+          trimmed.toLowerCase() !== 'lan' &&
+          !trimmed.startsWith('*.') &&
+          !isLoopbackBindHost(trimmed)
+        ) {
+          return trimmed;
+        }
+      }
+    }
+
+    const networkIpv4 = discoverBestNetworkIpv4();
+    if (networkIpv4) {
+      return networkIpv4;
+    }
+
+    if (
+      bindHost !== '0.0.0.0' &&
+      bindHost !== '::' &&
+      !isLoopbackBindHost(bindHost)
+    ) {
+      return bindHost;
+    }
+
+    return fallbackHostname ?? '127.0.0.1';
+  };
+
+  const mintQrHandoffInternal = (overrides?: {
+    host?: string | undefined;
+    port?: number | undefined;
+    protocol?: 'http' | 'https' | undefined;
+    ttlSeconds?: number | undefined;
+    fallbackHostname?: string | undefined;
+  }): QrHandoffResult => {
+    const nowMs = Date.now();
+    pruneQrHandoffs(nowMs);
+    const defaultTtlMs =
+      options.qrHandoffTtlMs !== undefined && options.qrHandoffTtlMs > 0
+        ? options.qrHandoffTtlMs
+        : DEFAULT_QR_HANDOFF_TTL_MS;
+    const ttlMs =
+      overrides?.ttlSeconds !== undefined
+        ? overrides.ttlSeconds * 1000
+        : defaultTtlMs;
+    const expiresAtMs = nowMs + ttlMs;
+    const targetHost = resolveQrTargetHost(overrides?.host, overrides?.fallbackHostname);
+    const targetPort = overrides?.port ?? boundPort ?? requestedPort;
+    const protocol = overrides?.protocol ?? options.qrProtocol ?? 'http';
+    const rawCode = crypto.randomBytes(24).toString('base64url');
+    const codeHash = crypto.createHash('sha256').update(rawCode, 'utf8').digest('hex');
+    qrHandoffs.set(codeHash, { expiresAtMs, consumed: false });
+
+    const defaultPort = protocol === 'https' ? 443 : 80;
+    const portSuffix =
+      targetPort > 0 && targetPort !== defaultPort ? `:${String(targetPort)}` : '';
+    const url = `${protocol}://${formatHostForUrl(targetHost)}${portSuffix}/auth/qr?code=${encodeURIComponent(rawCode)}`;
+    return {
+      url,
+      expires_at: new Date(expiresAtMs).toISOString(),
+      host: targetHost,
+    };
+  };
 
   const handleRequest = async (
     req: IncomingMessage,
@@ -1208,6 +1376,80 @@ export function createBatesServer(
       res.setHeader('Set-Cookie', cookieHeader);
       res.setHeader('Cache-Control', 'no-store');
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/qr-handoff') {
+      if (
+        !isLoopbackRemoteAddress(req.socket?.remoteAddress) ||
+        hasProxyHeaders ||
+        !isLoopbackBindHost(parsedHost.hostname)
+      ) {
+        throw errors.forbiddenOrigin(
+          'QR handoff creation is restricted to local loopback authenticated operators',
+          { remote_address: req.socket?.remoteAddress ?? null },
+        );
+      }
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = QrHandoffBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid QR handoff payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const result = mintQrHandoffInternal({
+        host: parsed.data.host,
+        port: parsed.data.port ?? parsedHost.port ?? undefined,
+        protocol: parsed.data.protocol,
+        ttlSeconds: parsed.data.ttl_seconds,
+        fallbackHostname: parsedHost.hostname,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && (pathname === '/auth/qr' || pathname === '/api/auth/qr')) {
+      const rawCode = requestUrl.searchParams.get('code')?.trim() ?? '';
+      if (rawCode.length === 0) {
+        throw errors.unauthorized('Missing QR handoff code');
+      }
+      const codeHash = crypto.createHash('sha256').update(rawCode, 'utf8').digest('hex');
+      const entry = qrHandoffs.get(codeHash);
+      if (!entry) {
+        throw errors.unauthorized('Invalid QR handoff code');
+      }
+      if (entry.consumed) {
+        throw new BatesError('UNAUTHORIZED', 'QR handoff code has already been used', {
+          statusCode: 410,
+        });
+      }
+      if (Date.now() > entry.expiresAtMs) {
+        qrHandoffs.delete(codeHash);
+        throw new BatesError('UNAUTHORIZED', 'QR handoff code has expired', {
+          statusCode: 410,
+        });
+      }
+      entry.consumed = true;
+
+      const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+        .split(',')[0]
+        ?.trim()
+        .toLowerCase();
+      const isHttps = Boolean(options.trustProxy && forwardedProto === 'https');
+      const cookieHeader = formatSessionCookieHeader(createSessionCookieValue(token), {
+        secure: isHttps,
+        path: '/',
+        sameSite: 'Lax',
+        maxAgeSeconds: 60 * 60 * 24 * 7,
+      });
+      res.statusCode = 302;
+      res.setHeader('Set-Cookie', cookieHeader);
+      res.setHeader('Location', '/');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.end();
       return;
     }
 
@@ -1343,6 +1585,24 @@ export function createBatesServer(
     if (method === 'POST' && syncInstructionsMatch && syncInstructionsMatch[1]) {
       const projectId = decodePathParam(syncInstructionsMatch[1]);
       const result = await projectManager.syncProjectInstructions(projectId);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const closeProjectMatch = /^\/api\/projects\/([^/]+)\/close$/.exec(pathname);
+    if (method === 'POST' && closeProjectMatch && closeProjectMatch[1]) {
+      if (
+        !isLoopbackRemoteAddress(req.socket?.remoteAddress) ||
+        hasProxyHeaders ||
+        !isLoopbackBindHost(parsedHost.hostname)
+      ) {
+        throw errors.forbiddenOrigin(
+          'Closing a board from tray is restricted to local loopback operators',
+          { remote_address: req.socket?.remoteAddress ?? null },
+        );
+      }
+      const projectId = decodePathParam(closeProjectMatch[1]);
+      const result = await projectManager.closeProject(projectId);
       sendJson(res, 200, result);
       return;
     }
@@ -1691,6 +1951,15 @@ export function createBatesServer(
       const cardId = decodePathParam(receiptsMatch[1]);
       const receipts = await ctx.store.listReceipts(cardId);
       sendJson(res, 200, receipts);
+      return;
+    }
+
+    const cardArtifactsMatch = /^\/api\/cards\/([^/]+)\/artifacts$/.exec(pathname);
+    if (method === 'GET' && cardArtifactsMatch && cardArtifactsMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(cardArtifactsMatch[1]);
+      const artifacts = await ctx.store.listArtifacts(cardId);
+      sendJson(res, 200, { artifacts });
       return;
     }
 
@@ -2355,7 +2624,22 @@ export function createBatesServer(
       return;
     }
 
+    if (method === 'GET' && pathname === '/api/inbox') {
+      const inbox = await projectManager.getInboxSummary();
+      sendJson(res, 200, inbox);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/inbox/events') {
+      await projectManager.handleCrossBoardSseConnection(req, res);
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/events') {
+      if (requestUrl.searchParams.get('scope')?.trim().toLowerCase() === 'all') {
+        await projectManager.handleCrossBoardSseConnection(req, res);
+        return;
+      }
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
       if (shouldServeEventsAsJson(req, requestUrl)) {
         const limit = parseRecentEventsLimit(
@@ -2727,6 +3011,7 @@ export function createBatesServer(
       res.statusCode = 200;
       res.setHeader('Content-Type', artifact.mime_type);
       res.setHeader('Content-Length', String(data.byteLength));
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('ETag', `"${artifact.sha256}"`);
       res.end(data);
@@ -2862,6 +3147,10 @@ export function createBatesServer(
 
     broadcastCustomEvent(eventType: string, payload: unknown): void {
       projectManager.getDefaultContext().sseHub.broadcastCustomEvent(eventType, payload);
+    },
+
+    mintQrHandoff(overrides) {
+      return mintQrHandoffInternal(overrides);
     },
 
     getPort(): number | null {
