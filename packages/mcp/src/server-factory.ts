@@ -1,9 +1,16 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { BATES_CORE_VERSION, type Store } from '@bates/core';
+import {
+  BATES_CORE_VERSION,
+  SqliteStore,
+  type Decision,
+  type Store,
+} from '@bates/core';
 import {
   compileHarnessContractMarkdown,
+  resolveInstructionCompressionStyle,
   syncHarnessInstructionFiles,
+  type InstructionCompressionStyle,
 } from '@bates/policy';
 import {
   registerBatesMcpAppResource,
@@ -21,6 +28,26 @@ import {
 export interface BatesMcpServerOptions extends BatesMcpOptions {
   mcpApp?: BatesMcpAppOptions | undefined;
   autoSyncInstructions?: boolean | undefined;
+  decisions?: ReadonlyArray<Decision> | undefined;
+}
+
+function readInitialActiveDecisionsSync(
+  store: Store | undefined,
+  explicitDecisions?: ReadonlyArray<Decision>,
+): ReadonlyArray<Decision> {
+  if (explicitDecisions !== undefined) {
+    return explicitDecisions;
+  }
+  if (store instanceof SqliteStore) {
+    try {
+      return store.db
+        .prepare("SELECT * FROM decisions WHERE status = 'active'")
+        .all() as unknown as Decision[];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 const KNOWN_HARNESSES = [
@@ -61,13 +88,19 @@ export function createBatesMcpServer(
   store: Store | undefined,
   options?: BatesMcpServerOptions,
 ): McpServer {
+  const initialDecisions = readInitialActiveDecisionsSync(store, options?.decisions);
+  const compressionStyle: InstructionCompressionStyle =
+    resolveInstructionCompressionStyle(initialDecisions, options?.compressionStyle);
+
   const server = new McpServer(
     {
       name: 'bates',
       version: BATES_CORE_VERSION,
     },
     {
-      instructions: compileHarnessContractMarkdown(),
+      instructions: compileHarnessContractMarkdown(initialDecisions, {
+        compressionStyle,
+      }),
     },
   );
 
@@ -132,7 +165,14 @@ export function createBatesMcpServer(
               ? (await router.resolveStore(boundProject.id)).store
               : store ?? (await router.resolveStore()).store;
           const decisions = await targetStore.listDecisions({ status: 'active' });
-          syncHarnessInstructionFiles(targetRepoPath, decisions, { harness });
+          const syncStyle = resolveInstructionCompressionStyle(
+            decisions,
+            options?.compressionStyle,
+          );
+          syncHarnessInstructionFiles(targetRepoPath, decisions, {
+            harness,
+            compressionStyle: syncStyle,
+          });
         })
         .catch(() => {
           // Fail-safe: never crash or write to stdout over MCP stdio.
@@ -142,6 +182,7 @@ export function createBatesMcpServer(
 
   registerBatesTools(server, store, {
     ...options,
+    compressionStyle,
     projectRouter: router,
     getDetectedHarness: options?.getDetectedHarness ?? getDetectedHarness,
   });
@@ -150,7 +191,7 @@ export function createBatesMcpServer(
     registerBatesResources(server, store);
   }
   registerBatesMcpAppResource(server, options?.mcpApp);
-  registerPstack(server);
+  registerPstack(server, compressionStyle);
 
   let closeOwnedPromise: Promise<void> | null = null;
   const closeOwnedRouter = (): Promise<void> => {

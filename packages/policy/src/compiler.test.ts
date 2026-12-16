@@ -21,6 +21,10 @@ import {
   sha256Hex,
   syncHarnessInstructionFiles,
 } from './compiler.js';
+import {
+  CAVEMAN_RUNTIME_DIRECTIVE,
+  PONYTAIL_RUNTIME_DIRECTIVE,
+} from './compressor.js';
 import { reconcilePolicyFiles } from './reconciler.js';
 
 const FIXED_ISO = '2026-12-14T02:00:00.000Z';
@@ -310,12 +314,83 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('update_available');
     expect(md).toContain('b8s update');
     expect(md).toContain(
-      'On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.',
+      'On `claim_task` pass short first-name `display_name` once; keep separate from `agent_model`.',
     );
+    expect(md).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(md).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThan(2048);
     expect(
       Buffer.byteLength(compileHarnessContractMarkdown({ harness: 'antigravity' }), 'utf8'),
     ).toBeLessThan(2048);
+
+    const uncompressed = compileHarnessContractMarkdown({
+      harness: 'claude',
+      compressionStyle: 'off',
+    });
+    expect(uncompressed).toContain(
+      'On `claim_task` pass a short first-name `display_name` once; keep separate from `agent_model`.',
+    );
+    expect(uncompressed).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(uncompressed).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+  });
+
+  it('produces deterministic SHA-256 hashes, respects bates:instruction_style decisions, and achieves positive savings on verbose multi-decision bundles', () => {
+    const verboseDecisions: Decision[] = Array.from({ length: 8 }, (_, index) =>
+      makeDecision({
+        id: `dec_verbose_${index}`,
+        title: `In order to enforce the rule ${index} across the repository`,
+        scope: index % 2 === 0 ? 'global' : 'repo',
+        scope_target: index % 2 === 0 ? null : 'bates',
+        rule_kind: 'invariant',
+        rule_key: `verbose_rule_${index}`,
+        rule_value: 'true',
+        rationale:
+          'In order to never skip the final gate, please note that you should utilize the verified helper at all times, just in case for future extensibility.',
+      }),
+    );
+
+    const offBundle = compilePolicyFiles(verboseDecisions, { compressionStyle: 'off' });
+    const bothBundle = compilePolicyFiles(verboseDecisions, { compressionStyle: 'both' });
+    const cavemanBundle = compilePolicyFiles(verboseDecisions, { compressionStyle: 'caveman' });
+    const ponytailBundle = compilePolicyFiles(verboseDecisions, { compressionStyle: 'ponytail' });
+
+    expect(offBundle.compression.style).toBe('off');
+    expect(offBundle.compression.totalSavedBytes).toBe(0);
+    expect(bothBundle.compression.style).toBe('both');
+    expect(bothBundle.compression.totalCompressedBytes).toBeLessThan(
+      bothBundle.compression.totalRawBytes,
+    );
+    expect(bothBundle.compression.totalSavedBytes).toBeGreaterThan(0);
+    expect(bothBundle.compression.totalSavedTokens).toBeGreaterThan(0);
+    expect(bothBundle.compression.savingsPercent).toBeGreaterThan(0);
+    expect(bothBundle.bytesUsed).toBeLessThan(offBundle.bytesUsed);
+    expect(bothBundle.files['AGENTS.md']).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(bothBundle.files['AGENTS.md']).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(bothBundle.files['AGENTS.md']).toContain('never skip');
+    expect(cavemanBundle.files['AGENTS.md']).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(cavemanBundle.files['AGENTS.md']).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(ponytailBundle.files['AGENTS.md']).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+    expect(ponytailBundle.files['AGENTS.md']).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+
+    // Deterministic hashes under reversed decision order
+    const reversedBoth = compilePolicyFiles([...verboseDecisions].reverse(), {
+      compressionStyle: 'both',
+    });
+    expect(bothBundle.hashes).toEqual(reversedBoth.hashes);
+
+    // Active bates:instruction_style decision drives default style resolution
+    const styleDecision = makeDecision({
+      id: 'dec_style_off',
+      title: 'Disable compression for audit',
+      rule_key: 'bates:instruction_style',
+      rule_value: 'off',
+    });
+    const decisionDriven = compilePolicyFiles([...verboseDecisions, styleDecision]);
+    expect(decisionDriven.compression.style).toBe('off');
+    expect(decisionDriven.files['AGENTS.md']).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(compileHarnessContractMarkdown(decisionDriven ? [styleDecision] : [])).not.toContain(
+      CAVEMAN_RUNTIME_DIRECTIVE,
+    );
   });
 
   it('idempotently inserts/updates managed blocks while preserving custom user content in AGENTS.md, CLAUDE.md, and GEMINI.md', async () => {

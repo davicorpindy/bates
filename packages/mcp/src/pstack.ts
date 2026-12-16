@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  getInstructionStyleDirectives,
+  resolveInstructionCompressionStyle,
+  type InstructionCompressionStyle,
+} from '@bates/policy';
 import { z } from 'zod';
 
 export const PSTACK_SKILLS = ['poteto-mode', 'how', 'unslop', 'principle-prove-it-works'] as const;
@@ -29,7 +34,13 @@ export function skillFiles(name: PstackSkill): Record<string,string> {
   return files;
 }
 
-export function registerPstack(server: McpServer): void {
+export function registerPstack(
+  server: McpServer,
+  compressionStyle?: InstructionCompressionStyle,
+): void {
+  const style = resolveInstructionCompressionStyle(undefined, compressionStyle);
+  const styleDirectives = getInstructionStyleDirectives(style);
+
   server.registerPrompt('poteto-agent', {
     description: 'Brief a Bates subagent for one task using the pinned worker instructions.',
     argsSchema: { task: z.string().trim().min(1).max(4096) },
@@ -45,6 +56,7 @@ export function registerPstack(server: McpServer): void {
           readPinned('skills/poteto-mode/worker.md'),
           'Use pstack_skill with name poteto-mode for the session guide. Report evidence and avoid unrelated edits.',
           'Call `post_progress` (summary + `percent_complete`) at least every ~90 s and at each milestone; heartbeats alone show no progress.',
+          ...styleDirectives,
           task,
         ].join('\n\n'),
       },

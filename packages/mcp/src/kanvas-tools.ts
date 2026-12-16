@@ -92,6 +92,9 @@ const ProposeTaskFieldsShape = {
   target_release: NonEmptyStringSchema.optional(),
   semver_bump: SemverBumpSchema.optional(),
   depends_on: z.array(NonEmptyStringSchema).optional(),
+  group: z.string().trim().min(1).max(32).optional().describe(
+    'Existing workstream group prefix or ID (inspect board_snapshot.groups first).',
+  ),
   group_id: NonEmptyStringSchema.optional(),
   group_prefix: NonEmptyStringSchema.optional(),
   manual_order: z.number().int().optional(),
@@ -394,6 +397,7 @@ export interface KanvasToolsContext {
     ) => Promise<{ output: T; event_seq: number }>,
   ) => Promise<CallToolResult>;
   mutationAnnotations: ToolAnnotations;
+  compressDescription?: ((text: string) => string) | undefined;
 }
 
 function assertStoreMethod<K extends keyof Store>(
@@ -410,6 +414,7 @@ function assertStoreMethod<K extends keyof Store>(
 function mapProposalTaskFields(
   task: z.infer<typeof BatchProposeTaskItemSchema>,
 ): ProposeTaskInput {
+  const resolvedGroup = task.group ?? task.group_prefix;
   return {
     title: task.title,
     ...(task.id !== undefined ? { id: task.id } : {}),
@@ -423,7 +428,7 @@ function mapProposalTaskFields(
     ...(task.semver_bump !== undefined ? { semver_bump: task.semver_bump } : {}),
     ...(task.depends_on !== undefined ? { depends_on: task.depends_on } : {}),
     ...(task.group_id !== undefined ? { group_id: task.group_id } : {}),
-    ...(task.group_prefix !== undefined ? { group: task.group_prefix } : {}),
+    ...(resolvedGroup !== undefined ? { group: resolvedGroup } : {}),
     ...(task.manual_order !== undefined ? { manual_order: task.manual_order } : {}),
     ...(task.requires_approval !== undefined
       ? { requires_approval: task.requires_approval }
@@ -555,13 +560,16 @@ export function registerKanvasTools(
     buildAgentActor,
     runRoutedMutation,
     mutationAnnotations,
+    compressDescription,
   } = ctx;
+  const compressDesc = compressDescription ?? ((text: string) => text);
 
   server.registerTool(
     'propose_task',
     {
-      description:
-        'Propose a new task in backlog (proposed) state for human approval, with optional group_id/group_prefix, dependencies, priority, department, and tags. Inspect board_snapshot.groups first and specify an existing group_id/group_prefix (or call create_group) rather than leaving tasks in Ungrouped; when omitted, auto_group infers a matching workstream unless auto_group=false.',
+      description: compressDesc(
+        'Propose a new task in backlog (proposed) state for human approval, with optional group/group_id/group_prefix, dependencies, priority, department, and tags. Inspect board_snapshot.groups first and specify an existing group/group_id/group_prefix (or call create_group) rather than leaving tasks in Ungrouped; when omitted, auto_group infers a matching workstream unless auto_group=false.',
+      ),
       inputSchema: withProjectSelector(ProposeTaskInputSchema.shape),
       outputSchema: ProposeTaskOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -605,8 +613,9 @@ export function registerKanvasTools(
   server.registerTool(
     'batch_propose',
     {
-      description:
-        'Atomically propose one or more groups and multiple backlog (proposed) tasks in a single all-or-nothing transaction. Inspect board_snapshot.groups first and specify group_id/group_prefix (or define new groups in the batch) instead of leaving tasks in Ungrouped; omitted tasks use auto_group inference unless auto_group=false.',
+      description: compressDesc(
+        'Atomically propose one or more groups and multiple backlog (proposed) tasks in a single all-or-nothing transaction. Inspect board_snapshot.groups first and specify group/group_id/group_prefix (or define new groups in the batch) instead of leaving tasks in Ungrouped; omitted tasks use auto_group inference unless auto_group=false.',
+      ),
       inputSchema: withProjectSelector(BatchProposeInputSchema.shape),
       outputSchema: BatchProposeOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -656,8 +665,9 @@ export function registerKanvasTools(
   server.registerTool(
     'edit_proposal',
     {
-      description:
+      description: compressDesc(
         'Edit a card proposal via store.updateCard; enforces the proposed-vs-todo guard rejecting agent title/description edits once human-approved.',
+      ),
       inputSchema: withProjectSelector(EditProposalInputSchema.shape),
       outputSchema: EditProposalOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -725,8 +735,9 @@ export function registerKanvasTools(
   server.registerTool(
     'withdraw_proposal',
     {
-      description:
+      description: compressDesc(
         'Withdraw (delete) an unapproved backlog proposal; rejects cards that have already been approved or claimed.',
+      ),
       inputSchema: withProjectSelector(WithdrawProposalInputSchema.shape),
       outputSchema: WithdrawProposalOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -764,8 +775,9 @@ export function registerKanvasTools(
   server.registerTool(
     'add_dependency',
     {
-      description:
+      description: compressDesc(
         'Link a DAG prerequisite dependency (card_id depends on depends_on_id) with cycle detection.',
+      ),
       inputSchema: withProjectSelector(AddDependencyInputSchema.shape),
       outputSchema: AddDependencyOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -797,7 +809,7 @@ export function registerKanvasTools(
   server.registerTool(
     'remove_dependency',
     {
-      description: 'Remove an existing DAG prerequisite dependency between two cards.',
+      description: compressDesc('Remove an existing DAG prerequisite dependency between two cards.'),
       inputSchema: withProjectSelector(RemoveDependencyInputSchema.shape),
       outputSchema: RemoveDependencyOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -831,8 +843,9 @@ export function registerKanvasTools(
   server.registerTool(
     'ask_human',
     {
-      description:
+      description: compressDesc(
         'Raise a non-blocking human interrupt ("Waiting for you") on a card, setting waiting_for_human=true and recording a question task_note.',
+      ),
       inputSchema: withProjectSelector(AskHumanInputSchema.shape),
       outputSchema: AskHumanOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -874,8 +887,9 @@ export function registerKanvasTools(
   server.registerTool(
     'attach_artifact',
     {
-      description:
+      description: compressDesc(
         'Upload base64 content into content-addressed project artifact storage and attach the artifact record to a card (and optionally a task note).',
+      ),
       inputSchema: withProjectSelector(AttachArtifactInputSchema.shape),
       outputSchema: AttachArtifactOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -1030,8 +1044,9 @@ export function registerKanvasTools(
   server.registerTool(
     'finish_task',
     {
-      description:
+      description: compressDesc(
         'Finish a claimed in_progress task with summary and optional Git receipt metadata, honoring Verified YOLO intermediate auto-done vs fail-closed review escalation.',
+      ),
       inputSchema: withProjectSelector(FinishTaskInputSchema.shape),
       outputSchema: FinishTaskOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -1087,8 +1102,9 @@ export function registerKanvasTools(
   server.registerTool(
     'create_group',
     {
-      description:
+      description: compressDesc(
         'Create a workstream task group with a clean 2-6 char uppercase prefix (e.g. UI, AUTH, API, CORE, QA) for sequential display IDs and organized Graph lanes.',
+      ),
       inputSchema: withProjectSelector(CreateGroupInputSchema.shape),
       outputSchema: CreateGroupOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -1123,8 +1139,9 @@ export function registerKanvasTools(
   server.registerTool(
     'add_note',
     {
-      description:
+      description: compressDesc(
         'Append a structured task note (note, question, change_request, plan, summary, system) to a card with optional attachment_ids. To explicitly confirm an operator reply, pass ack_note_id and ack_revision (edited_at or created_at from board_snapshot notes_card_id) and explain your next action in body.',
+      ),
       inputSchema: withProjectSelector(AddNoteInputSchema.shape),
       outputSchema: AddNoteOutputSchema.shape,
       annotations: mutationAnnotations,
