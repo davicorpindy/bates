@@ -84,6 +84,7 @@ import type {
   WorkStateSchema,
   WorkflowStateSchema,
   YoloModeSchema,
+  YoloRoleSchema,
 } from './schemas.js';
 
 export type CardColumn = z.infer<typeof CardColumnSchema>;
@@ -91,6 +92,7 @@ export type KanvasState = z.infer<typeof KanvasStateSchema>;
 export type WorkflowState = z.infer<typeof WorkflowStateSchema>;
 export type TaskNoteKind = z.infer<typeof TaskNoteKindSchema>;
 export type YoloMode = z.infer<typeof YoloModeSchema>;
+export type YoloRole = z.infer<typeof YoloRoleSchema>;
 export type Priority = z.infer<typeof PrioritySchema>;
 export type SemverBump = z.infer<typeof SemverBumpSchema>;
 export type ActorType = z.infer<typeof ActorTypeSchema>;

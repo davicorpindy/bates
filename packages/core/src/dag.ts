@@ -1,9 +1,26 @@
 import { errors } from './errors.js';
 import type { ComputeReadyOptions, DagEngine } from './store.js';
-import type { Card, CardColumn, CardDependency, Priority } from './types.js';
+import type { Card, CardColumn, CardDependency, Priority, YoloMode, YoloRole } from './types.js';
 
 export type DependencyEdge = Pick<CardDependency, 'card_id' | 'depends_on_id'>;
 export type CardColumnRef = Pick<Card, 'id' | 'column'>;
+export type YoloCardRef = Pick<Card, 'id' | 'column'> & {
+  yolo_mode?: YoloMode | undefined;
+};
+
+export interface YoloNodeInfo {
+  card_id: string;
+  role: YoloRole;
+  chain_target_ids: string[];
+  covered_by_id: string | null;
+}
+
+export interface YoloGraphSolution {
+  target_ids: string[];
+  stop_before_ids: string[];
+  intermediate_ids: string[];
+  nodes: ReadonlyMap<string, YoloNodeInfo>;
+}
 
 const DEFAULT_ELIGIBLE_COLUMNS: ReadonlySet<CardColumn> = new Set([
   'backlog',
@@ -229,6 +246,9 @@ export function computeReady(
     if (options?.priority !== undefined && card.priority !== options.priority) {
       continue;
     }
+    if (options?.exclude_yolo_stop_before && card.yolo_mode === 'yolo_before') {
+      continue;
+    }
     if (activeLeaseCardIds?.has(card.id)) {
       continue;
     }
@@ -253,6 +273,171 @@ export function computeReady(
   });
 
   return ready;
+}
+
+const ACTIVE_YOLO_DRIVER_COLUMNS: ReadonlySet<CardColumn> = new Set([
+  'ready',
+  'in_progress',
+  'blocked',
+]);
+
+function isActiveYoloDriver(card: YoloCardRef): boolean {
+  return ACTIVE_YOLO_DRIVER_COLUMNS.has(card.column);
+}
+
+function buildDepsByCardMap(
+  dependencies: ReadonlyArray<DependencyEdge>,
+): Map<string, string[]> {
+  const depsByCard = new Map<string, string[]>();
+  for (const edge of dependencies) {
+    let list = depsByCard.get(edge.card_id);
+    if (!list) {
+      list = [];
+      depsByCard.set(edge.card_id, list);
+    }
+    list.push(edge.depends_on_id);
+  }
+  return depsByCard;
+}
+
+function collectUpstreamFromMap(
+  rootId: string,
+  depsByCard: ReadonlyMap<string, ReadonlyArray<string>>,
+): Set<string> {
+  const visited = new Set<string>();
+  const stack = [...(depsByCard.get(rootId) ?? [])];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === rootId || visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+    const parents = depsByCard.get(current);
+    if (parents) {
+      for (const parent of parents) {
+        if (parent !== rootId && !visited.has(parent)) {
+          stack.push(parent);
+        }
+      }
+    }
+  }
+  return visited;
+}
+
+/**
+ * Returns the set of strict upstream ancestor card IDs that `cardId` transitively depends on.
+ * Cycle-safe via visited tracking.
+ */
+export function getUpstreamAncestors(
+  cardId: string,
+  dependencies: ReadonlyArray<DependencyEdge>,
+): Set<string> {
+  return collectUpstreamFromMap(cardId, buildDepsByCardMap(dependencies));
+}
+
+/**
+ * Computes derived YOLO subgraph roles (`none`, `intermediate`, `target`, `stop_before`)
+ * and covering chain target IDs from the dependency DAG and each card's `yolo_mode`.
+ */
+export function solveYoloSubgraph(
+  cards: ReadonlyArray<YoloCardRef>,
+  dependencies: ReadonlyArray<DependencyEdge>,
+): YoloGraphSolution {
+  const depsByCard = buildDepsByCardMap(dependencies);
+
+  const stopCards = cards.filter(
+    (c) => c.yolo_mode === 'yolo_before' && isActiveYoloDriver(c),
+  );
+  const stopSet = new Set(stopCards.map((c) => c.id));
+  const yoloCards = cards.filter(
+    (c) => c.yolo_mode === 'yolo' && isActiveYoloDriver(c) && !stopSet.has(c.id),
+  );
+
+  const upstreamByDriver = new Map<string, Set<string>>();
+  const inside = new Set<string>();
+  for (const driver of [...yoloCards, ...stopCards]) {
+    const up = collectUpstreamFromMap(driver.id, depsByCard);
+    upstreamByDriver.set(driver.id, up);
+    for (const id of up) {
+      inside.add(id);
+    }
+  }
+
+  const outerTargets = yoloCards.filter((c) => !inside.has(c.id));
+  const outerTargetSet = new Set(outerTargets.map((c) => c.id));
+
+  const targetIds = outerTargets.map((c) => c.id);
+  const stopBeforeIds = stopCards.map((c) => c.id);
+  const intermediateIds: string[] = [];
+  const nodes = new Map<string, YoloNodeInfo>();
+
+  for (const card of cards) {
+    if (stopSet.has(card.id)) {
+      nodes.set(card.id, {
+        card_id: card.id,
+        role: 'stop_before',
+        chain_target_ids: [],
+        covered_by_id: null,
+      });
+      continue;
+    }
+
+    if (outerTargetSet.has(card.id)) {
+      nodes.set(card.id, {
+        card_id: card.id,
+        role: 'target',
+        chain_target_ids: [card.id],
+        covered_by_id: card.id,
+      });
+      continue;
+    }
+
+    if (card.column === 'done' || card.column === 'archived') {
+      nodes.set(card.id, {
+        card_id: card.id,
+        role: 'none',
+        chain_target_ids: [],
+        covered_by_id: null,
+      });
+      continue;
+    }
+
+    const coveringIds: string[] = [];
+    for (const target of outerTargets) {
+      if (upstreamByDriver.get(target.id)?.has(card.id)) {
+        coveringIds.push(target.id);
+      }
+    }
+    for (const stop of stopCards) {
+      if (upstreamByDriver.get(stop.id)?.has(card.id) && !coveringIds.includes(stop.id)) {
+        coveringIds.push(stop.id);
+      }
+    }
+
+    if (coveringIds.length > 0) {
+      intermediateIds.push(card.id);
+      nodes.set(card.id, {
+        card_id: card.id,
+        role: 'intermediate',
+        chain_target_ids: coveringIds,
+        covered_by_id: coveringIds[0] ?? null,
+      });
+    } else {
+      nodes.set(card.id, {
+        card_id: card.id,
+        role: 'none',
+        chain_target_ids: [],
+        covered_by_id: null,
+      });
+    }
+  }
+
+  return {
+    target_ids: targetIds,
+    stop_before_ids: stopBeforeIds,
+    intermediate_ids: intermediateIds,
+    nodes,
+  };
 }
 
 /**
@@ -297,5 +482,12 @@ export class DefaultDagEngine implements DagEngine {
     options?: ComputeReadyOptions,
   ): Card[] {
     return computeReady(cards, dependencies, activeLeaseCardIds, options);
+  }
+
+  solveYoloSubgraph(
+    cards: ReadonlyArray<YoloCardRef>,
+    dependencies: ReadonlyArray<DependencyEdge>,
+  ): YoloGraphSolution {
+    return solveYoloSubgraph(cards, dependencies);
   }
 }

@@ -37,6 +37,8 @@ export const TASK_NOTE_KINDS = [
 
 export const YOLO_MODES = ['off', 'yolo', 'yolo_before'] as const;
 
+export const YOLO_ROLES = ['none', 'intermediate', 'target', 'stop_before'] as const;
+
 export const PRIORITIES = ['P0', 'P1', 'P2'] as const;
 
 export const SEMVER_BUMPS = ['none', 'patch', 'minor', 'major'] as const;
@@ -152,6 +154,7 @@ export const KanvasStateSchema = z.enum(KANVAS_STATES);
 export const WorkflowStateSchema = z.enum(WORKFLOW_STATES);
 export const TaskNoteKindSchema = z.enum(TASK_NOTE_KINDS);
 export const YoloModeSchema = z.enum(YOLO_MODES);
+export const YoloRoleSchema = z.enum(YOLO_ROLES);
 export const PrioritySchema = z.enum(PRIORITIES);
 export const SemverBumpSchema = z.enum(SEMVER_BUMPS);
 export const ActorTypeSchema = z.enum(ACTOR_TYPES);
@@ -382,6 +385,8 @@ export const CardSchema = z.object({
   started_by: NonEmptyStringSchema.nullable().optional(),
   manual_order: z.number().int().optional(),
   yolo_mode: YoloModeSchema.optional(),
+  yolo_role: YoloRoleSchema.optional(),
+  yolo_chain_target_ids: z.array(NonEmptyStringSchema).optional(),
   derived_blocked: z.boolean().optional(),
   created_at: IsoTimestampSchema,
   updated_at: IsoTimestampSchema,
@@ -747,6 +752,8 @@ export const BoardSnapshotCardSummarySchema = z.object({
   started_by: NonEmptyStringSchema.nullable().optional(),
   manual_order: z.number().int().optional(),
   yolo_mode: YoloModeSchema.optional(),
+  yolo_role: YoloRoleSchema.optional(),
+  yolo_chain_target_ids: z.array(NonEmptyStringSchema).optional(),
   derived_blocked: z.boolean().optional(),
 });
 

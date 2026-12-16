@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -3431,6 +3432,439 @@ describe('SqliteStore', () => {
         agentActor('worker_1', 'sess_1'),
       );
       expect((await store.getCardOrThrow('c_down')).derived_blocked).toBe(false);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('31. listTaskNotes preserves deterministic insertion order (rowid ASC) on same-millisecond timestamps', async () => {
+    const fixedNow = new Date('2026-12-16T15:00:00.000Z');
+    const store = new SqliteStore(':memory:', { now: () => fixedNow });
+    try {
+      await store.createCard(
+        { id: 'c_note_order', title: 'Same-ms notes', column: 'ready' },
+        USER_ACTOR,
+      );
+      const createdIds: string[] = [];
+      for (let i = 1; i <= 12; i += 1) {
+        const res = await store.createTaskNote(
+          {
+            id: i % 2 === 0 ? `a_note_${i}` : `z_note_${i}`,
+            card_id: 'c_note_order',
+            kind: i % 3 === 0 ? 'change_request' : 'note',
+            body: `Note #${i}`,
+          },
+          USER_ACTOR,
+        );
+        createdIds.push(res.note.id);
+      }
+
+      const listed = await store.listTaskNotes('c_note_order');
+      expect(listed.map((n) => n.id)).toEqual(createdIds);
+      expect(listed.map((n) => n.body)).toEqual(
+        Array.from({ length: 12 }, (_, idx) => `Note #${idx + 1}`),
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('32. enforces user-only setYoloMode and auto-approves upstream backlog ancestors while respecting stop_before boundaries', async () => {
+    const store = new SqliteStore(':memory:');
+    const agent = agentActor('planner_agent');
+    try {
+      await store.proposeTask(
+        { id: 'y_prop_1', title: 'Upstream backlog 1' },
+        agent,
+      );
+      await store.proposeTask(
+        { id: 'y_prop_2', title: 'Inner yolo proposal', depends_on: ['y_prop_1'], yolo_mode: 'yolo' },
+        agent,
+      );
+      await store.createCard(
+        { id: 'y_target', title: 'YOLO target', column: 'ready', depends_on: ['y_prop_2'] },
+        USER_ACTOR,
+      );
+
+      // Agent cannot grant itself YOLO authority via setYoloMode, updateCard, or active createCard
+      await expect(
+        store.setYoloMode({ card_id: 'y_target', yolo_mode: 'yolo' }, agent),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      await expect(
+        store.updateCard(
+          { id: 'y_target', expected_version: 1, yolo_mode: 'yolo' },
+          agent,
+        ),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      await expect(
+        store.createCard(
+          { id: 'y_sneaky', title: 'Sneaky active yolo', column: 'ready', yolo_mode: 'yolo' },
+          agent,
+        ),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      // User enables yolo on y_target -> atomically approves backlog ancestors and clears inner yolo
+      const enabled = await store.setYoloMode(
+        { card_id: 'y_target', yolo_mode: 'yolo' },
+        USER_ACTOR,
+      );
+      expect(enabled.card.yolo_mode).toBe('yolo');
+      expect(enabled.card.yolo_role).toBe('target');
+      expect(enabled.approved_cards.map((c) => c.id).sort()).toEqual(['y_prop_1', 'y_prop_2']);
+      expect(enabled.cleared_yolo_card_ids).toEqual(['y_prop_2']);
+      expect((await store.getCardOrThrow('y_prop_1')).column).toBe('ready');
+      expect((await store.getCardOrThrow('y_prop_1')).yolo_role).toBe('intermediate');
+      expect((await store.getCardOrThrow('y_prop_2')).column).toBe('ready');
+      expect((await store.getCardOrThrow('y_prop_2')).yolo_mode).toBe('off');
+      expect((await store.getCardOrThrow('y_prop_2')).yolo_role).toBe('intermediate');
+
+      // Upstream backlog stop_before boundary is respected when enabling YOLO downstream
+      await store.proposeTask({ id: 'y_behind_stop', title: 'Behind stop' }, agent);
+      await store.proposeTask(
+        {
+          id: 'y_stop_prop',
+          title: 'Stop boundary proposal',
+          depends_on: ['y_behind_stop'],
+          yolo_mode: 'yolo_before',
+        },
+        agent,
+      );
+      await store.createCard(
+        {
+          id: 'y_after_stop',
+          title: 'Target after stop',
+          column: 'ready',
+          depends_on: ['y_stop_prop'],
+        },
+        USER_ACTOR,
+      );
+      const withStop = await store.setYoloMode(
+        { card_id: 'y_after_stop', yolo_mode: 'yolo' },
+        USER_ACTOR,
+      );
+      expect(withStop.approved_cards).toEqual([]);
+      expect((await store.getCardOrThrow('y_stop_prop')).column).toBe('backlog');
+      expect((await store.getCardOrThrow('y_stop_prop')).yolo_mode).toBe('yolo_before');
+      expect((await store.getCardOrThrow('y_behind_stop')).column).toBe('backlog');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('33. Verified YOLO finishTask auto-completes intermediate nodes only when Decision gate and Git receipt_policy pass, else fails closed to review with diagnostic note', async () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bates-yolo-git-'));
+    tempDirs.push(repoDir);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@bates.local'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Bates Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'init\n');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const commitSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+    }).trim();
+
+    const fixedNow = new Date('2026-12-16T16:00:00.000Z');
+    const verifier = new GitReceiptVerifier({ now: () => fixedNow });
+    const store = new SqliteStore(':memory:', {
+      receipt_verifier: verifier,
+      now: () => fixedNow,
+    });
+
+    try {
+      await store.upsertBoardMeta(
+        {
+          name: 'Bates Verified YOLO',
+          config_json: JSON.stringify({
+            receipt_policy: {
+              allowed_modes: ['verified'],
+              require_verified_for_release: true,
+            },
+          }),
+        },
+        USER_ACTOR,
+      );
+
+      // Chain: y_mid_fail_policy -> y_mid_fail_commit -> y_mid_fail_decision -> y_mid_ok -> y_final (yolo)
+      await store.createCard(
+        { id: 'y_mid_fail_policy', title: 'Mid agent_asserted fails policy', column: 'ready', repo: 'bates' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'y_mid_fail_commit', title: 'Mid invalid commit', column: 'ready', repo: 'bates', depends_on: ['y_mid_fail_policy'] },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'y_mid_fail_decision', title: 'Mid blocked by decision', column: 'ready', repo: 'bates', depends_on: ['y_mid_fail_commit'] },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'y_mid_ok', title: 'Mid verified ok', column: 'ready', repo: 'bates', depends_on: ['y_mid_fail_decision'] },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'y_final', title: 'Final YOLO target', column: 'ready', repo: 'bates', depends_on: ['y_mid_ok'] },
+        USER_ACTOR,
+      );
+      await store.setYoloMode({ card_id: 'y_final', yolo_mode: 'yolo' }, USER_ACTOR);
+
+      const agent = agentActor('core-engineer', 'sess_yolo');
+
+      // 1. Intermediate card with agent_asserted receipt under 'verified' policy -> escalates to review
+      const claim1 = await store.claimCard(
+        { card_id: 'y_mid_fail_policy', agent_id: 'core-engineer', session_id: 'sess_yolo' },
+        agent,
+      );
+      const res1 = await store.finishTask(
+        {
+          card_id: 'y_mid_fail_policy',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim1.lease_token,
+          summary: 'Implemented step 1 without local repo verification',
+          receipt: validReceipt({ commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+      expect(res1.column).toBe('review');
+      expect(res1.yolo_outcome).toBe('escalated_to_review');
+      expect(res1.escalation_reason).toContain('receipt_policy');
+      expect(res1.receipt?.verification_mode).toBe('agent_asserted');
+      const notes1 = await store.listTaskNotes('y_mid_fail_policy');
+      expect(notes1.map((n) => n.kind)).toEqual(['summary', 'system']);
+      expect(notes1[1]?.body).toContain('Verified YOLO halted in review');
+      // Human approves & completes step 1 so chain continues
+      await store.reviewCard({ card_id: 'y_mid_fail_policy', decision: 'approve' }, USER_ACTOR);
+      await store.completeCard(
+        {
+          card_id: 'y_mid_fail_policy',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim1.lease_token,
+          ack_card_version: (await store.getCardOrThrow('y_mid_fail_policy')).version,
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+
+      // 2. Intermediate card with nonexistent commit SHA against real git repo -> escalates to review, keeps receipt
+      const claim2 = await store.claimCard(
+        { card_id: 'y_mid_fail_commit', agent_id: 'core-engineer', session_id: 'sess_yolo' },
+        agent,
+      );
+      const res2 = await store.finishTask(
+        {
+          card_id: 'y_mid_fail_commit',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim2.lease_token,
+          summary: 'Attempted step 2 with bad commit SHA',
+          receipt: validReceipt({
+            repo_path: repoDir,
+            branch: 'main',
+            commit_shas: ['deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'],
+          }),
+        },
+        agent,
+      );
+      expect(res2.column).toBe('review');
+      expect(res2.yolo_outcome).toBe('escalated_to_review');
+      expect(res2.receipt?.verification_mode).toBe('agent_asserted');
+      expect(res2.receipt?.verified_at).toBeNull();
+      expect(res2.receipt?.verification_details).toMatchObject({ verification_valid: false });
+      const notes2 = await store.listTaskNotes('y_mid_fail_commit');
+      expect(notes2.map((n) => n.kind)).toEqual(['summary', 'system']);
+      await store.completeCard(
+        {
+          card_id: 'y_mid_fail_commit',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim2.lease_token,
+          ack_card_version: (await store.getCardOrThrow('y_mid_fail_commit')).version,
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+
+      // 3. Intermediate card with pending decision proposed mid-flight -> escalates to review even with verified receipt
+      const claim3 = await store.claimCard(
+        { card_id: 'y_mid_fail_decision', agent_id: 'core-engineer', session_id: 'sess_yolo' },
+        agent,
+      );
+      const pendingDec = await store.proposeDecision(
+        {
+          title: 'Pending governance check',
+          rationale: 'Must be approved before auto-done',
+          scope: 'repo',
+          scope_target: 'bates',
+          rule_kind: 'require',
+          rule_key: 'tests-before-done',
+          rule_value: 'true',
+        },
+        agent,
+      );
+      const res3 = await store.finishTask(
+        {
+          card_id: 'y_mid_fail_decision',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim3.lease_token,
+          summary: 'Step 3 implemented while decision pending',
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+      expect(res3.column).toBe('review');
+      expect(res3.yolo_outcome).toBe('escalated_to_review');
+      expect(res3.escalation_reason).toContain(pendingDec.decision.id);
+      const notes3 = await store.listTaskNotes('y_mid_fail_decision');
+      expect(notes3.map((n) => n.kind)).toEqual(['summary', 'system']);
+      await store.updateDecision(
+        {
+          id: pendingDec.decision.id,
+          expected_version: pendingDec.decision.version,
+          status: 'active',
+        },
+        USER_ACTOR,
+      );
+      await store.completeCard(
+        {
+          card_id: 'y_mid_fail_decision',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim3.lease_token,
+          ack_card_version: (await store.getCardOrThrow('y_mid_fail_decision')).version,
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+
+      // 4. Intermediate card with clean decision gate + real verified git receipt -> auto-completes to done!
+      const claim4 = await store.claimCard(
+        { card_id: 'y_mid_ok', agent_id: 'core-engineer', session_id: 'sess_yolo' },
+        agent,
+      );
+      const res4 = await store.finishTask(
+        {
+          card_id: 'y_mid_ok',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim4.lease_token,
+          summary: 'Step 4 verified clean',
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+      expect(res4.column).toBe('done');
+      expect(res4.lease_status).toBe('completed');
+      expect(res4.yolo_outcome).toBe('auto_done');
+      expect(res4.receipt?.verification_mode).toBe('verified');
+      expect((await store.getCardOrThrow('y_mid_ok')).completion_summary).toBe('Step 4 verified clean');
+
+      // 5. Final YOLO target ALWAYS stops in review even with verified git receipt and clean decisions
+      const claim5 = await store.claimCard(
+        { card_id: 'y_final', agent_id: 'core-engineer', session_id: 'sess_yolo' },
+        agent,
+      );
+      const res5 = await store.finishTask(
+        {
+          card_id: 'y_final',
+          agent_id: 'core-engineer',
+          session_id: 'sess_yolo',
+          lease_token: claim5.lease_token,
+          summary: 'Final target ready for human review',
+          receipt: validReceipt({ repo_path: repoDir, branch: 'main', commit_shas: [commitSha] }),
+        },
+        agent,
+      );
+      expect(res5.column).toBe('review');
+      expect(res5.yolo_outcome).toBe('target_review');
+      expect(res5.lease_status).toBe('active');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('34. yolo_before stops agent nextTask and claimCard while letting upstream intermediate tasks auto-complete and surface reached_stop_before_ids', async () => {
+    const store = new SqliteStore(':memory:');
+    const agent = agentActor('core-engineer', 'sess_stop');
+    try {
+      await store.createCard(
+        { id: 'sb_up', title: 'Upstream prep', column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'sb_gate',
+          title: 'Stop-before gate',
+          column: 'ready',
+          depends_on: ['sb_up'],
+          yolo_mode: 'yolo_before',
+        },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'sb_target',
+          title: 'Downstream target',
+          column: 'ready',
+          depends_on: ['sb_gate'],
+          yolo_mode: 'yolo',
+        },
+        USER_ACTOR,
+      );
+
+      // Upstream card runs & auto-completes via finishTask, reporting reached_stop_before_ids: ['sb_gate']
+      const next1 = await store.nextTask({ agent_id: 'core-engineer' });
+      expect(next1.candidates.map((c) => c.id)).toEqual(['sb_up']);
+
+      const claimUp = await store.claimCard(
+        { card_id: 'sb_up', agent_id: 'core-engineer', session_id: 'sess_stop' },
+        agent,
+      );
+      const finishUp = await store.finishTask(
+        {
+          card_id: 'sb_up',
+          agent_id: 'core-engineer',
+          session_id: 'sess_stop',
+          lease_token: claimUp.lease_token,
+          summary: 'Upstream prep finished',
+          receipt: validReceipt(),
+        },
+        agent,
+      );
+      expect(finishUp.column).toBe('done');
+      expect(finishUp.yolo_outcome).toBe('auto_done');
+      expect(finishUp.reached_stop_before_ids).toEqual(['sb_gate']);
+
+      // Even though sb_up is done, sb_gate is guarded by yolo_before: hidden from nextTask & rejected on agent claimCard
+      const next2 = await store.nextTask({ agent_id: 'core-engineer' });
+      expect(next2.candidates).toEqual([]);
+
+      await expect(
+        store.claimCard(
+          { card_id: 'sb_gate', agent_id: 'core-engineer', session_id: 'sess_stop' },
+          agent,
+        ),
+      ).rejects.toMatchObject({
+        code: 'POLICY_DENIED',
+        statusCode: 403,
+        details: expect.objectContaining({ reason: 'YOLO_STOP_BEFORE' }),
+      });
+
+      // Human clears yolo_before -> off, unblocking agent execution
+      await store.setYoloMode({ card_id: 'sb_gate', yolo_mode: 'off' }, USER_ACTOR);
+      const next3 = await store.nextTask({ agent_id: 'core-engineer' });
+      expect(next3.candidates.map((c) => c.id)).toEqual(['sb_gate']);
+
+      const claimGate = await store.claimCard(
+        { card_id: 'sb_gate', agent_id: 'core-engineer', session_id: 'sess_stop' },
+        agent,
+      );
+      expect(claimGate.column).toBe('in_progress');
     } finally {
       await store.close();
     }

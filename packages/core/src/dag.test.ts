@@ -4,6 +4,8 @@ import {
   assertAcyclic,
   computeReady,
   getUnresolvedDependencies,
+  getUpstreamAncestors,
+  solveYoloSubgraph,
   topologicalSort,
   wouldCreateCycle,
   type DependencyEdge,
@@ -198,5 +200,68 @@ describe('@bates/core DefaultDagEngine', () => {
       'p1_late',
       'p2_a',
     ]);
+  });
+
+  it('solves YOLO subgraph roles, nested targets, stop_before guards, and inactive columns', () => {
+    const deps: DependencyEdge[] = [
+      { card_id: 'b', depends_on_id: 'a' },
+      { card_id: 'inner', depends_on_id: 'b' },
+      { card_id: 'stop', depends_on_id: 'inner' },
+      { card_id: 'outer', depends_on_id: 'stop' },
+      { card_id: 'stop_leaf', depends_on_id: 'prep' },
+      { card_id: 'unblocked_after_backlog', depends_on_id: 'normal_up' },
+    ];
+    const cards: Card[] = [
+      makeCard({ id: 'a', column: 'ready' }),
+      makeCard({ id: 'b', column: 'in_progress' }),
+      makeCard({ id: 'inner', column: 'ready', yolo_mode: 'yolo' }),
+      makeCard({ id: 'stop', column: 'ready', yolo_mode: 'yolo_before' }),
+      makeCard({ id: 'outer', column: 'ready', yolo_mode: 'yolo' }),
+      makeCard({ id: 'prep', column: 'ready' }),
+      makeCard({ id: 'stop_leaf', column: 'ready', yolo_mode: 'yolo_before' }),
+      makeCard({ id: 'normal_up', column: 'ready' }),
+      makeCard({ id: 'unblocked_after_backlog', column: 'backlog', yolo_mode: 'yolo' }),
+      makeCard({ id: 'unrelated', column: 'ready' }),
+    ];
+
+    const solved = dag.solveYoloSubgraph(cards, deps);
+    expect(solved.target_ids).toEqual(['outer']);
+    expect(solved.stop_before_ids).toEqual(['stop', 'stop_leaf']);
+    expect(solved.nodes.get('outer')?.role).toBe('target');
+    expect(solved.nodes.get('outer')?.chain_target_ids).toEqual(['outer']);
+    expect(solved.nodes.get('stop')?.role).toBe('stop_before');
+    expect(solved.nodes.get('stop')?.chain_target_ids).toEqual([]);
+    expect(solved.nodes.get('inner')?.role).toBe('intermediate');
+    expect(solved.nodes.get('inner')?.chain_target_ids).toEqual(['outer', 'stop']);
+    expect(solved.nodes.get('a')?.role).toBe('intermediate');
+    expect(solved.nodes.get('b')?.role).toBe('intermediate');
+    expect(solved.nodes.get('prep')?.role).toBe('intermediate');
+    expect(solved.nodes.get('stop_leaf')?.role).toBe('stop_before');
+    // Unapproved backlog card must not activate YOLO on upstream cards
+    expect(solved.nodes.get('normal_up')?.role).toBe('none');
+    expect(solved.nodes.get('unblocked_after_backlog')?.role).toBe('none');
+    expect(solved.nodes.get('unrelated')?.role).toBe('none');
+
+    expect([...getUpstreamAncestors('outer', deps)].sort()).toEqual([
+      'a',
+      'b',
+      'inner',
+      'stop',
+    ]);
+
+    const readyWithoutStops = solveYoloSubgraph(cards, deps);
+    expect(readyWithoutStops.intermediate_ids).toEqual(['a', 'b', 'inner', 'prep']);
+
+    const readyForAgent = computeReady(
+      [
+        makeCard({ id: 'r1', column: 'ready', yolo_mode: 'off' }),
+        makeCard({ id: 'r2', column: 'ready', yolo_mode: 'yolo' }),
+        makeCard({ id: 'r3', column: 'ready', yolo_mode: 'yolo_before' }),
+      ],
+      [],
+      undefined,
+      { exclude_yolo_stop_before: true },
+    );
+    expect(readyForAgent.map((c) => c.id)).toEqual(['r1', 'r2']);
   });
 });

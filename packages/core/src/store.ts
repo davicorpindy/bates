@@ -58,7 +58,9 @@ import type {
   WorkMetricsOutput,
   WorkflowState,
   YoloMode,
+  YoloRole,
 } from './types.js';
+import type { YoloGraphSolution } from './dag.js';
 
 // ============================================================================
 // Core Engine / Adapter Interfaces (Wave 1 - Wave 3)
@@ -70,6 +72,7 @@ export interface ComputeReadyOptions {
   repo?: string | undefined;
   target_release?: string | undefined;
   priority?: Priority | undefined;
+  exclude_yolo_stop_before?: boolean | undefined;
 }
 
 /**
@@ -101,6 +104,10 @@ export interface DagEngine {
     activeLeaseCardIds?: ReadonlySet<string>,
     options?: ComputeReadyOptions,
   ): Card[];
+  solveYoloSubgraph?(
+    cards: ReadonlyArray<Pick<Card, 'id' | 'column'> & { yolo_mode?: YoloMode | undefined }>,
+    dependencies: ReadonlyArray<Pick<CardDependency, 'card_id' | 'depends_on_id'>>,
+  ): YoloGraphSolution;
 }
 
 export interface ReceiptVerificationInput {
@@ -409,6 +416,60 @@ export interface DeleteTaskNoteResult {
   id: string;
   card_id: string;
   event: EventRecord;
+}
+
+export interface SetYoloModeInput {
+  card_id: string;
+  yolo_mode: YoloMode;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface SetYoloModeResult {
+  card: Card;
+  approved_cards: Card[];
+  cleared_yolo_card_ids: string[];
+  events: EventRecord[];
+}
+
+export type YoloOutcome =
+  | 'none'
+  | 'target_review'
+  | 'auto_done'
+  | 'escalated_to_review';
+
+export interface FinishTaskInput {
+  card_id: string;
+  agent_id: string;
+  session_id: string;
+  lease_token: number;
+  agent_model?: string | undefined;
+  role?: AgentRole | undefined;
+  harness?: string | undefined;
+  expected_version?: number | undefined;
+  summary: string;
+  pr_url?: string | undefined;
+  receipt?: ReceiptSubmission | undefined;
+  artifact_ids?: string[] | undefined;
+  last_seen_seq?: number | undefined;
+  ack_card_version?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface FinishTaskResult {
+  card_id: string;
+  column: CardColumn;
+  version: number;
+  lease_token: number;
+  lease_status: LeaseStatus;
+  receipt: Receipt | null;
+  receipt_id: string | null;
+  yolo_outcome: YoloOutcome;
+  escalation_reason: string | null;
+  yolo_role: YoloRole;
+  yolo_target_ids: string[];
+  reached_stop_before_ids: string[];
+  event_seq: number;
 }
 
 export interface UpdateCardResult {
@@ -818,4 +879,13 @@ export interface Store {
     actor: ActorContext,
   ): Promise<DeleteTaskNoteResult>;
   listTaskNotes?(cardId: string, kind?: TaskNoteKind): Promise<TaskNote[]>;
+  solveYoloSubgraph?(): Promise<YoloGraphSolution>;
+  setYoloMode?(
+    input: SetYoloModeInput,
+    actor: ActorContext,
+  ): Promise<SetYoloModeResult>;
+  finishTask?(
+    input: FinishTaskInput,
+    actor: ActorContext,
+  ): Promise<FinishTaskResult>;
 }
