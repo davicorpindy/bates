@@ -20,6 +20,10 @@ import {
   type PolicyEvaluator,
   type StoreDependencies,
 } from '@bates/core';
+import {
+  CAVEMAN_RUNTIME_DIRECTIVE,
+  PONYTAIL_RUNTIME_DIRECTIVE,
+} from '@bates/policy';
 import { createBatesMcpServer } from './server-factory.js';
 import {
   BATES_MCP_TOOL_NAMES,
@@ -2788,5 +2792,137 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
       { id: 'grp_ui', name: 'Frontend', prefix: 'UI' },
       { id: autoAuth1.card.group_id!, name: 'Authentication', prefix: 'AUTH' },
     ]);
+  });
+
+  it('assigns lanes cleanly when propose_task and batch_propose pass group alias instead of group_prefix', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const { client, store } = harness;
+
+    await store.createGroup({ id: 'grp_ui', name: 'Frontend', prefix: 'UI', position: 0 }, OPERATOR_ACTOR);
+    await store.createGroup({ id: 'grp_core', name: 'Core', prefix: 'CORE', position: 1 }, OPERATOR_ACTOR);
+
+    const proposed = parseToolJson<{
+      card: { id: string; group_id: string | null; display_id: string | null; column: string };
+    }>(
+      await client.callTool({
+        name: 'propose_task',
+        arguments: {
+          agent_id: 'planner_alias',
+          session_id: 'sess_alias',
+          id: 'c_prop_group_alias',
+          title: 'Polish Kanban badges',
+          group: 'UI',
+        },
+      }),
+    );
+    expect(proposed.card.column).toBe('backlog');
+    expect(proposed.card.group_id).toBe('grp_ui');
+    expect(proposed.card.display_id).toBe('UI-01');
+
+    const batched = parseToolJson<{
+      cards: Array<{ id: string; group_id: string | null; display_id: string | null }>;
+    }>(
+      await client.callTool({
+        name: 'batch_propose',
+        arguments: {
+          agent_id: 'planner_alias',
+          session_id: 'sess_alias',
+          tasks: [
+            {
+              id: 'c_batch_group_ui',
+              title: 'Polish Graph toolbar',
+              group: 'UI',
+            },
+            {
+              id: 'c_batch_group_core',
+              title: 'Tighten Core contracts',
+              group_prefix: 'CORE',
+            },
+          ],
+        },
+      }),
+    );
+    expect(batched.cards).toEqual([
+      expect.objectContaining({ id: 'c_batch_group_ui', group_id: 'grp_ui', display_id: 'UI-02' }),
+      expect.objectContaining({ id: 'c_batch_group_core', group_id: 'grp_core', display_id: 'CORE-01' }),
+    ]);
+  });
+
+  it('wires active instruction compression style into MCP instructions, tool descriptions, and poteto-agent prompt', async () => {
+    const defaultHarness = await createTestHarness();
+    activeHarnesses.push(defaultHarness);
+    const defaultInstructions = defaultHarness.client.getInstructions() ?? '';
+    expect(defaultInstructions).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(defaultInstructions).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+
+    const defaultPrompt = await defaultHarness.client.getPrompt({
+      name: 'poteto-agent',
+      arguments: { task: 'Inspect tools' },
+    });
+    const defaultPromptText = JSON.stringify(defaultPrompt.messages);
+    expect(defaultPromptText).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(defaultPromptText).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+
+    const defaultTools = await defaultHarness.client.listTools();
+    const defaultProposeDesc = defaultTools.tools.find((t) => t.name === 'propose_task')?.description ?? '';
+    expect(defaultProposeDesc).toContain('board_snapshot.groups');
+
+    // Store with active bates:instruction_style = 'off' disables compression and directives
+    const offStore = new SqliteStore(':memory:', {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const proposedStyle = await offStore.proposeDecision(
+      {
+        title: 'Disable compression',
+        rationale: 'Keep full prose',
+        scope: 'global',
+        rule_kind: 'config',
+        rule_key: 'bates:instruction_style',
+        rule_value: 'off',
+      },
+      OPERATOR_ACTOR,
+    );
+    await offStore.updateDecision(
+      {
+        id: proposedStyle.decision.id,
+        expected_version: proposedStyle.decision.version,
+        status: 'active',
+        approved_by: OPERATOR_ACTOR.actor_id,
+      },
+      OPERATOR_ACTOR,
+    );
+    const offServer = createBatesMcpServer(offStore);
+    const offClient = new Client({ name: 'off-style-client', version: '0.1.0-dev' });
+    const [oct, ost] = InMemoryTransport.createLinkedPair();
+    await Promise.all([offServer.connect(ost), offClient.connect(oct)]);
+    activeHarnesses.push({
+      store: offStore,
+      client: offClient,
+      events: [],
+      close: async () => {
+        await Promise.allSettled([offClient.close(), offServer.close()]);
+        await offStore.close();
+      },
+    });
+
+    const offInstructions = offClient.getInstructions() ?? '';
+    expect(offInstructions).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(offInstructions).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+
+    const offPrompt = await offClient.getPrompt({
+      name: 'poteto-agent',
+      arguments: { task: 'Inspect tools' },
+    });
+    const offPromptText = JSON.stringify(offPrompt.messages);
+    expect(offPromptText).not.toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(offPromptText).not.toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+
+    const offTools = await offClient.listTools();
+    const offProposeDesc = offTools.tools.find((t) => t.name === 'propose_task')?.description ?? '';
+    expect(Buffer.byteLength(defaultProposeDesc, 'utf8')).toBeLessThan(
+      Buffer.byteLength(offProposeDesc, 'utf8'),
+    );
   });
 });

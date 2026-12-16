@@ -33,7 +33,12 @@ import {
   type ProposeDecisionRecordInput,
   type Store,
 } from '@bates/core';
-import { DefaultPolicyEvaluator } from '@bates/policy';
+import {
+  DefaultPolicyEvaluator,
+  compressInstructionMarkdown,
+  resolveInstructionCompressionStyle,
+  type InstructionCompressionStyle,
+} from '@bates/policy';
 import { KANVAS_MCP_TOOL_NAMES, registerKanvasTools } from './kanvas-tools.js';
 import { organizeProposals } from './organize.js';
 
@@ -131,6 +136,7 @@ export interface BatesMcpOptions {
   artifactsDir?: string | undefined;
   maxArtifactBytes?: number | undefined;
   updateCachePath?: string | undefined;
+  compressionStyle?: InstructionCompressionStyle | undefined;
 }
 
 interface ActorFields {
@@ -228,27 +234,10 @@ export const SelectProjectOutputSchema = z.object({
   session_project: McpProjectIdentitySchema,
 });
 
-const ProjectSelectorField = z
-  .string()
-  .min(1)
-  .optional()
-  .describe(
-    'Optional registered project id or repo_path to target for this call without changing the session default.',
-  );
-
 function extractInputShape<T extends z.ZodRawShape>(
   schema: z.ZodObject<T> | z.ZodEffects<z.ZodObject<T>>,
 ): T {
   return schema instanceof z.ZodEffects ? schema.innerType().shape : schema.shape;
-}
-
-function withProjectSelector<T extends z.ZodRawShape>(
-  shape: T,
-): T & { project: typeof ProjectSelectorField } {
-  return {
-    ...shape,
-    project: ProjectSelectorField,
-  };
 }
 
 function normalizeOptionalString(value: string | undefined): string | undefined {
@@ -506,14 +495,22 @@ function summarizeRegisteredProjects(
   }));
 }
 
-function formatGuidanceSuffix(registry: ProjectsRegistry): string {
-  if (registry.projects.length === 0) {
-    return 'No projects are currently registered. Call `register_project` with `repo_path` to initialize and bind a board.';
+function formatGuidanceSuffix(
+  registry: ProjectsRegistry,
+  compressionStyle?: InstructionCompressionStyle,
+): string {
+  const raw =
+    registry.projects.length === 0
+      ? 'No projects are currently registered. Call `register_project` with `repo_path` to initialize and bind a board.'
+      : `Registered projects: [${registry.projects
+          .map((entry) => `${entry.id} (${entry.repo_path})`)
+          .join(', ')}]. Call \`register_project\` for a new workspace or \`select_project\` (or pass \`project\`) to target an existing board.`;
+  if (!compressionStyle || compressionStyle === 'off') {
+    return raw;
   }
-  const listing = registry.projects
-    .map((entry) => `${entry.id} (${entry.repo_path})`)
-    .join(', ');
-  return `Registered projects: [${listing}]. Call \`register_project\` for a new workspace or \`select_project\` (or pass \`project\`) to target an existing board.`;
+  return compressInstructionMarkdown(raw, compressionStyle, {
+    appendDirectives: false,
+  }).markdown;
 }
 
 function isResolvedProjectStore(
@@ -549,8 +546,13 @@ export function createRegistryProjectRouter(
     | 'lockProject'
     | 'defaultProject'
     | 'repoPath'
+    | 'compressionStyle'
   >,
 ): BatesMcpProjectRouter {
+  const routerCompressionStyle = resolveInstructionCompressionStyle(
+    undefined,
+    options?.compressionStyle,
+  );
   const projectsRegistryPath = normalizeOptionalString(options?.projectsRegistryPath);
   const customResolveStore = options?.resolveStore;
   const lockProject = options?.lockProject === true;
@@ -729,7 +731,7 @@ export function createRegistryProjectRouter(
         }
 
         throw errors.notFound(
-          `Project "${explicitSelector}" is not registered. ${formatGuidanceSuffix(registry)}`,
+          `Project "${explicitSelector}" is not registered. ${formatGuidanceSuffix(registry, routerCompressionStyle)}`,
           {
             project: explicitSelector,
             registered_projects: summarizeRegisteredProjects(registry),
@@ -756,7 +758,7 @@ export function createRegistryProjectRouter(
 
       if (unmatchedWorkspaceRoots.length > 0 && strictWorkspaceRouting) {
         throw errors.notFound(
-          `No registered Bates project matches workspace root(s): ${unmatchedWorkspaceRoots.join(', ')}. ${formatGuidanceSuffix(registry)}`,
+          `No registered Bates project matches workspace root(s): ${unmatchedWorkspaceRoots.join(', ')}. ${formatGuidanceSuffix(registry, routerCompressionStyle)}`,
           {
             workspace_roots: unmatchedWorkspaceRoots,
             registered_projects: summarizeRegisteredProjects(registry),
@@ -801,7 +803,7 @@ export function createRegistryProjectRouter(
       }
 
       throw errors.notFound(
-        `No active Bates project is bound to this session. ${formatGuidanceSuffix(registry)}`,
+        `No active Bates project is bound to this session. ${formatGuidanceSuffix(registry, routerCompressionStyle)}`,
         {
           registered_projects: summarizeRegisteredProjects(registry),
         },
@@ -968,7 +970,7 @@ export function createRegistryProjectRouter(
       if (!matched) {
         const target = projectId ?? repoPath!;
         throw errors.notFound(
-          `Project "${target}" is not registered. ${formatGuidanceSuffix(registry)}`,
+          `Project "${target}" is not registered. ${formatGuidanceSuffix(registry, routerCompressionStyle)}`,
           {
             ...(projectId !== undefined ? { project_id: projectId } : {}),
             ...(repoPath !== undefined ? { repo_path: repoPath } : {}),
@@ -1161,12 +1163,37 @@ export function registerBatesTools(
   const router =
     options?.projectRouter ?? createRegistryProjectRouter(store, options);
 
+  const compressionStyle = resolveInstructionCompressionStyle(
+    undefined,
+    options?.compressionStyle,
+  );
+  const compressHint = (text: string): string =>
+    compressInstructionMarkdown(text, compressionStyle, {
+      appendDirectives: false,
+    }).markdown;
+  const projectSelectorField = z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      compressHint(
+        'Optional registered project id or repo_path to target for this call without changing the session default.',
+      ),
+    );
+  const withScopedProjectSelector = <T extends z.ZodRawShape>(
+    shape: T,
+  ): T & { project: typeof projectSelectorField } => ({
+    ...shape,
+    project: projectSelectorField,
+  });
+
   server.registerTool(
     'board_snapshot',
     {
-      description:
+      description: compressHint(
         'Return a token-budgeted summary of board column counts, groups (workstream names & prefixes), cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence. Pass notes_card_id to read that task conversation. After reading an operator reply, use add_note with ack_note_id and ack_revision (edited_at or created_at).',
-      inputSchema: withProjectSelector({ ...MCP_TOOL_SCHEMAS.board_snapshot.input.shape, notes_card_id: z.string().trim().min(1).optional() }),
+      ),
+      inputSchema: withScopedProjectSelector({ ...MCP_TOOL_SCHEMAS.board_snapshot.input.shape, notes_card_id: z.string().trim().min(1).optional() }),
       outputSchema: BoardSnapshotToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -1187,9 +1214,10 @@ export function registerBatesTools(
   server.registerTool(
     'next_task',
     {
-      description:
+      description: compressHint(
         'Return unblocked, unclaimed ready cards in priority/rank order (boosting needs_agent_sync cards first) along with WIP status, pending_feedback_cards, and pending_decisions.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.next_task.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.next_task.input.shape),
       outputSchema: NextTaskToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -1205,9 +1233,10 @@ export function registerBatesTools(
   server.registerTool(
     'claim_task',
     {
-      description:
+      description: compressHint(
         'Atomically claim a ready/backlog card with CAS version checking and receive a monotonic fencing lease token; rejects with DECISION_APPROVAL_REQUIRED when pending governance decisions require approval.',
-      inputSchema: withProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.claim_task.input)),
+      ),
+      inputSchema: withScopedProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.claim_task.input)),
       outputSchema: MCP_TOOL_SCHEMAS.claim_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1233,9 +1262,10 @@ export function registerBatesTools(
   server.registerTool(
     'heartbeat',
     {
-      description:
+      description: compressHint(
         'Renew an active claim lease, update work_state (working | waiting_for_input), check inbox for operator edits or unread human comments (using last_seen_seq), and acknowledge card edits via ack_card_version.',
-      inputSchema: withProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.heartbeat.input)),
+      ),
+      inputSchema: withScopedProjectSelector(extractInputShape(MCP_TOOL_SCHEMAS.heartbeat.input)),
       outputSchema: MCP_TOOL_SCHEMAS.heartbeat.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1261,9 +1291,10 @@ export function registerBatesTools(
   server.registerTool(
     'post_progress',
     {
-      description:
+      description: compressHint(
         'Append a lease-fenced progress update with optional work_state (working | waiting_for_input), receive inbox feedback, and optionally acknowledge via ack_card_version.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.post_progress.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.post_progress.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.post_progress.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1288,9 +1319,10 @@ export function registerBatesTools(
   server.registerTool(
     'comment',
     {
-      description:
+      description: compressHint(
         'Append an agent comment (note, question, blocker, or review_note) to a card.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.comment.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.comment.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.comment.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1326,9 +1358,10 @@ export function registerBatesTools(
   server.registerTool(
     'request_review',
     {
-      description:
+      description: compressHint(
         'Move a claimed card into review (provide a concise summary to record completion_summary); fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.request_review.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.request_review.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.request_review.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1353,9 +1386,10 @@ export function registerBatesTools(
   server.registerTool(
     'complete_task',
     {
-      description:
+      description: compressHint(
         'Complete a claimed card with a proof-of-work receipt and concise summary (persisted as completion_summary); fails with CARD_UPDATED_ACK_REQUIRED if the operator edited the card since claim without matching ack_card_version.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.complete_task.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.complete_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.complete_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1380,9 +1414,10 @@ export function registerBatesTools(
   server.registerTool(
     'release_task',
     {
-      description:
+      description: compressHint(
         'Release an active claim lease and return the card to ready, backlog, or blocked. Workers must pass their matching lease_token; PM/Overlord (role="pm") or operator users may pass force=true to reclaim stuck or expired worker leases without spoofing identity.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.release_task.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.release_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.release_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1407,9 +1442,10 @@ export function registerBatesTools(
   server.registerTool(
     'create_task',
     {
-      description:
+      description: compressHint(
         'Create a new card with optional DAG dependencies (cycle-checked), department, repo, and target release. Inspect board_snapshot.groups first and pass an existing group prefix or group_id (or create one via create_group) rather than leaving tasks in Ungrouped; when omitted, auto_group infers a matching workstream unless auto_group=false.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.create_task.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.create_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.create_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1531,9 +1567,10 @@ export function registerBatesTools(
   server.registerTool(
     'propose_decision',
     {
-      description:
+      description: compressHint(
         'Propose a scoped policy rule; detects contradictions against active rules and opens a blocking conflict card when needed.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.propose_decision.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.propose_decision.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.propose_decision.output.shape,
       annotations: MUTATION_ANNOTATIONS,
     },
@@ -1575,9 +1612,10 @@ export function registerBatesTools(
   server.registerTool(
     'get_policy',
     {
-      description:
+      description: compressHint(
         'Return token-budgeted active policy rules applicable to the calling agent, department, repo, model, or card.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.get_policy.input.shape),
+      ),
+      inputSchema: withScopedProjectSelector(MCP_TOOL_SCHEMAS.get_policy.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.get_policy.output.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -1596,8 +1634,9 @@ export function registerBatesTools(
   server.registerTool(
     'list_projects',
     {
-      description:
+      description: compressHint(
         'List registered Bates projects from projects.json with active_project_id, is_active, and the current MCP session bound project.',
+      ),
       inputSchema: ListProjectsInputSchema.shape,
       outputSchema: ListProjectsOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -1608,8 +1647,9 @@ export function registerBatesTools(
   server.registerTool(
     'register_project',
     {
-      description:
+      description: compressHint(
         'Register a project directory in projects.json (inferring name from package.json/directory if omitted), optionally auto-initializing .bates/bates.db and binding the active session.',
+      ),
       inputSchema: RegisterProjectInputSchema.shape,
       outputSchema: RegisterProjectOutputSchema.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -1620,8 +1660,9 @@ export function registerBatesTools(
   server.registerTool(
     'select_project',
     {
-      description:
+      description: compressHint(
         'Switch the active project in projects.json and bind this MCP session to the selected project by project_id or repo_path (fails closed with NOT_FOUND if unregistered).',
+      ),
       inputSchema: SelectProjectInputSchema.shape,
       outputSchema: SelectProjectOutputSchema.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -1633,11 +1674,12 @@ export function registerBatesTools(
     router,
     options,
     onEvent,
-    projectSelectorField: ProjectSelectorField,
-    withProjectSelector,
+    projectSelectorField,
+    withProjectSelector: withScopedProjectSelector,
     buildAgentActor: (args) => buildAgentActor(args, getDetectedHarness),
     runRoutedMutation: (projectSelector, outputSchema, fn) =>
       runRoutedMutation(router, projectSelector, outputSchema, onEvent, fn),
     mutationAnnotations: MUTATION_ANNOTATIONS,
+    compressDescription: compressHint,
   });
 }

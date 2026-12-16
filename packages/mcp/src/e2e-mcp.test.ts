@@ -24,6 +24,10 @@ import {
   type EventRecord,
 } from '@bates/core';
 import { createBatesServer, type BatesServer } from '@bates/server';
+import {
+  CAVEMAN_RUNTIME_DIRECTIVE,
+  PONYTAIL_RUNTIME_DIRECTIVE,
+} from '@bates/policy';
 import { createStatelessHttpMcpHandler } from './index.js';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -980,4 +984,59 @@ describe('@bates/mcp E2E live client, concurrency, fencing & security oracle', (
     await client.close();
     expect(stderrChunks.join('')).toBe('');
   }, 20_000);
+
+  it('assigns group cleanly on propose_task and batch_propose with group field and emits compressed instructions over live HTTP MCP', async () => {
+    const dbDir = createTempDir('bates-e2e-group-db-');
+    const store = openTempStore(path.join(dbDir, 'group.db'));
+    await store.createGroup(
+      { id: 'grp_ui', name: 'Frontend', prefix: 'UI', position: 0 },
+      { actor_type: 'user', actor_id: 'e2e-setup' },
+    );
+
+    const { server } = startHttpMcpServer(store, 'e2e-group-token');
+    const address = await server.start();
+    const mcpUrl = new URL(`${address.url}/mcp`);
+    const client = await createHttpMcpClient(mcpUrl, server.getToken(), 'e2e-group-client');
+
+    const instructions = client.getInstructions() ?? '';
+    expect(instructions).toContain(CAVEMAN_RUNTIME_DIRECTIVE);
+    expect(instructions).toContain(PONYTAIL_RUNTIME_DIRECTIVE);
+
+    const singleRes = parseToolTextJson(
+      await client.callTool({
+        name: 'propose_task',
+        arguments: {
+          agent_id: 'e2e_planner',
+          session_id: 'sess_e2e_grp',
+          id: 't_e2e_ui_1',
+          title: 'Overhaul sidebar header',
+          group: 'UI',
+        },
+      }),
+    ) as { card: { id: string; group_id: string | null; display_id: string | null } };
+    expect(singleRes.card.group_id).toBe('grp_ui');
+    expect(singleRes.card.display_id).toBe('UI-01');
+
+    const batchRes = parseToolTextJson(
+      await client.callTool({
+        name: 'batch_propose',
+        arguments: {
+          agent_id: 'e2e_planner',
+          session_id: 'sess_e2e_grp',
+          tasks: [
+            {
+              id: 't_e2e_ui_2',
+              title: 'Polish drawer backdrop',
+              group: 'UI',
+            },
+          ],
+        },
+      }),
+    ) as { cards: Array<{ id: string; group_id: string | null; display_id: string | null }> };
+    expect(batchRes.cards[0]).toMatchObject({
+      id: 't_e2e_ui_2',
+      group_id: 'grp_ui',
+      display_id: 'UI-02',
+    });
+  });
 });
