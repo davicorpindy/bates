@@ -54,7 +54,7 @@ try {
   await page.screenshot({ path: 'browser-shots/graph.png' });
   await page.getByRole('button', { name: /^Kanban\b/i }).first().click();
   await graph.waitFor({ state: 'detached' });
-  await page.getByText(title, { exact: true }).first().waitFor();
+  await page.getByRole('main').getByRole('button', { name: /: Verify board refresh$/ }).waitFor();
   await page.screenshot({ path: 'browser-shots/kanban.png' });
   await page.getByRole('button', { name: /^Graph\b/i }).first().click();
   await graph.waitFor();
