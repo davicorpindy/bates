@@ -7,6 +7,7 @@
  * See root THIRD_PARTY_NOTICES.md for the full MIT license text.
  */
 
+import { projectLanes, suggestLanes } from './graph-lanes.js';
 import {
   useCallback,
   useEffect,
@@ -373,9 +374,18 @@ export function GraphView({
     return groupFilter;
   }, [groupFilter]);
 
+  const [panel, setPanel] = useState<'history' | 'suggest' | null>(null);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const history = useMemo(() => (allCards ?? cards).filter(c => c.column === 'done'), [allCards, cards]);
+  const suggestions = useMemo(() => suggestLanes(tasks, graphGroups), [tasks, graphGroups]);
+  const projection = useMemo(() => projectLanes(tasks, normalizedGroupFilter, expandedDoneGroups, showDone),
+    [tasks, normalizedGroupFilter, expandedDoneGroups, showDone]);
   const layout: GraphLayoutResult = useMemo(
     () =>
-      layoutGraph(tasks, graphGroups, {
+      layoutGraph(projection.visible, graphGroups, {
+        allTasks: projection.allTasks,
+        stubs: projection.stubs,
+        emptyLanes: manualMode,
         orientation,
         levelGap,
         manualMode,
@@ -385,7 +395,7 @@ export function GraphView({
         focusedTaskId,
       }),
     [
-      tasks,
+      projection,
       graphGroups,
       orientation,
       levelGap,
@@ -762,7 +772,7 @@ export function GraphView({
     [cards],
   );
   const hasUngrouped = useMemo(
-    () => cards.some((c) => c.column !== 'archived' && !c.group_id),
+    () => cards.some((c) => c.column !== 'archived' && c.column !== 'done' && !c.group_id),
     [cards],
   );
 
@@ -794,6 +804,7 @@ export function GraphView({
 
           {graphGroups.map((g) => {
             const active = groupFilter === g.id;
+            if (!manualMode && !active && !tasks.some(t => t.groupId === g.id && t.state !== 'done')) return null;
             const count = tasks.filter((t) => t.groupId === g.id).length;
             return (
               <button
@@ -833,6 +844,14 @@ export function GraphView({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {suggestions.size > 0 && onChangeGroup && (
+            <button type="button" aria-expanded={panel === 'suggest'} onClick={() => setPanel(panel === 'suggest' ? null : 'suggest')}>
+              Suggestions ({suggestions.size})
+            </button>
+          )}
+          <button type="button" aria-expanded={panel === 'history'} onClick={() => setPanel(panel === 'history' ? null : 'history')}>
+            History ({history.length})
+          </button>
           {yoloActiveCount > 0 && (
             <span
               data-testid="yolo-chip"
@@ -939,6 +958,46 @@ export function GraphView({
         </div>
       </div>
 
+      {panel && (
+        <section className="absolute inset-x-0 top-12 z-30 mx-auto max-h-[70%] max-w-xl overflow-auto rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-4 text-sm shadow-xl"
+          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setPanel(null); } }}>
+          <div className="mb-3 flex items-center justify-between">
+            <strong>{panel === 'history' ? 'Completed across all groups' : 'Suggested groups'}</strong>
+            <button type="button" onClick={() => setPanel(null)}>Close</button>
+          </div>
+          {panel === 'history' ? (
+            <>
+              <input autoFocus type="search" aria-label="Search completed tasks" placeholder="Search by task, ID or group"
+                className="mb-2 w-full rounded bg-[var(--bh-bg-canvas)] p-2" value={historyQuery}
+                onChange={e => setHistoryQuery(e.target.value)} />
+              <div className="empty:after:content-['No_matches']">
+                {history.map(card => {
+                  const name = groups.find(g => g.id === card.group_id)?.name ?? 'Ungrouped';
+                  if (![card.id, card.display_id, card.title, name].join(' ').toLowerCase().includes(historyQuery.trim().toLowerCase())) return null;
+                  return <button key={card.id} type="button" className="block w-full rounded p-2 text-left hover:bg-[var(--bh-bg-elevated)]"
+                    onClick={() => { setPanel(null); onSelectCard(card); }}>
+                    <span className="block text-xs text-[var(--bh-text-secondary)]">{name} · {card.display_id ?? card.id}</span>
+                    {card.title}
+                  </button>;
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="empty:after:content-['No_suggestions']">
+              {[...suggestions].map(([id, match]) => {
+                const card = cardById.get(id);
+                if (!card) return null;
+                return <div key={id} className="flex items-center justify-between gap-3 py-2">
+                  <div>{card.title}<span className="block text-xs text-[var(--bh-text-secondary)]">{match.reason}</span></div>
+                  <button type="button" className="shrink-0 rounded border px-2 py-1" onClick={() => void onChangeGroup?.(card, match.group.id)}>
+                    Move to {match.group.name}
+                  </button>
+                </div>;
+              })}
+            </div>
+          )}
+        </section>
+      )}
       {/* Interactive pan/zoom canvas */}
       <div
         ref={viewportRef}
@@ -979,7 +1038,7 @@ export function GraphView({
                 No tasks to display
               </p>
               <p className="text-xs text-[var(--bh-text-secondary)]">
-                Check your filters or create a task to get started.
+                {history.length ? 'Open History for completed work or check your filters.' : 'Check your filters or create a task to get started.'}
               </p>
             </div>
           </div>
@@ -1656,4 +1715,5 @@ export function GraphView({
     </div>
   );
 }
+
 

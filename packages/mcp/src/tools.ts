@@ -11,6 +11,7 @@ import {
   MCP_TOOL_NAMES,
   MCP_TOOL_SCHEMAS,
   ProjectEntrySchema,
+  TaskNoteSchema,
   SqliteStore,
   errors,
   inferProjectName,
@@ -176,6 +177,7 @@ const McpUpdateNoticeSchema = z.object({
 });
 
 const BoardSnapshotToolOutputSchema = MCP_TOOL_SCHEMAS.board_snapshot.output.extend({
+  task_notes: z.array(TaskNoteSchema).optional(),
   _project: McpProjectIdentitySchema.optional(),
   _update: McpUpdateNoticeSchema.optional(),
 });
@@ -1162,16 +1164,21 @@ export function registerBatesTools(
     'board_snapshot',
     {
       description:
-        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence.',
-      inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.board_snapshot.input.shape),
+        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence. Pass notes_card_id to read that task conversation. After reading an operator reply, use add_note with ack_note_id and ack_revision (edited_at or created_at).',
+      inputSchema: withProjectSelector({ ...MCP_TOOL_SCHEMAS.board_snapshot.input.shape, notes_card_id: z.string().trim().min(1).optional() }),
       outputSchema: BoardSnapshotToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
     (args) =>
       runTool(BoardSnapshotToolOutputSchema, async () => {
-        const { project, ...toolArgs } = args;
+        const { project, notes_card_id, ...toolArgs } = args;
         const resolved = await router.resolveStore(project);
         const snapshot = await resolved.store.getBoardSnapshot(toolArgs);
+        if (notes_card_id) {
+          if (!resolved.store.listTaskNotes) throw errors.validation('Task notes unavailable');
+          const task_notes = await resolved.store.listTaskNotes(notes_card_id);
+          return attachReadMetadata({ ...snapshot, task_notes }, resolved.project, updateCachePath);
+        }
         return attachReadMetadata(snapshot, resolved.project, updateCachePath);
       }),
   );

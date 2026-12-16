@@ -2053,6 +2053,32 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
     expect(snapAfterHb.active_agents.find((a) => a.id === 'core-engineer')?.display_name).toBe('Rina');
   });
 
+  it('groups new proposals and confirms only the exact revision of an operator reply', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const { client, store } = harness;
+    const agent_id = 'workstream_planner';
+    const proposal = { agent_id, title: 'Implement OAuth login', id: 'login_flow', idempotency_key: 'login-plan' };
+    const first = await client.callTool({ name: 'propose_task', arguments: proposal });
+    expect(first.isError).not.toBe(true);
+    const { card } = parseToolJson<{ card: { id: string; display_id: string } }>(first);
+    expect(card.display_id).toBe('AUTH-01');
+    const retry = await client.callTool({ name: 'propose_task', arguments: proposal });
+    expect(parseToolJson(retry)).toEqual(parseToolJson(first));
+    const second = await client.callTool({ name: 'propose_task', arguments: { agent_id, title: 'Implement logout' } });
+    expect(parseToolJson(second)).toMatchObject({ card: { display_id: 'AUTH-02' } });
+    await store.createTaskNote({ card_id: card.id, kind: 'note', body: 'Use the existing provider' }, OPERATOR_ACTOR);
+    const snapshot = await client.callTool({ name: 'board_snapshot', arguments: { notes_card_id: card.id } });
+    const { task_notes } = parseToolJson<{ task_notes: { id: string; created_at: string }[] }>(snapshot);
+    const reply = task_notes[0]!;
+    const ack = { agent_id, card_id: card.id, ack_note_id: reply.id, body: 'I will reuse the provider' };
+    const stale = await client.callTool({ name: 'add_note', arguments: { ...ack, ack_revision: 'stale' } });
+    expect(stale.isError).toBe(true);
+    const confirmed = await client.callTool({ name: 'add_note', arguments: { ...ack, ack_revision: reply.created_at } });
+    expect(confirmed.isError).not.toBe(true);
+    expect(parseToolJson<{note: {body: string}}>(confirmed).note.body).toContain('[bates-ack:');
+  });
+
   it('supports propose_task, batch_propose (atomic), edit_proposal guard, withdraw_proposal, add/remove_dependency, create_group, and add_note', async () => {
     const harness = await createTestHarness();
     activeHarnesses.push(harness);

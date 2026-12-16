@@ -478,7 +478,7 @@ export function OpsBoard({
                     : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]'
                 }`}
               >
-                <header className="flex items-center justify-between gap-1.5 border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
+                <header className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--bh-border-hairline)] px-3 py-2.5">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span
@@ -509,7 +509,7 @@ export function OpsBoard({
                   </div>
 
                   {col === 'backlog' && (
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex max-w-full flex-wrap items-center gap-1">
                       {proposedCount > 0 && onApproveAllProposals && (
                         <button
                           type="button"
@@ -953,7 +953,7 @@ function OpsCardSurface({
         >
           <div className="flex min-w-0 items-center gap-1.5">
             <GripVertical className="h-3 w-3 shrink-0 text-[var(--bh-text-muted)] opacity-60 group-hover:opacity-100" />
-            <span className="font-medium text-[var(--bh-text-secondary)]">
+            <span title={card.display_id ?? card.id} className="truncate font-medium text-[var(--bh-text-secondary)]">
               {card.display_id ?? card.id}
             </span>
             <span className="text-[var(--bh-text-muted)] tabular-nums">
