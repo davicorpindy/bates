@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
-    "@bates/core": "*"
+    "@bates/core": "*",
+    "@bates/graph": "*"
   }
 }

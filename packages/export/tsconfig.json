@@ -8,6 +8,7 @@
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts"],
   "references": [
-    { "path": "../core" }
+    { "path": "../core" },
+    { "path": "../graph" }
   ]
 }
