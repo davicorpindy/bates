@@ -1,14 +1,22 @@
-<!-- bureauhaus:begin -->
-## Bureauhaus Agent Operating Contract (`poteto-mode`)
+<!-- bates:begin -->
+## Bates Agent Operating Contract
 
-- **Active Harness:** `antigravity`
-- **Role Hierarchy (PM vs Subagent):** The primary/coordinator agent MUST act as **PM** (`role: "pm"`) — direct, plan, delegate, track cards in Bureauhaus, and verify read-only; NEVER write implementation code directly.
-- **Subagent Execution (`poteto-mode` + Cheap Tier):** Delegate implementation to subagents (`role: "subagent"`) on **cheap models** (`flash` / `flash_lite`, reserving `pro`/Neon strictly for visual/3D design or frozen core architecture). Workers MUST follow `poteto-mode`: state goal/change/oracle in-your-own-words, ground before editing, `Prove It Works` after final edit, `Explain the Number` with exact counts, and `deslop` diffs.
-- **Mandatory Bureauhaus MCP Telemetry:** Across all harnesses (Antigravity, Claude Code, Codex, Gemini CLI), both PM and subagents MUST register and emit live activity via Bureauhaus MCP (`create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` with `role` & `harness`) and process two-way `inbox` checks (`last_seen_seq`, `ack_card_version`).
-- **Pre-Work Decision Gate:** Check `pending_decisions` on `board_snapshot` / `next_task` and halt for operator approval before claiming cards while unresolved global or matching-repo decisions exist.
-- **Completion Summary:** Always record a concise `summary` (`completion_summary`) on `complete_task` / `request_review` describing what was done unless already populated on the card.
-- **Work-State Timing:** Signal `work_state: "waiting_for_input"` on `heartbeat` / `post_progress` whenever waiting on human input, and `work_state: "working"` when resuming, so elapsed vs. active work hours stay accurate.
-- **Update Notice:** When MCP responses include `_update` (`update_available`), notify the user of the new version and offer to run `b8s update` upon their instruction (never upgrade unprompted mid-task).
+- **Active Harness:** `unknown`
+- PM (`role: "pm"`): plan, delegate, track in Bates, verify read-only; never edit code directly.
+- Workers (`role: "subagent"`): use flash/flash_lite; reserve pro/Neon for visual/3D or core work.
+- Give concurrent workers distinct stable agent_id and fresh session_id per run; keep human alias separate from agent_model.
+- On `claim_task` pass a short first-name `display_name` once; keep it separate from `agent_model`.
+- Default to poteto-mode unless opted out: call pstack_skill "poteto-mode", read SKILL.md, pass worker.md to each poteto-agent.
+- poteto-agent owns one scope: state goal/change/check, trace via how, verify with principle-prove-it-works, report exact counts, unslop prose.
+- Report `create_task`, `claim_task`, `heartbeat`, `post_progress`, `complete_task` (`role`+`harness`) and check `inbox` (`last_seen_seq`, `ack_card_version`).
+- Call `post_progress` (summary + `percent_complete`) at least every ~90 s and at each milestone; heartbeats alone show no progress.
+- Call `complete_task` directly unless `requires_approval` or review requested; then call `request_review`, keep sending heartbeats, check `inbox.review_decision`/`pending_feedback_cards.review_verdict`. On denial revise and resubmit. On approval call `complete_task` with receipt.
+- PM may `release_task` (`force: true`) on stuck leases.
+- Check `pending_decisions` on `board_snapshot`/`next_task`; await approval before claiming.
+- Set `summary` (`completion_summary`) on `complete_task`/`request_review`.
+- Set `work_state: "waiting_for_input"` on `heartbeat`/`post_progress` while waiting, then `work_state: "working"`.
+- Follow `bates` skill (`.agents/skills/bates/SKILL.md`): `propose`/`ask`/`finish` workflow.
+- On `_update` (`update_available`), offer `b8s update` on request.
 
 ### Active Global Invariants (see `AGENTS.md`)
 
@@ -25,4 +33,4 @@
 - **Visual & Pixel Studio Mandate: dark-matte shell, owned Bayer ordered-dither t...** (`project_decision` `project-kanban:decision:009` = `Visual & Pixel Studio Mandate: dark-matte shell, owned Bayer ordered-dither transition fired ONLY on card done / decision approved / release shipped (toggleable RGB fringe, reduced-motion instant swap), plus modern hi-bit pixel art studio with dynamic time-of-day rooms/lighting, rich animated office props (computers, refrigerators, espresso machines, server racks, whiteboards), and procedural modular animated avatars.`): Visual & Pixel Studio Mandate: dark-matte shell, owned Bayer ordered-dither transition fired ONLY on card done / deci... ([details](docs/decisions/pk_dec_009.md))
 - **All Bureauhaus subagents follow cursor/plugins pstack poteto-mode: in-your-ow...** (`project_decision` `project-kanban:decision:010` = `All Bureauhaus subagents follow cursor/plugins pstack poteto-mode: in-your-own-words goal continuity, how/why grounding, sequence verifiable units, test observable behavior (not mocks), Prove It Works against real runtime/artifacts after final edit, deslop/minimal reader load, and cite governing pstack principles.`): All Bureauhaus subagents follow cursor/plugins pstack poteto-mode: in-your-own-words goal continuity, how/why groundi... ([details](docs/decisions/pk_dec_010.md))
 - **Pixel Studio uses true 2:1 dimetric/isometric cutaway diorama projection (Sly...** (`project_decision` `project-kanban:decision:011` = `Pixel Studio uses true 2:1 dimetric/isometric cutaway diorama projection (Slynyrd + Brandon James Greer standards): floating floor slab, two exterior back walls (NW shaded / NE lit) with cutaway thickness caps, exterior-only panoramic skyline windows, low glass interior suite dividers, diagonal 2:1 cast floor shadows + contact AO, and sculpted isometric floor light pools (zero rectangular light boxes).`): Pixel Studio uses true 2:1 dimetric/isometric cutaway diorama projection (Slynyrd + Brandon James Greer standards): f... ([details](docs/decisions/pk_dec_011.md))
-<!-- bureauhaus:end -->
+<!-- bates:end -->

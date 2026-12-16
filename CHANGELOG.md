@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.0-bates] - 2026-12-16
+
+- **Rebrand & Repository Cutover**: Cut over to `davicorpindy/bates`, `@bates/*` workspace packages, `bates` / `b8s` CLI binaries, `BATES_*` env vars (with `BUREAUHAUS_*` fallback), `~/.bates/` state, `BatesServer` / `com.bates.server` launchd/systemd service, plus `NOTICE` and `THIRD_PARTY_NOTICES.md` attribution.
+- **SQLite Migration `006_bates_kanvas_workflow` & Fail-Closed DAG Gate (`core`)**: Added `groups`, `<PREFIX>-<NN>` task keys, 5-state human-gated workflow with `derived_blocked`, `waiting_for_human`/`ask`, `task_notes`, and fail-closed Verified YOLO DAG gate.
+- **Kanvas-Parity CLI, Skill, MCP & Bidirectional Sync (`cli`, `mcp`, `export`)**: Added 14 Kanvas-parity `b8s` agent verbs, `.agents/skills/bates/SKILL.md`, 27 `@bates/mcp` tools, and bidirectional `bates-board.json` & `kanvas.json` sync.
+- **Pure-TS Graph Engine & Unified `@bates/web` (`graph`, `web`, `server`)**: Added zero-dependency `@bates/graph` DAG layout engine and unified `@bates/web` UI with Graph View, 5-column Kanban, shared Task Drawer, multi-select undo stack, and WCAG AA dark/light themes.
+- **Attachments, Cross-Board Inbox, Tailscale QR & Offline HTML Export (`server`, `web`, `export`, `cli`)**: Added magic-byte raster image attachments with draft-preserving previews, cross-board SSE review inbox with `Shift+Arrow` board switching and `b8s close`, authenticated `--tailscale` QR `HttpOnly` cookie handoff, and offline `b8s export --html` snapshot exporter.
+
 ## [0.16.0-dev]
 
 - **Auto Idle-to-Offline Agent Retirement (`core`, `server`)**: Added automatic idle agent retirement (`600s` subagent / `1800s` PM TTLs) with lazy sweep + 30 s server sweeper, `agent.offline` SSE events, active-only `/api/agents` default (`?include_offline=1` opt-in), and manual `retireAgent` / `retireIdleAgents` endpoints (`POST /api/agents/:id/offline`, `POST /api/agents/retire-idle`).
