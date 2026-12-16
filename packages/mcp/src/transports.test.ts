@@ -177,7 +177,7 @@ describe('@bates/mcp transports', () => {
     await client1.connect(transport1);
 
     const toolsList = await client1.listTools();
-    expect(toolsList.tools).toHaveLength(16);
+    expect(toolsList.tools).toHaveLength(BATES_MCP_TOOL_NAMES.length);
     expect(toolsList.tools.slice(0, 12).map((t) => t.name)).toEqual([...MCP_TOOL_NAMES]);
     expect(toolsList.tools.map((t) => t.name)).toEqual([...BATES_MCP_TOOL_NAMES]);
 

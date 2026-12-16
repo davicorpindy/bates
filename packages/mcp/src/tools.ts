@@ -33,6 +33,7 @@ import {
   type Store,
 } from '@bates/core';
 import { DefaultPolicyEvaluator } from '@bates/policy';
+import { KANVAS_MCP_TOOL_NAMES, registerKanvasTools } from './kanvas-tools.js';
 
 export const PROJECT_MCP_TOOL_NAMES = [
   'list_projects',
@@ -43,6 +44,7 @@ export const PROJECT_MCP_TOOL_NAMES = [
 export const BATES_MCP_TOOL_NAMES = [
   ...MCP_TOOL_NAMES,
   ...PROJECT_MCP_TOOL_NAMES,
+  ...KANVAS_MCP_TOOL_NAMES,
   'pstack_skill',
 ] as const;
 
@@ -56,6 +58,7 @@ export type McpProjectIdentity = {
 export interface ResolvedProjectStore {
   store: Store;
   project?: McpProjectIdentity | undefined;
+  artifactsDir?: string | undefined;
 }
 
 export type ListProjectsToolOutput = {
@@ -123,6 +126,8 @@ export interface BatesMcpOptions {
   lockProject?: boolean | undefined;
   defaultProject?: McpProjectIdentity | undefined;
   repoPath?: string | undefined;
+  artifactsDir?: string | undefined;
+  maxArtifactBytes?: number | undefined;
   updateCachePath?: string | undefined;
 }
 
@@ -702,6 +707,7 @@ export function createRegistryProjectRouter(
           return {
             store: await getOrOpenStore(entry),
             project: toProjectIdentity(entry),
+            artifactsDir: path.resolve(entry.artifacts_dir),
           };
         }
 
@@ -734,6 +740,7 @@ export function createRegistryProjectRouter(
           return {
             store: await getOrOpenStore(entry),
             project: toProjectIdentity(entry),
+            artifactsDir: path.resolve(entry.artifacts_dir),
           };
         }
         if (defaultStore && options?.defaultProject?.id === sessionProject.id) {
@@ -765,6 +772,7 @@ export function createRegistryProjectRouter(
           return {
             store: await getOrOpenStore(activeEntry),
             project: toProjectIdentity(activeEntry),
+            artifactsDir: path.resolve(activeEntry.artifacts_dir),
           };
         }
       }
@@ -1112,13 +1120,16 @@ async function runRoutedMutation<T extends Record<string, unknown>>(
   projectSelector: string | undefined,
   outputSchema: z.ZodType<T>,
   onEvent: ((event: EventRecord) => void) | undefined,
-  fn: (store: Store) => Promise<MutationOutcome<T>>,
+  fn: (
+    store: Store,
+    resolved: ResolvedProjectStore,
+  ) => Promise<MutationOutcome<T>>,
 ): Promise<CallToolResult> {
   try {
-    const { store } = await router.resolveStore(projectSelector);
-    const seqBefore = onEvent ? await store.getLatestEventSeq() : 0;
-    const { output, event_seq } = await fn(store);
-    await emitNewEvents(store, seqBefore, event_seq, onEvent);
+    const resolved = await router.resolveStore(projectSelector);
+    const seqBefore = onEvent ? await resolved.store.getLatestEventSeq() : 0;
+    const { output, event_seq } = await fn(resolved.store, resolved);
+    await emitNewEvents(resolved.store, seqBefore, event_seq, onEvent);
     return formatToolSuccess(outputSchema, output);
   } catch (err) {
     return formatToolError(err);
@@ -1555,4 +1566,16 @@ export function registerBatesTools(
     },
     (args) => runTool(SelectProjectOutputSchema, () => router.selectProject(args)),
   );
+
+  registerKanvasTools(server, {
+    router,
+    options,
+    onEvent,
+    projectSelectorField: ProjectSelectorField,
+    withProjectSelector,
+    buildAgentActor: (args) => buildAgentActor(args, getDetectedHarness),
+    runRoutedMutation: (projectSelector, outputSchema, fn) =>
+      runRoutedMutation(router, projectSelector, outputSchema, onEvent, fn),
+    mutationAnnotations: MUTATION_ANNOTATIONS,
+  });
 }
