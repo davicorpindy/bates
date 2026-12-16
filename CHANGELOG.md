@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.1] - 2026-12-16
+
+- **Remove Redundant `NeedsYou` Header Button & Modal (`web`)**: Removed the redundant `NeedsYou` header button and modal while preserving `InboxBell` and desktop notification deduplication (`collectNotificationKeys`).
+- **Agent Workstream Group Guidance (`core`, `mcp`, `policy`, `cli`)**: Exposed `groups` on `board_snapshot`, added explicit `group`/`group_id` and `auto_group` inference on `create_task`, and embedded workstream group instructions across the policy compiler (`AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`.cursor/rules/bates.mdc`), MCP server instructions & tool descriptions, and `.agents/skills/bates/SKILL.md`.
+
 ## [1.0.0-bates] - 2026-12-16
 
 - **Rebrand & Repository Cutover**: Cut over to `davicorpindy/bates`, `@bates/*` workspace packages, `bates` / `b8s` CLI binaries, `BATES_*` env vars (with `BUREAUHAUS_*` fallback), `~/.bates/` state, `BatesServer` / `com.bates.server` launchd/systemd service, plus `NOTICE` and `THIRD_PARTY_NOTICES.md` attribution.
