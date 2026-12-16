@@ -1,7 +1,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Decision } from '@bates/core';
+import {
+  fetchPolicyPreview,
+  type PolicyCompressionTelemetry,
+} from '../api/client.js';
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
   DecisionsBoard,
@@ -318,5 +322,146 @@ describe('DecisionsBoard static markup rendering', () => {
     );
     expect(fringeOffMarkup).toContain('data-dither-fringe="off"');
     expect(fringeOffMarkup).not.toContain('data-dither-fringe="on"');
+  });
+
+  it('renders compression style badge, token-savings telemetry, Preview Style selector, and 4-style comparison preview', () => {
+    const sampleCompression: PolicyCompressionTelemetry = {
+      style: 'both',
+      rawBytes: 1200,
+      compressedBytes: 900,
+      savedBytes: 300,
+      estimatedRawTokens: 300,
+      estimatedCompressedTokens: 225,
+      savedTokens: 75,
+      savingsPercent: 25,
+      comparisons: [
+        {
+          style: 'off',
+          rawBytes: 1200,
+          compressedBytes: 1200,
+          savedBytes: 0,
+          estimatedRawTokens: 300,
+          estimatedCompressedTokens: 300,
+          savedTokens: 0,
+          savingsPercent: 0,
+          bytesUsed: 1280,
+          budgetBytes: 32768,
+          overBudget: false,
+        },
+        {
+          style: 'caveman',
+          rawBytes: 1200,
+          compressedBytes: 980,
+          savedBytes: 220,
+          estimatedRawTokens: 300,
+          estimatedCompressedTokens: 245,
+          savedTokens: 55,
+          savingsPercent: 18.33,
+          bytesUsed: 1060,
+          budgetBytes: 32768,
+          overBudget: false,
+        },
+        {
+          style: 'ponytail',
+          rawBytes: 1200,
+          compressedBytes: 1040,
+          savedBytes: 160,
+          estimatedRawTokens: 300,
+          estimatedCompressedTokens: 260,
+          savedTokens: 40,
+          savingsPercent: 13.33,
+          bytesUsed: 1120,
+          budgetBytes: 32768,
+          overBudget: false,
+        },
+        {
+          style: 'both',
+          rawBytes: 1200,
+          compressedBytes: 900,
+          savedBytes: 300,
+          estimatedRawTokens: 300,
+          estimatedCompressedTokens: 225,
+          savedTokens: 75,
+          savingsPercent: 25,
+          bytesUsed: 980,
+          budgetBytes: 32768,
+          overBudget: false,
+        },
+      ],
+    };
+
+    const markup = renderToStaticMarkup(
+      createElement(DecisionsBoard, {
+        initialDecisions: createDemoDecisions(Date.parse('2026-12-15T12:00:00.000Z')),
+        initialBytesUsed: 980,
+        initialCompression: sampleCompression,
+        initialPreviewOpen: true,
+      }),
+    );
+
+    expect(markup).toContain('data-compression-style="both"');
+    expect(markup).toContain('Style: Both');
+    expect(markup).toContain('data-compression-savings="true"');
+    expect(markup).toContain('75 tokens saved (25.0%)');
+    expect(markup).toContain('aria-label="Preview Style"');
+    expect(markup).toContain('Off');
+    expect(markup).toContain('Caveman');
+    expect(markup).toContain('Ponytail');
+    expect(markup).toContain('Both');
+    expect(markup).toContain('data-compression-comparisons="true"');
+    expect(markup).toContain('saved 300 B / 75 tok (25.0%)');
+    expect(markup).toContain('Compiled AGENTS.md Preview');
+    expect(markup).toContain('var(--bh-state-doing)');
+    expect(markup).toContain('var(--bh-on-accent)');
+  });
+
+  it('fetches /api/policy/preview with style, project, and bearer token via fetchPolicyPreview', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          style: 'caveman',
+          active_style: 'both',
+          rawBytes: 500,
+          compressedBytes: 400,
+          savedBytes: 100,
+          estimatedRawTokens: 125,
+          estimatedCompressedTokens: 100,
+          savedTokens: 25,
+          savingsPercent: 20,
+          bytesUsed: 460,
+          budgetBytes: 32768,
+          overBudget: false,
+          decisionCount: 2,
+          markdown: '# AGENTS.md\n',
+          comparisons: [],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    });
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock;
+    try {
+      const payload = await fetchPolicyPreview('caveman', {
+        apiBaseUrl: 'http://127.0.0.1:8767',
+        token: 'tok_secret',
+        projectId: 'proj-alpha',
+      });
+      expect(payload.style).toBe('caveman');
+      expect(payload.savedTokens).toBe(25);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(String(url)).toBe(
+        'http://127.0.0.1:8767/api/policy/preview?style=caveman&project=proj-alpha',
+      );
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBe('Bearer tok_secret');
+      expect(headers.get('X-Bates-Project')).toBe('proj-alpha');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });

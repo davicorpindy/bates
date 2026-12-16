@@ -22,7 +22,16 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { buildProjectScopedUrl } from '../api/client.js';
+import {
+  INSTRUCTION_COMPRESSION_STYLES,
+  buildProjectScopedUrl,
+  fetchPolicyPreview,
+  type DecisionsPayload,
+  type InstructionCompressionStyle,
+  type PolicyCompressionComparison,
+  type PolicyCompressionTelemetry,
+  type PolicyPreviewPayload,
+} from '../api/client.js';
 import { DitherTransition, useCelebrationKeys } from './DitherTransition.js';
 import type { CelebrationTarget } from './dither-engine.js';
 import {
@@ -70,16 +79,33 @@ export interface DecisionsBoardProps {
   rgbFringe?: boolean | undefined;
   initialDecisions?: ReadonlyArray<Decision> | undefined;
   initialBytesUsed?: number | undefined;
+  initialCompression?: PolicyCompressionTelemetry | undefined;
+  initialPreviewOpen?: boolean | undefined;
   budgetBytes?: number | undefined;
   onDecisionUpdated?: ((decision: Decision) => void) | undefined;
   refreshTrigger?: number | undefined;
 }
 
-interface DecisionsListApiResponse {
-  decisions: Decision[];
-  compiled_preview_bytes?: number | undefined;
-  budget_bytes?: number | undefined;
-}
+const STYLE_LABELS: Readonly<Record<InstructionCompressionStyle, string>> = {
+  off: 'Off',
+  caveman: 'Caveman',
+  ponytail: 'Ponytail',
+  both: 'Both',
+};
+
+const OFFLINE_STYLE_DIRECTIVES: Readonly<Record<InstructionCompressionStyle, string[]>> = {
+  off: [],
+  caveman: [
+    'Terse caveman style: answer first, drop filler/articles, keep code/paths/negations exact.',
+  ],
+  ponytail: [
+    'Ponytail rule: smallest complete diff, reuse existing helpers, no speculative wrappers, end with skipped items + risks.',
+  ],
+  both: [
+    'Terse caveman style: answer first, drop filler/articles, keep code/paths/negations exact.',
+    'Ponytail rule: smallest complete diff, reuse existing helpers, no speculative wrappers, end with skipped items + risks.',
+  ],
+};
 
 const DEFAULT_OPERATOR_ACTOR: ActorContext = {
   actor_type: 'user',
@@ -306,9 +332,112 @@ function formatAgentsPreviewBullet(decision: Decision): string {
   return `- **${title}**${target} (\`${kind}\` \`${key}\` = \`${value}\`)${suffix}`;
 }
 
-function compileAgentsMarkdownPreview(decisions: ReadonlyArray<Decision>): {
-  markdown: string;
-  bytesUsed: number;
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function estimateOfflineTokens(bytes: number): number {
+  return bytes === 0 ? 0 : Math.ceil(bytes / 4);
+}
+
+function resolveOfflineCompressionStyle(
+  decisions: ReadonlyArray<Decision>,
+): InstructionCompressionStyle {
+  for (const d of decisions) {
+    if (d.status !== 'active') continue;
+    const key = d.rule_key.trim().toLowerCase();
+    if (key !== 'bates:instruction_style' && key !== 'instruction_style') continue;
+    const val = d.rule_value.trim().toLowerCase();
+    if ((INSTRUCTION_COMPRESSION_STYLES as readonly string[]).includes(val)) {
+      return val as InstructionCompressionStyle;
+    }
+  }
+  return 'both';
+}
+
+function applyOfflinePreviewStyle(
+  rawMarkdown: string,
+  style: InstructionCompressionStyle,
+  budgetBytes: number,
+): { comparison: PolicyCompressionComparison; markdown: string } {
+  const rawBytes = utf8ByteLength(rawMarkdown);
+  const estimatedRawTokens = estimateOfflineTokens(rawBytes);
+
+  if (style === 'off') {
+    return {
+      markdown: rawMarkdown,
+      comparison: {
+        style,
+        rawBytes,
+        compressedBytes: rawBytes,
+        savedBytes: 0,
+        estimatedRawTokens,
+        estimatedCompressedTokens: estimatedRawTokens,
+        savedTokens: 0,
+        savingsPercent: 0,
+        bytesUsed: rawBytes,
+        budgetBytes,
+        overBudget: rawBytes > budgetBytes,
+      },
+    };
+  }
+
+  let body = rawMarkdown;
+  if (style === 'ponytail' || style === 'both') {
+    body = body
+      .replace(
+        /,?\s*\b(?:if needed in the future|for future extensibility|for future use|just in case|where appropriate|if applicable)\b,?/gi,
+        '',
+      )
+      .replace(/\b(?:as a best practice|to be extra safe|for clarity and maintainability),?\s*/gi, '')
+      .replace(/\b(?:feel free to|it is recommended that you|it is recommended to|it is best to|you may want to)\s+/gi, '');
+  }
+  if (style === 'caveman' || style === 'both') {
+    body = body
+      .replace(/\bin order to\b/gi, 'to')
+      .replace(/\bprior to\b/gi, 'before')
+      .replace(/\bmake sure (?:that|to)\b/gi, 'ensure')
+      .replace(/\bas well as\b/gi, 'and')
+      .replace(/\b(?:please note that|it is important to|you should|please)\s+/gi, '')
+      .replace(/\b(?:the|an)\s+(?=[A-Za-z`"'_*])/gi, '');
+  }
+  body = body.replace(/([^\n])[ \t]{2,}/g, '$1 ').trimEnd();
+  const directives = OFFLINE_STYLE_DIRECTIVES[style]
+    .filter((line) => !body.includes(line))
+    .map((line) => `- ${line}`);
+  const markdown = directives.length > 0 ? `${body}\n${directives.join('\n')}\n` : `${body}\n`;
+
+  const compressedBytes = utf8ByteLength(markdown);
+  const estimatedCompressedTokens = estimateOfflineTokens(compressedBytes);
+  const savedBytes = rawBytes - compressedBytes;
+  const savedTokens = estimatedRawTokens - estimatedCompressedTokens;
+  const savingsPercent =
+    rawBytes > 0 ? Number(((savedBytes / rawBytes) * 100).toFixed(2)) : 0;
+
+  return {
+    markdown,
+    comparison: {
+      style,
+      rawBytes,
+      compressedBytes,
+      savedBytes,
+      estimatedRawTokens,
+      estimatedCompressedTokens,
+      savedTokens,
+      savingsPercent,
+      bytesUsed: compressedBytes,
+      budgetBytes,
+      overBudget: compressedBytes > budgetBytes,
+    },
+  };
+}
+
+function compileAgentsMarkdownPreview(
+  decisions: ReadonlyArray<Decision>,
+  budgetBytes: number = DEFAULT_CODEX_BUDGET_BYTES,
+): {
+  telemetry: PolicyCompressionTelemetry;
+  markdownByStyle: Record<InstructionCompressionStyle, string>;
 } {
   const active = decisions
     .filter((d) => d.status === 'active')
@@ -345,13 +474,110 @@ function compileAgentsMarkdownPreview(decisions: ReadonlyArray<Decision>): {
     }
   }
 
-  const markdown = `${lines.join('\n').trimEnd()}\n`;
-  const bytesUsed = new TextEncoder().encode(markdown).length;
-  return { markdown, bytesUsed };
+  const rawMarkdown = `${lines.join('\n').trimEnd()}\n`;
+  const activeStyle = resolveOfflineCompressionStyle(active);
+  const entries = INSTRUCTION_COMPRESSION_STYLES.map((style) =>
+    applyOfflinePreviewStyle(rawMarkdown, style, budgetBytes),
+  );
+  const markdownByStyle = {
+    off: entries[0]!.markdown,
+    caveman: entries[1]!.markdown,
+    ponytail: entries[2]!.markdown,
+    both: entries[3]!.markdown,
+  };
+  const comparisons = entries.map((entry) => entry.comparison);
+  const activeMetrics =
+    comparisons.find((c) => c.style === activeStyle) ?? comparisons[0]!;
+
+  return {
+    telemetry: {
+      style: activeStyle,
+      rawBytes: activeMetrics.rawBytes,
+      compressedBytes: activeMetrics.compressedBytes,
+      savedBytes: activeMetrics.savedBytes,
+      estimatedRawTokens: activeMetrics.estimatedRawTokens,
+      estimatedCompressedTokens: activeMetrics.estimatedCompressedTokens,
+      savedTokens: activeMetrics.savedTokens,
+      savingsPercent: activeMetrics.savingsPercent,
+      comparisons,
+    },
+    markdownByStyle,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCompressionStyle(value: unknown): value is InstructionCompressionStyle {
+  return (
+    typeof value === 'string' &&
+    (INSTRUCTION_COMPRESSION_STYLES as readonly string[]).includes(value)
+  );
+}
+
+function parseCompressionComparison(raw: unknown): PolicyCompressionComparison | null {
+  if (!isRecord(raw) || !isCompressionStyle(raw.style)) {
+    return null;
+  }
+  if (
+    typeof raw.rawBytes !== 'number' ||
+    typeof raw.compressedBytes !== 'number' ||
+    typeof raw.savedBytes !== 'number' ||
+    typeof raw.estimatedRawTokens !== 'number' ||
+    typeof raw.estimatedCompressedTokens !== 'number' ||
+    typeof raw.savedTokens !== 'number' ||
+    typeof raw.savingsPercent !== 'number' ||
+    typeof raw.bytesUsed !== 'number' ||
+    typeof raw.budgetBytes !== 'number' ||
+    typeof raw.overBudget !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    style: raw.style,
+    rawBytes: raw.rawBytes,
+    compressedBytes: raw.compressedBytes,
+    savedBytes: raw.savedBytes,
+    estimatedRawTokens: raw.estimatedRawTokens,
+    estimatedCompressedTokens: raw.estimatedCompressedTokens,
+    savedTokens: raw.savedTokens,
+    savingsPercent: raw.savingsPercent,
+    bytesUsed: raw.bytesUsed,
+    budgetBytes: raw.budgetBytes,
+    overBudget: raw.overBudget,
+  };
+}
+
+function parseCompressionTelemetry(raw: unknown): PolicyCompressionTelemetry | undefined {
+  if (!isRecord(raw) || !isCompressionStyle(raw.style) || !Array.isArray(raw.comparisons)) {
+    return undefined;
+  }
+  if (
+    typeof raw.rawBytes !== 'number' ||
+    typeof raw.compressedBytes !== 'number' ||
+    typeof raw.savedBytes !== 'number' ||
+    typeof raw.estimatedRawTokens !== 'number' ||
+    typeof raw.estimatedCompressedTokens !== 'number' ||
+    typeof raw.savedTokens !== 'number' ||
+    typeof raw.savingsPercent !== 'number'
+  ) {
+    return undefined;
+  }
+  const comparisons = raw.comparisons
+    .map(parseCompressionComparison)
+    .filter((item): item is PolicyCompressionComparison => item !== null);
+  return {
+    style: raw.style,
+    rawBytes: raw.rawBytes,
+    compressedBytes: raw.compressedBytes,
+    savedBytes: raw.savedBytes,
+    estimatedRawTokens: raw.estimatedRawTokens,
+    estimatedCompressedTokens: raw.estimatedCompressedTokens,
+    savedTokens: raw.savedTokens,
+    savingsPercent: raw.savingsPercent,
+    comparisons,
+  };
 }
 
 function isDecisionRecord(value: unknown): value is Decision {
@@ -368,7 +594,7 @@ function isDecisionRecord(value: unknown): value is Decision {
   );
 }
 
-function parseDecisionsListResponse(raw: unknown): DecisionsListApiResponse | null {
+function parseDecisionsListResponse(raw: unknown): DecisionsPayload | null {
   if (!isRecord(raw) || !Array.isArray(raw.decisions)) {
     return null;
   }
@@ -381,6 +607,7 @@ function parseDecisionsListResponse(raw: unknown): DecisionsListApiResponse | nu
         : undefined,
     budget_bytes:
       typeof raw.budget_bytes === 'number' ? raw.budget_bytes : undefined,
+    compression: parseCompressionTelemetry(raw.compression),
   };
 }
 
@@ -635,6 +862,8 @@ export function DecisionsBoard({
   rgbFringe = true,
   initialDecisions,
   initialBytesUsed,
+  initialCompression,
+  initialPreviewOpen = false,
   budgetBytes = DEFAULT_CODEX_BUDGET_BYTES,
   onDecisionUpdated,
   refreshTrigger,
@@ -659,12 +888,22 @@ export function DecisionsBoard({
   const [serverBytesUsed, setServerBytesUsed] = useState<number | null>(
     initialBytesUsed ?? null,
   );
+  const [serverCompression, setServerCompression] =
+    useState<PolicyCompressionTelemetry | null>(initialCompression ?? null);
+  const [previewStyle, setPreviewStyle] = useState<InstructionCompressionStyle>(() =>
+    initialCompression?.style ??
+    resolveOfflineCompressionStyle(initialDecisions ?? createDemoDecisions()),
+  );
+  const [livePreviewPayload, setLivePreviewPayload] =
+    useState<PolicyPreviewPayload | null>(null);
+  const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [effectiveBudgetBytes, setEffectiveBudgetBytes] = useState<number>(budgetBytes);
   const [connectionState, setConnectionState] = useState<'live' | 'preview'>('preview');
   const [loading, setLoading] = useState<boolean>(false);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(initialPreviewOpen);
   const [scopeFilter, setScopeFilter] = useState<DecisionScope | 'all'>('all');
   const [newlyArrivedIds, setNewlyArrivedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -673,6 +912,8 @@ export function DecisionsBoard({
   const decisionsRef = useRef<Decision[]>(decisions);
   decisionsRef.current = decisions;
   const hasLoadedLiveOnceRef = useRef<boolean>(false);
+  const hasUserSelectedPreviewStyleRef = useRef<boolean>(false);
+  const previewRequestSeqRef = useRef<number>(0);
   const arrivalClearTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -764,9 +1005,18 @@ export function DecisionsBoard({
           } else {
             setServerBytesUsed(null);
           }
+          if (payload.compression !== undefined) {
+            setServerCompression(payload.compression);
+            if (!hasUserSelectedPreviewStyleRef.current) {
+              setPreviewStyle(payload.compression.style);
+            }
+          } else {
+            setServerCompression(null);
+          }
           if (payload.budget_bytes !== undefined) {
             setEffectiveBudgetBytes(payload.budget_bytes);
           }
+          setLivePreviewPayload(null);
           setConnectionState('live');
           setActionError(null);
         }
@@ -799,13 +1049,85 @@ export function DecisionsBoard({
     }
   }, [fetchDecisions, refreshTrigger]);
 
-  const compiledPreview = useMemo(
-    () => compileAgentsMarkdownPreview(decisions),
-    [decisions],
+  const offlinePreview = useMemo(
+    () => compileAgentsMarkdownPreview(decisions, effectiveBudgetBytes),
+    [decisions, effectiveBudgetBytes],
   );
 
+  const activeCompression = serverCompression ?? offlinePreview.telemetry;
+  const comparisonsList =
+    livePreviewPayload?.comparisons && livePreviewPayload.comparisons.length > 0
+      ? livePreviewPayload.comparisons
+      : activeCompression.comparisons;
+  const selectedComparison =
+    comparisonsList.find((item) => item.style === previewStyle) ??
+    comparisonsList[0]!;
+  const previewMarkdown =
+    livePreviewPayload !== null && livePreviewPayload.style === previewStyle
+      ? livePreviewPayload.markdown
+      : offlinePreview.markdownByStyle[previewStyle];
+  const previewBytesUsed =
+    livePreviewPayload !== null && livePreviewPayload.style === previewStyle
+      ? livePreviewPayload.bytesUsed
+      : selectedComparison.bytesUsed;
+
   const activeBytesUsed =
-    serverBytesUsed !== null ? serverBytesUsed : compiledPreview.bytesUsed;
+    serverBytesUsed !== null
+      ? serverBytesUsed
+      : activeCompression.comparisons.find((c) => c.style === activeCompression.style)
+          ?.bytesUsed ?? activeCompression.compressedBytes;
+
+  const loadStylePreview = useCallback(
+    async (style: InstructionCompressionStyle) => {
+      if (connectionState !== 'live') {
+        setPreviewError(null);
+        return;
+      }
+      const requestSeq = previewRequestSeqRef.current + 1;
+      previewRequestSeqRef.current = requestSeq;
+      setPreviewLoading(true);
+      setPreviewError(null);
+      try {
+        const result = await fetchPolicyPreview(style, {
+          apiBaseUrl,
+          token: bearerToken,
+          projectId,
+        });
+        if (previewRequestSeqRef.current !== requestSeq) {
+          return;
+        }
+        setLivePreviewPayload(result);
+      } catch (err) {
+        if (previewRequestSeqRef.current !== requestSeq) {
+          return;
+        }
+        setPreviewError(
+          err instanceof Error ? err.message : 'Failed to load policy preview',
+        );
+      } finally {
+        if (previewRequestSeqRef.current === requestSeq) {
+          setPreviewLoading(false);
+        }
+      }
+    },
+    [apiBaseUrl, bearerToken, connectionState, projectId],
+  );
+
+  const handleSelectPreviewStyle = useCallback(
+    (style: InstructionCompressionStyle) => {
+      hasUserSelectedPreviewStyleRef.current = true;
+      setPreviewStyle(style);
+      setDrawerOpen(true);
+      void loadStylePreview(style);
+    },
+    [loadStylePreview],
+  );
+
+  useEffect(() => {
+    if (drawerOpen && connectionState === 'live' && livePreviewPayload?.style !== previewStyle) {
+      void loadStylePreview(previewStyle);
+    }
+  }, [connectionState, drawerOpen, livePreviewPayload?.style, loadStylePreview, previewStyle]);
 
   const budgetMetrics = useMemo(
     () => computeCodexBudgetMetrics(activeBytesUsed, effectiveBudgetBytes),
@@ -1087,7 +1409,7 @@ export function DecisionsBoard({
           </div>
 
           <div
-            className="min-w-[260px] flex-1 sm:max-w-sm rounded border px-3 py-2"
+            className="min-w-[280px] flex-1 sm:max-w-lg rounded border px-3 py-2"
             style={{
               borderColor: severityColors.border,
               backgroundColor: 'var(--bh-bg-canvas)',
@@ -1095,12 +1417,36 @@ export function DecisionsBoard({
             data-budget-severity={budgetMetrics.severity}
           >
             <div
-              className="flex items-center justify-between gap-3"
+              className="flex flex-wrap items-center justify-between gap-2"
               style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
-              <span className="shrink-0 font-medium uppercase tracking-wider text-[var(--bh-text-secondary)]">
-                Codex Budget
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="shrink-0 font-medium uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                  Codex Budget
+                </span>
+                <span
+                  data-compression-style={activeCompression.style}
+                  className="rounded border px-1.5 py-0.5 font-medium uppercase"
+                  style={{
+                    borderColor:
+                      'color-mix(in srgb, var(--bh-state-doing) 45%, var(--bh-border-hairline))',
+                    backgroundColor: 'var(--bh-bg-elevated)',
+                    color: 'var(--bh-state-doing)',
+                    fontSize: 'var(--bh-text-meta)',
+                  }}
+                >
+                  Style: {STYLE_LABELS[activeCompression.style]}
+                </span>
+                <span
+                  data-compression-savings="true"
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[var(--bh-text-secondary)] tabular-nums"
+                  style={{ fontSize: 'var(--bh-text-meta)' }}
+                >
+                  {activeCompression.savedTokens >= 0
+                    ? `${BYTE_FORMATTER.format(activeCompression.savedTokens)} tokens saved (${activeCompression.savingsPercent.toFixed(1)}%)`
+                    : `+${BYTE_FORMATTER.format(Math.abs(activeCompression.savedTokens))} tokens (${activeCompression.savingsPercent.toFixed(1)}%)`}
+                </span>
+              </div>
               <span
                 className="font-medium tabular-nums"
                 style={{ color: severityColors.stroke }}
@@ -1125,6 +1471,39 @@ export function DecisionsBoard({
                   backgroundColor: severityColors.stroke,
                 }}
               />
+            </div>
+
+            <div
+              className="mt-2 flex flex-wrap items-center justify-between gap-2"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+            >
+              <span className="uppercase tracking-wider text-[var(--bh-text-muted)]">
+                Preview Style
+              </span>
+              <div
+                className="inline-flex flex-wrap items-center gap-1"
+                role="group"
+                aria-label="Preview Style"
+              >
+                {INSTRUCTION_COMPRESSION_STYLES.map((styleOption) => {
+                  const isSelected = previewStyle === styleOption;
+                  return (
+                    <button
+                      key={styleOption}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => handleSelectPreviewStyle(styleOption)}
+                      className={`rounded border px-2 py-0.5 transition-colors ${
+                        isSelected
+                          ? 'border-[var(--bh-state-doing)] bg-[var(--bh-state-doing)] font-semibold text-[var(--bh-on-accent)]'
+                          : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                      }`}
+                    >
+                      {STYLE_LABELS[styleOption]}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {budgetMetrics.severity !== 'nominal' && (
@@ -1292,21 +1671,107 @@ export function DecisionsBoard({
             className="mt-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
           >
             <div
-              className="mb-2 flex items-center justify-between gap-2 text-[var(--bh-text-muted)]"
+              className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[var(--bh-text-muted)]"
               style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
-              <span className="uppercase tracking-wider text-[var(--bh-text-secondary)]">
-                Compiled AGENTS.md Preview ({String(columns.active.length)} active rules)
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                  Compiled AGENTS.md Preview ({String(columns.active.length)} active rules)
+                </span>
+                <span
+                  className="rounded border px-1.5 py-0.5 uppercase"
+                  style={{
+                    borderColor:
+                      'color-mix(in srgb, var(--bh-state-doing) 45%, var(--bh-border-hairline))',
+                    backgroundColor: 'var(--bh-bg-elevated)',
+                    color: 'var(--bh-state-doing)',
+                  }}
+                >
+                  {STYLE_LABELS[previewStyle]}
+                </span>
+                {previewLoading && (
+                  <span className="text-[var(--bh-text-muted)]">Loading…</span>
+                )}
+              </div>
               <span className="tabular-nums">
-                {BYTE_FORMATTER.format(compiledPreview.bytesUsed)} B UTF-8
+                {BYTE_FORMATTER.format(previewBytesUsed)} B UTF-8 ·{' '}
+                {BYTE_FORMATTER.format(selectedComparison.estimatedCompressedTokens)} tok
               </span>
             </div>
+
+            <div
+              data-compression-comparisons="true"
+              className="mb-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+            >
+              {comparisonsList.map((entry) => {
+                const isSelected = entry.style === previewStyle;
+                const isActive = entry.style === activeCompression.style;
+                return (
+                  <button
+                    key={entry.style}
+                    type="button"
+                    onClick={() => handleSelectPreviewStyle(entry.style)}
+                    aria-pressed={isSelected}
+                    className={`flex flex-col items-start rounded border px-2.5 py-1.5 text-left transition-colors ${
+                      isSelected
+                        ? 'border-[var(--bh-state-doing)] bg-[var(--bh-bg-elevated)]'
+                        : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1">
+                      <span className="font-semibold uppercase text-[var(--bh-text-primary)]">
+                        {STYLE_LABELS[entry.style]}
+                      </span>
+                      {isActive && (
+                        <span
+                          className="rounded border px-1 py-0.5 uppercase"
+                          style={{
+                            borderColor:
+                              'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))',
+                            color: 'var(--bh-state-todo)',
+                          }}
+                        >
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <span className="mt-1 text-[var(--bh-text-secondary)] tabular-nums">
+                      {BYTE_FORMATTER.format(entry.compressedBytes)} B ·{' '}
+                      {BYTE_FORMATTER.format(entry.estimatedCompressedTokens)} tok
+                    </span>
+                    <span className="text-[var(--bh-text-muted)] tabular-nums">
+                      saved {BYTE_FORMATTER.format(entry.savedBytes)} B /{' '}
+                      {BYTE_FORMATTER.format(entry.savedTokens)} tok (
+                      {entry.savingsPercent.toFixed(1)}%)
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {previewError && (
+              <div
+                role="alert"
+                className="mb-2 rounded border px-2.5 py-1.5"
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  fontSize: 'var(--bh-text-meta)',
+                  borderColor:
+                    'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))',
+                  backgroundColor: 'var(--bh-priority-p0-bg)',
+                  color: 'var(--bh-state-blocked)',
+                }}
+              >
+                {previewError}
+              </div>
+            )}
+
             <pre
               className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 text-xs leading-relaxed text-[var(--bh-text-secondary)] [overflow-wrap:anywhere]"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
-              {compiledPreview.markdown}
+              {previewMarkdown}
             </pre>
           </section>
         )}

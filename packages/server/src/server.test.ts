@@ -2507,6 +2507,23 @@ describe('@bates/server', () => {
         overBudgetBody.budget_bytes,
       );
 
+      // GET /api/policy/preview stays 200 with overBudget=true even when active decisions exceed 32 KiB
+      const overBudgetPreviewRes = await fetch(`${baseUrl}/api/policy/preview?style=both`);
+      expect(overBudgetPreviewRes.status).toBe(200);
+      const overBudgetPreviewBody = (await overBudgetPreviewRes.json()) as {
+        style: string;
+        budgetBytes: number;
+        bytesUsed: number;
+        overBudget: boolean;
+        decisionCount: number;
+      };
+      expect(overBudgetPreviewBody.style).toBe('both');
+      expect(overBudgetPreviewBody.overBudget).toBe(true);
+      expect(overBudgetPreviewBody.bytesUsed).toBeGreaterThan(
+        overBudgetPreviewBody.budgetBytes,
+      );
+      expect(overBudgetPreviewBody.decisionCount).toBe(260);
+
       // Seed release and agent, then verify GET /api/releases and GET /api/agents
       const now = new Date().toISOString();
       store.seedRelease({
@@ -2542,6 +2559,186 @@ describe('@bates/server', () => {
       const agentsBody = (await agentsRes.json()) as { agents: AgentIdentity[] };
       expect(agentsBody.agents).toHaveLength(1);
       expect(agentsBody.agents[0]?.id).toBe('agent_pixel_1');
+    });
+
+    it('computes compression telemetry on /api/decisions and serves GET /api/policy/preview across styles with read-auth guards', async () => {
+      const { port, token, store } = await createTestServer({ requireAuthRead: true });
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+      const userActor: ActorContext = { actor_type: 'user', actor_id: 'operator-1' };
+
+      const verboseRules = [
+        {
+          id: 'dec_srv_comp_1',
+          title: 'Please note that you should always run tests prior to completion',
+          rationale:
+            'In order to utilize the CI pipeline, it is recommended that you run tests.',
+          scope: 'global' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'tests_before_done',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_srv_comp_2',
+          title: 'Feel free to keep diffs minimal for future extensibility',
+          rationale:
+            'As a best practice, it is best to implement a solution for failures just in case.',
+          scope: 'repo' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'minimal_diffs',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_srv_comp_3',
+          title: 'It is important to verify all migrations prior to release',
+          rationale:
+            'It is recommended to utilize the test fixtures for future use where appropriate.',
+          scope: 'global' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'verify_migrations',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_srv_comp_4',
+          title: 'You should utilize existing helpers in the repository',
+          rationale:
+            'For clarity and maintainability, you may want to reuse helpers if applicable.',
+          scope: 'department' as const,
+          scope_target: 'core',
+          rule_kind: 'require' as const,
+          rule_key: 'reuse_helpers',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_srv_comp_5',
+          title: 'Please make sure to keep documentation accurate at all times',
+          rationale:
+            'To be extra safe, you might want to update the README when appropriate.',
+          scope: 'repo' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'docs_accuracy',
+          rule_value: 'true',
+        },
+      ];
+
+      for (const rule of verboseRules) {
+        const proposed = await store.proposeDecision(rule, userActor);
+        await store.updateDecision(
+          {
+            id: proposed.decision.id,
+            expected_version: proposed.decision.version,
+            status: 'active',
+            approved_by: userActor.actor_id,
+            approved_at: new Date().toISOString(),
+          },
+          userActor,
+        );
+      }
+
+      // Unauthenticated read fails closed when requireAuthRead is enabled
+      const unauthDecisions = await fetch(`${baseUrl}/api/decisions`);
+      expect(unauthDecisions.status).toBe(401);
+      const unauthPreview = await fetch(`${baseUrl}/api/policy/preview?style=both`);
+      expect(unauthPreview.status).toBe(401);
+
+      const authHeaders = { Authorization: `Bearer ${token}` };
+
+      const decRes = await fetch(`${baseUrl}/api/decisions`, { headers: authHeaders });
+      expect(decRes.status).toBe(200);
+      const decBody = (await decRes.json()) as {
+        decisions: Decision[];
+        compiled_preview_bytes: number;
+        budget_bytes: number;
+        compression: {
+          style: string;
+          rawBytes: number;
+          compressedBytes: number;
+          savedBytes: number;
+          estimatedRawTokens: number;
+          estimatedCompressedTokens: number;
+          savedTokens: number;
+          savingsPercent: number;
+          comparisons: Array<{
+            style: string;
+            rawBytes: number;
+            compressedBytes: number;
+            savedBytes: number;
+            estimatedRawTokens: number;
+            estimatedCompressedTokens: number;
+            savedTokens: number;
+            savingsPercent: number;
+            bytesUsed: number;
+            budgetBytes: number;
+            overBudget: boolean;
+          }>;
+        };
+      };
+      expect(decBody.compression.style).toBe('both');
+      expect(decBody.compression.comparisons.map((c) => c.style)).toEqual([
+        'off',
+        'caveman',
+        'ponytail',
+        'both',
+      ]);
+      expect(decBody.compression.compressedBytes).toBeLessThan(
+        decBody.compression.rawBytes,
+      );
+      expect(decBody.compression.savedBytes).toBeGreaterThan(0);
+      expect(decBody.compression.savedTokens).toBeGreaterThan(0);
+      expect(decBody.compression.savingsPercent).toBeGreaterThan(0);
+
+      for (const style of ['off', 'caveman', 'ponytail', 'both'] as const) {
+        const previewRes = await fetch(`${baseUrl}/api/policy/preview?style=${style}`, {
+          headers: authHeaders,
+        });
+        expect(previewRes.status).toBe(200);
+        const previewBody = (await previewRes.json()) as {
+          style: string;
+          active_style: string;
+          rawBytes: number;
+          compressedBytes: number;
+          savedBytes: number;
+          estimatedRawTokens: number;
+          estimatedCompressedTokens: number;
+          savedTokens: number;
+          savingsPercent: number;
+          bytesUsed: number;
+          budgetBytes: number;
+          overBudget: boolean;
+          decisionCount: number;
+          markdown: string;
+          harnessContractMarkdown: string;
+          comparisons: Array<{ style: string }>;
+        };
+        expect(previewBody.style).toBe(style);
+        expect(previewBody.active_style).toBe('both');
+        expect(previewBody.budgetBytes).toBe(32768);
+        expect(previewBody.overBudget).toBe(false);
+        expect(previewBody.decisionCount).toBe(5);
+        expect(previewBody.markdown).toContain('tests_before_done');
+        expect(previewBody.harnessContractMarkdown).toContain(
+          'Bates Agent Operating Contract',
+        );
+        expect(previewBody.comparisons.map((c) => c.style)).toEqual([
+          'off',
+          'caveman',
+          'ponytail',
+          'both',
+        ]);
+        if (style === 'off') {
+          expect(previewBody.savedBytes).toBe(0);
+          expect(previewBody.savedTokens).toBe(0);
+          expect(previewBody.savingsPercent).toBe(0);
+        } else {
+          expect(previewBody.compressedBytes).toBeLessThan(previewBody.rawBytes);
+          expect(previewBody.savedBytes).toBeGreaterThan(0);
+          expect(previewBody.savedTokens).toBeGreaterThan(0);
+        }
+      }
+
+      const badPreviewRes = await fetch(`${baseUrl}/api/policy/preview?style=invalid_style`, {
+        headers: authHeaders,
+      });
+      expect(badPreviewRes.status).toBe(400);
     });
   });
 

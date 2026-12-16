@@ -28,6 +28,7 @@ import {
   GitReceiptVerifier,
   SqliteStore,
   inferProjectName,
+  isBatesError,
   loadPathMappingsFromEnv,
   loadProjectsRegistry,
   readBatesEnv,
@@ -37,6 +38,7 @@ import {
   resolveProjectLocalPaths,
   resolveProjectsRegistryPath,
   type ActorContext,
+  type Decision,
   type GitReceiptVerifierOptions,
   type ProjectEntry,
   type RemoteGitConfig,
@@ -63,8 +65,15 @@ import {
 } from '@bates/mcp';
 import {
   BATES_POLICY_VERSION,
+  DEFAULT_CODEX_BUDGET_BYTES,
   DefaultPolicyEvaluator,
+  INSTRUCTION_COMPRESSION_STYLES,
+  compileHarnessContractMarkdown,
+  compilePolicyFiles,
   reconcilePolicyFiles,
+  resolveInstructionCompressionStyle,
+  type CompiledPolicyBundle,
+  type InstructionCompressionStyle,
 } from '@bates/policy';
 import { BATES_RELEASE_VERSION } from '@bates/release';
 import {
@@ -147,7 +156,7 @@ const HELP_TEXT = [
   '  mcp       Start the MCP server over stdio (or --remote stdio bridge)',
   '  export    Deterministically export board state to disk (--out <dir>, --board [path], --kanvas [path], --html [path])',
   '  import    Import exported board files, bates-board.json/kanvas.json, or --from-project-kanban',
-  '  policy    Check or write compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
+  '  policy    Check, write, or preview compiled AGENTS.md / CLAUDE.md / GEMINI.md policy files',
   '  status    Print terse board column counts and active leases',
   '  config    Generate or write MCP client config (antigravity, claude, codex, gemini)',
   '  projects  Manage globally registered Bates projects',
@@ -1155,6 +1164,217 @@ async function runImport(
   }
 }
 
+function compilePolicyPreviewSafe(
+  activeDecisions: ReadonlyArray<Decision>,
+  boardName: string | undefined,
+  style: InstructionCompressionStyle,
+): { compiled: CompiledPolicyBundle; overBudget: boolean } {
+  try {
+    const compiled = compilePolicyFiles(activeDecisions, {
+      boardName,
+      compressionStyle: style,
+    });
+    return {
+      compiled,
+      overBudget: compiled.bytesUsed > compiled.budgetBytes,
+    };
+  } catch (error) {
+    if (isBatesError(error) && error.code === 'POLICY_DENIED') {
+      const compiled = compilePolicyFiles(activeDecisions, {
+        boardName,
+        compressionStyle: style,
+        maxBytes: Number.MAX_SAFE_INTEGER,
+      });
+      return {
+        compiled: {
+          ...compiled,
+          budgetBytes: DEFAULT_CODEX_BUDGET_BYTES,
+        },
+        overBudget: compiled.bytesUsed > DEFAULT_CODEX_BUDGET_BYTES,
+      };
+    }
+    throw error;
+  }
+}
+
+async function resolvePolicyPreviewDbPath(
+  args: string[],
+  cwd: string,
+  explicitDb: string | undefined,
+  explicitProject: string | undefined,
+  repoArg: string,
+): Promise<string> {
+  const hasExplicitDb = args.some((arg) => arg === '--db' || arg.startsWith('--db='));
+  const hasExplicitProject = args.some(
+    (arg) => arg === '--project' || arg.startsWith('--project='),
+  );
+
+  if (hasExplicitDb && (!explicitDb || explicitDb.trim().length === 0)) {
+    throw new Error('Option --db requires a non-empty path');
+  }
+  if (hasExplicitProject && (!explicitProject || explicitProject.trim().length === 0)) {
+    throw new Error('Option --project requires a non-empty project id');
+  }
+  if (hasExplicitDb && hasExplicitProject) {
+    throw new Error('Cannot specify both --db and --project');
+  }
+
+  if (hasExplicitProject) {
+    const registry = await loadProjectsRegistry(resolveProjectsRegistryPath());
+    const requestedId = explicitProject!.trim();
+    const matched = registry.projects.find((entry) => entry.id === requestedId);
+    if (!matched) {
+      const available = registry.projects.map((entry) => entry.id).join(', ');
+      throw new Error(
+        registry.projects.length > 0
+          ? `Project "${requestedId}" is not registered (available: ${available})`
+          : `Project "${requestedId}" is not registered (no projects registered)`,
+      );
+    }
+    return matched.db_path;
+  }
+
+  if (hasExplicitDb) {
+    return path.resolve(cwd, explicitDb!);
+  }
+
+  return resolveWorkspaceDbPath(path.resolve(cwd, repoArg));
+}
+
+async function runPolicyPreview(
+  args: string[],
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      style: { type: 'string' },
+      db: { type: 'string' },
+      project: { type: 'string' },
+      repo: { type: 'string', default: '.' },
+      json: { type: 'boolean', default: false },
+    },
+  });
+
+  if (positionals.length > 0) {
+    throw new Error(
+      `Unexpected positional arguments for policy preview: ${positionals.join(' ')}`,
+    );
+  }
+
+  let explicitStyle: InstructionCompressionStyle | undefined;
+  if (values.style !== undefined) {
+    const normalized = values.style.trim().toLowerCase();
+    if (!(INSTRUCTION_COMPRESSION_STYLES as readonly string[]).includes(normalized)) {
+      throw new Error(
+        `Invalid compression style "${values.style}". Expected one of: ${INSTRUCTION_COMPRESSION_STYLES.join(', ')}`,
+      );
+    }
+    explicitStyle = normalized as InstructionCompressionStyle;
+  }
+
+  const dbPath = await resolvePolicyPreviewDbPath(
+    args,
+    cwd,
+    values.db,
+    values.project,
+    values.repo,
+  );
+  const store = openStore(dbPath);
+
+  try {
+    const [meta, activeDecisions] = await Promise.all([
+      store.getBoardMeta(),
+      store.listDecisions({ status: 'active' }),
+    ]);
+
+    const activeStyle = resolveInstructionCompressionStyle(activeDecisions);
+    const selectedStyle = explicitStyle ?? activeStyle;
+    const { compiled, overBudget } = compilePolicyPreviewSafe(
+      activeDecisions,
+      meta?.name,
+      selectedStyle,
+    );
+    const agentsMetrics = compiled.compression.byFile['AGENTS.md'];
+    const agentsMd = compiled.files['AGENTS.md'];
+    const harnessContractMd = compileHarnessContractMarkdown(activeDecisions, {
+      compressionStyle: selectedStyle,
+    });
+
+    const comparisons = INSTRUCTION_COMPRESSION_STYLES.map((styleOption) => {
+      const entry = compilePolicyPreviewSafe(activeDecisions, meta?.name, styleOption);
+      const entryMetrics = entry.compiled.compression.byFile['AGENTS.md'];
+      return {
+        style: styleOption,
+        raw_bytes: entryMetrics.rawBytes,
+        compressed_bytes: entryMetrics.compressedBytes,
+        saved_bytes: entryMetrics.savedBytes,
+        estimated_raw_tokens: entryMetrics.estimatedRawTokens,
+        estimated_compressed_tokens: entryMetrics.estimatedCompressedTokens,
+        saved_tokens: entryMetrics.savedTokens,
+        savings_percent: entryMetrics.savingsPercent,
+        bytes_used: entry.compiled.bytesUsed,
+        budget_bytes: entry.compiled.budgetBytes,
+        over_budget: entry.overBudget,
+      };
+    });
+
+    if (values.json) {
+      stdout(
+        JSON.stringify(
+          {
+            style: selectedStyle,
+            active_style: activeStyle,
+            raw_bytes: agentsMetrics.rawBytes,
+            compressed_bytes: agentsMetrics.compressedBytes,
+            saved_bytes: agentsMetrics.savedBytes,
+            estimated_raw_tokens: agentsMetrics.estimatedRawTokens,
+            estimated_compressed_tokens: agentsMetrics.estimatedCompressedTokens,
+            saved_tokens: agentsMetrics.savedTokens,
+            savings_percent: agentsMetrics.savingsPercent,
+            bytes_used: compiled.bytesUsed,
+            budget_bytes: compiled.budgetBytes,
+            over_budget: overBudget,
+            decision_count: activeDecisions.length,
+            agents_md: agentsMd,
+            harness_contract_md: harnessContractMd,
+            comparisons,
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
+    stdout(`Policy preview (style: ${selectedStyle}, active: ${activeStyle})`);
+    stdout(`raw_bytes: ${String(agentsMetrics.rawBytes)}`);
+    stdout(`compressed_bytes: ${String(agentsMetrics.compressedBytes)}`);
+    stdout(`saved_bytes: ${String(agentsMetrics.savedBytes)}`);
+    stdout(`estimated_raw_tokens: ${String(agentsMetrics.estimatedRawTokens)}`);
+    stdout(
+      `estimated_compressed_tokens: ${String(agentsMetrics.estimatedCompressedTokens)}`,
+    );
+    stdout(`saved_tokens: ${String(agentsMetrics.savedTokens)}`);
+    stdout(`savings_percent: ${String(agentsMetrics.savingsPercent)}%`);
+    stdout(
+      `Codex budget: ${String(compiled.bytesUsed)} / ${String(compiled.budgetBytes)} bytes${overBudget ? ' (OVER BUDGET)' : ''}`,
+    );
+    stdout(
+      `Harness contract: ${String(Buffer.byteLength(harnessContractMd, 'utf8'))} bytes`,
+    );
+    stdout('');
+    stdout('--- AGENTS.md ---');
+    stdout(agentsMd.trimEnd());
+    return 0;
+  } finally {
+    await store.close();
+  }
+}
+
 async function runPolicy(
   args: string[],
   cwd: string,
@@ -1162,8 +1382,13 @@ async function runPolicy(
   stderr: (line: string) => void,
 ): Promise<number> {
   const [subcommand, ...rest] = args;
+  if (subcommand === 'preview') {
+    return runPolicyPreview(rest, cwd, stdout);
+  }
   if (subcommand !== 'check' && subcommand !== 'write') {
-    throw new Error('Usage: bates policy <check|write> [--repo <dir>] [--db <path>]');
+    throw new Error(
+      'Usage: bates policy <check|write|preview> [--repo <dir>] [--db <path>] [--project <id>] [--style <off|caveman|ponytail|both>] [--json]',
+    );
   }
 
   const { values, positionals } = parseArgs({

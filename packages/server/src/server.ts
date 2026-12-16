@@ -55,8 +55,13 @@ import {
 } from '@bates/core';
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
+  INSTRUCTION_COMPRESSION_STYLES,
+  compileHarnessContractMarkdown,
   compilePolicyFiles,
+  resolveInstructionCompressionStyle,
   syncHarnessInstructionFiles,
+  type CompiledPolicyBundle,
+  type InstructionCompressionStyle,
 } from '@bates/policy';
 import {
   ReleaseExecutionActionsSchema,
@@ -181,6 +186,8 @@ const DEFAULT_OPERATOR_ACTOR: ActorContext = {
   actor_type: 'user',
   actor_id: 'local-operator',
 };
+
+const CompressionStyleSchema = z.enum(INSTRUCTION_COMPRESSION_STYLES);
 
 const CreateCardBodySchema = z.object({
   id: z.string().min(1).optional(),
@@ -508,31 +515,117 @@ function formatHostForUrl(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-function computeCompiledPreview(
+interface PolicyCompressionComparisonItem {
+  style: InstructionCompressionStyle;
+  rawBytes: number;
+  compressedBytes: number;
+  savedBytes: number;
+  estimatedRawTokens: number;
+  estimatedCompressedTokens: number;
+  savedTokens: number;
+  savingsPercent: number;
+  bytesUsed: number;
+  budgetBytes: number;
+  overBudget: boolean;
+}
+
+function compilePolicyPreviewBundle(
   activeDecisions: ReadonlyArray<Decision>,
-): { compiled_preview_bytes: number; budget_bytes: number } {
+  style: InstructionCompressionStyle,
+): { compiled: CompiledPolicyBundle; overBudget: boolean } {
   try {
-    const compiled = compilePolicyFiles(activeDecisions);
+    const compiled = compilePolicyFiles(activeDecisions, {
+      compressionStyle: style,
+    });
     return {
-      compiled_preview_bytes: compiled.bytesUsed,
-      budget_bytes: compiled.budgetBytes,
+      compiled,
+      overBudget: compiled.bytesUsed > compiled.budgetBytes,
     };
   } catch (error) {
-    if (
-      isBatesError(error) &&
-      error.code === 'POLICY_DENIED' &&
-      typeof error.details?.bytes_used === 'number'
-    ) {
+    if (isBatesError(error) && error.code === 'POLICY_DENIED') {
+      const compiled = compilePolicyFiles(activeDecisions, {
+        compressionStyle: style,
+        maxBytes: Number.MAX_SAFE_INTEGER,
+      });
       return {
-        compiled_preview_bytes: error.details.bytes_used,
-        budget_bytes:
-          typeof error.details.budget_bytes === 'number'
-            ? error.details.budget_bytes
-            : DEFAULT_CODEX_BUDGET_BYTES,
+        compiled: {
+          ...compiled,
+          budgetBytes: DEFAULT_CODEX_BUDGET_BYTES,
+        },
+        overBudget: compiled.bytesUsed > DEFAULT_CODEX_BUDGET_BYTES,
       };
     }
     throw error;
   }
+}
+
+function buildPolicyCompressionComparison(
+  activeDecisions: ReadonlyArray<Decision>,
+  style: InstructionCompressionStyle,
+): {
+  comparison: PolicyCompressionComparisonItem;
+  compiled: CompiledPolicyBundle;
+  overBudget: boolean;
+} {
+  const { compiled, overBudget } = compilePolicyPreviewBundle(activeDecisions, style);
+  const agentsMetrics = compiled.compression.byFile['AGENTS.md'];
+  return {
+    comparison: {
+      style,
+      rawBytes: agentsMetrics.rawBytes,
+      compressedBytes: agentsMetrics.compressedBytes,
+      savedBytes: agentsMetrics.savedBytes,
+      estimatedRawTokens: agentsMetrics.estimatedRawTokens,
+      estimatedCompressedTokens: agentsMetrics.estimatedCompressedTokens,
+      savedTokens: agentsMetrics.savedTokens,
+      savingsPercent: agentsMetrics.savingsPercent,
+      bytesUsed: compiled.bytesUsed,
+      budgetBytes: compiled.budgetBytes,
+      overBudget,
+    },
+    compiled,
+    overBudget,
+  };
+}
+
+function buildPolicyCompressionTelemetry(activeDecisions: ReadonlyArray<Decision>): {
+  compiled_preview_bytes: number;
+  budget_bytes: number;
+  compression: {
+    style: InstructionCompressionStyle;
+    rawBytes: number;
+    compressedBytes: number;
+    savedBytes: number;
+    estimatedRawTokens: number;
+    estimatedCompressedTokens: number;
+    savedTokens: number;
+    savingsPercent: number;
+    comparisons: PolicyCompressionComparisonItem[];
+  };
+} {
+  const activeStyle = resolveInstructionCompressionStyle(activeDecisions);
+  const entries = INSTRUCTION_COMPRESSION_STYLES.map((style) =>
+    buildPolicyCompressionComparison(activeDecisions, style),
+  );
+  const activeEntry =
+    entries.find((entry) => entry.comparison.style === activeStyle) ?? entries[0]!;
+  const active = activeEntry.comparison;
+
+  return {
+    compiled_preview_bytes: active.bytesUsed,
+    budget_bytes: active.budgetBytes,
+    compression: {
+      style: activeStyle,
+      rawBytes: active.rawBytes,
+      compressedBytes: active.compressedBytes,
+      savedBytes: active.savedBytes,
+      estimatedRawTokens: active.estimatedRawTokens,
+      estimatedCompressedTokens: active.estimatedCompressedTokens,
+      savedTokens: active.savedTokens,
+      savingsPercent: active.savingsPercent,
+      comparisons: entries.map((entry) => entry.comparison),
+    },
+  };
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
@@ -2708,11 +2801,61 @@ export function createBatesServer(
             ? decisions
             : await ctx.store.listDecisions({ status: 'active' });
 
-      const preview = computeCompiledPreview(activeDecisions);
+      const telemetry = buildPolicyCompressionTelemetry(activeDecisions);
       sendJson(res, 200, {
         decisions,
-        compiled_preview_bytes: preview.compiled_preview_bytes,
-        budget_bytes: preview.budget_bytes,
+        compiled_preview_bytes: telemetry.compiled_preview_bytes,
+        budget_bytes: telemetry.budget_bytes,
+        compression: telemetry.compression,
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/policy/preview') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawStyle = requestUrl.searchParams.get('style');
+      let explicitStyle: InstructionCompressionStyle | undefined;
+      if (rawStyle !== null && rawStyle.trim().length > 0) {
+        const parsedStyle = CompressionStyleSchema.safeParse(rawStyle.trim().toLowerCase());
+        if (!parsedStyle.success) {
+          throw errors.validation(
+            'Invalid compression style query',
+            formatZodIssues(parsedStyle.error),
+          );
+        }
+        explicitStyle = parsedStyle.data;
+      }
+
+      const activeDecisions = await ctx.store.listDecisions({ status: 'active' });
+      const activeStyle = resolveInstructionCompressionStyle(activeDecisions);
+      const selectedStyle = explicitStyle ?? activeStyle;
+
+      const entries = INSTRUCTION_COMPRESSION_STYLES.map((style) =>
+        buildPolicyCompressionComparison(activeDecisions, style),
+      );
+      const selectedEntry =
+        entries.find((entry) => entry.comparison.style === selectedStyle) ?? entries[0]!;
+      const harnessContractMarkdown = compileHarnessContractMarkdown(activeDecisions, {
+        compressionStyle: selectedStyle,
+      });
+
+      sendJson(res, 200, {
+        style: selectedStyle,
+        active_style: activeStyle,
+        rawBytes: selectedEntry.comparison.rawBytes,
+        compressedBytes: selectedEntry.comparison.compressedBytes,
+        savedBytes: selectedEntry.comparison.savedBytes,
+        estimatedRawTokens: selectedEntry.comparison.estimatedRawTokens,
+        estimatedCompressedTokens: selectedEntry.comparison.estimatedCompressedTokens,
+        savedTokens: selectedEntry.comparison.savedTokens,
+        savingsPercent: selectedEntry.comparison.savingsPercent,
+        bytesUsed: selectedEntry.comparison.bytesUsed,
+        budgetBytes: selectedEntry.comparison.budgetBytes,
+        overBudget: selectedEntry.overBudget,
+        decisionCount: activeDecisions.length,
+        markdown: selectedEntry.compiled.files['AGENTS.md'],
+        harnessContractMarkdown,
+        comparisons: entries.map((entry) => entry.comparison),
       });
       return;
     }

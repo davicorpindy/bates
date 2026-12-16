@@ -770,6 +770,207 @@ describe('@bates/cli', () => {
     expect(budgetCheck.stderr.join('\n')).toContain('exceeds budget');
   });
 
+  it('supports policy preview in human and --json modes across all compression styles', async () => {
+    const workDir = await makeTempDir();
+    const projDir = path.join(workDir, 'preview-proj');
+    await fs.mkdir(projDir, { recursive: true });
+    const dbPath = path.join(projDir, '.bates', 'bates.db');
+
+    const initRes = await execCli(
+      ['init', '--dir', projDir, '--db', dbPath, '--name', 'Preview Project'],
+      projDir,
+    );
+    expect(initRes.code).toBe(0);
+
+    const store = new SqliteStore(dbPath, {
+      dag_engine: new DefaultDagEngine(),
+      receipt_verifier: new GitReceiptVerifier(),
+    });
+    const actor = { actor_type: 'user', actor_id: 'operator-1' } as const;
+    try {
+      const verboseRules = [
+        {
+          id: 'dec_preview_verbose_1',
+          title: 'Please note that you should always run tests prior to completion',
+          rationale:
+            'In order to utilize the CI pipeline for the purpose of verification, it is recommended that you make sure to run the full test suite as well as typecheck if needed in the future.',
+          scope: 'global' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'tests_before_done',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_preview_verbose_2',
+          title: 'Feel free to keep diffs minimal for future extensibility',
+          rationale:
+            'Additionally, it is best to make sure that you implement a solution for any failure in order to keep the repository clean, as a best practice, just in case.',
+          scope: 'repo' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'minimal_diffs',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_preview_verbose_3',
+          title: 'It is important to verify all migrations prior to release',
+          rationale:
+            'Whenever you are updating the schema, please make sure that you utilize the deterministic test fixtures in order to confirm backwards compatibility later.',
+          scope: 'global' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'verify_migrations',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_preview_verbose_4',
+          title: 'You should utilize existing helpers in the repository',
+          rationale:
+            'For the purpose of reducing a large number of duplicate utilities, it is recommended that you reuse the shared validation helpers where appropriate.',
+          scope: 'department' as const,
+          scope_target: 'core',
+          rule_kind: 'require' as const,
+          rule_key: 'reuse_helpers',
+          rule_value: 'true',
+        },
+        {
+          id: 'dec_preview_verbose_5',
+          title: 'Please make sure to keep documentation accurate at all times',
+          rationale:
+            'In the event that an endpoint changes, you may want to update the corresponding README and API guide for clarity and maintainability.',
+          scope: 'repo' as const,
+          rule_kind: 'require' as const,
+          rule_key: 'docs_accuracy',
+          rule_value: 'true',
+        },
+      ];
+
+      for (const rule of verboseRules) {
+        const proposed = await store.proposeDecision(rule, actor);
+        await store.updateDecision(
+          {
+            id: proposed.decision.id,
+            expected_version: proposed.decision.version,
+            status: 'active',
+            approved_by: actor.actor_id,
+            approved_at: new Date().toISOString(),
+          },
+          actor,
+        );
+      }
+    } finally {
+      await store.close();
+    }
+
+    // 1. Human-readable preview (defaults to active style 'both')
+    const humanRes = await execCli(
+      ['policy', 'preview', '--db', dbPath],
+      workDir,
+    );
+    expect(humanRes.code).toBe(0);
+    expect(humanRes.stderr).toEqual([]);
+    const humanOut = humanRes.stdout.join('\n');
+    expect(humanOut).toContain('style: both');
+    expect(humanOut).toContain('raw_bytes:');
+    expect(humanOut).toContain('compressed_bytes:');
+    expect(humanOut).toContain('saved_bytes:');
+    expect(humanOut).toContain('estimated_raw_tokens:');
+    expect(humanOut).toContain('estimated_compressed_tokens:');
+    expect(humanOut).toContain('saved_tokens:');
+    expect(humanOut).toContain('savings_percent:');
+    expect(humanOut).toContain('Codex budget:');
+    expect(humanOut).toContain('/ 32768 bytes');
+    expect(humanOut).toContain('--- AGENTS.md ---');
+    expect(humanOut).toContain('tests_before_done');
+
+    // 2. --json preview across all 4 styles ('off', 'caveman', 'ponytail', 'both')
+    const payloads = new Map<
+      string,
+      {
+        style: string;
+        active_style: string;
+        raw_bytes: number;
+        compressed_bytes: number;
+        saved_bytes: number;
+        estimated_raw_tokens: number;
+        estimated_compressed_tokens: number;
+        saved_tokens: number;
+        savings_percent: number;
+        bytes_used: number;
+        budget_bytes: number;
+        over_budget: boolean;
+        decision_count: number;
+        agents_md: string;
+        harness_contract_md: string;
+        comparisons: Array<{ style: string }>;
+      }
+    >();
+
+    for (const style of ['off', 'caveman', 'ponytail', 'both'] as const) {
+      const jsonRes = await execCli(
+        ['policy', 'preview', '--style', style, '--project', 'preview-proj', '--json'],
+        workDir,
+      );
+      expect(jsonRes.code).toBe(0);
+      expect(jsonRes.stderr).toEqual([]);
+      const parsed = JSON.parse(jsonRes.stdout.join('\n')) as {
+        style: string;
+        active_style: string;
+        raw_bytes: number;
+        compressed_bytes: number;
+        saved_bytes: number;
+        estimated_raw_tokens: number;
+        estimated_compressed_tokens: number;
+        saved_tokens: number;
+        savings_percent: number;
+        bytes_used: number;
+        budget_bytes: number;
+        over_budget: boolean;
+        decision_count: number;
+        agents_md: string;
+        harness_contract_md: string;
+        comparisons: Array<{ style: string }>;
+      };
+      expect(parsed.style).toBe(style);
+      expect(parsed.active_style).toBe('both');
+      expect(parsed.budget_bytes).toBe(32768);
+      expect(parsed.bytes_used).toBeGreaterThan(0);
+      expect(parsed.over_budget).toBe(false);
+      expect(parsed.decision_count).toBe(5);
+      expect(parsed.agents_md).toContain('tests_before_done');
+      expect(parsed.harness_contract_md).toContain('Bates Agent Operating Contract');
+      expect(parsed.comparisons.map((c) => c.style)).toEqual([
+        'off',
+        'caveman',
+        'ponytail',
+        'both',
+      ]);
+      payloads.set(style, parsed);
+    }
+
+    const offPayload = payloads.get('off')!;
+    const bothPayload = payloads.get('both')!;
+    expect(offPayload.saved_bytes).toBe(0);
+    expect(offPayload.saved_tokens).toBe(0);
+    expect(offPayload.savings_percent).toBe(0);
+    expect(bothPayload.compressed_bytes).toBeLessThan(bothPayload.raw_bytes);
+    expect(bothPayload.saved_bytes).toBeGreaterThan(0);
+    expect(bothPayload.saved_tokens).toBeGreaterThan(0);
+    expect(bothPayload.savings_percent).toBeGreaterThan(0);
+
+    // 3. Invalid style and conflicting --db/--project fail closed
+    const badStyleRes = await execCli(
+      ['policy', 'preview', '--style', 'bogus', '--db', dbPath],
+      workDir,
+    );
+    expect(badStyleRes.code).toBe(1);
+    expect(badStyleRes.stderr.join('\n')).toContain('Invalid compression style');
+
+    const conflictRes = await execCli(
+      ['policy', 'preview', '--db', dbPath, '--project', 'preview-proj'],
+      workDir,
+    );
+    expect(conflictRes.code).toBe(1);
+    expect(conflictRes.stderr.join('\n')).toContain('Cannot specify both --db and --project');
+  });
+
   it('supports config <client> and outputs valid Antigravity JSON with serverUrl', async () => {
     const workDir = await makeTempDir();
 

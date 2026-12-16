@@ -424,6 +424,74 @@ export interface ApproveDecisionResponse {
   synced_instruction_files?: string[] | undefined;
 }
 
+export const INSTRUCTION_COMPRESSION_STYLES = [
+  'off',
+  'caveman',
+  'ponytail',
+  'both',
+] as const;
+
+export type InstructionCompressionStyle =
+  (typeof INSTRUCTION_COMPRESSION_STYLES)[number];
+
+export interface PolicyCompressionComparison {
+  style: InstructionCompressionStyle;
+  rawBytes: number;
+  compressedBytes: number;
+  savedBytes: number;
+  estimatedRawTokens: number;
+  estimatedCompressedTokens: number;
+  savedTokens: number;
+  savingsPercent: number;
+  bytesUsed: number;
+  budgetBytes: number;
+  overBudget: boolean;
+}
+
+export interface PolicyCompressionTelemetry {
+  style: InstructionCompressionStyle;
+  rawBytes: number;
+  compressedBytes: number;
+  savedBytes: number;
+  estimatedRawTokens: number;
+  estimatedCompressedTokens: number;
+  savedTokens: number;
+  savingsPercent: number;
+  comparisons: PolicyCompressionComparison[];
+}
+
+export interface DecisionsPayload {
+  decisions: Decision[];
+  compiled_preview_bytes?: number | undefined;
+  budget_bytes?: number | undefined;
+  compression?: PolicyCompressionTelemetry | undefined;
+}
+
+export interface PolicyPreviewPayload {
+  style: InstructionCompressionStyle;
+  active_style: InstructionCompressionStyle;
+  rawBytes: number;
+  compressedBytes: number;
+  savedBytes: number;
+  estimatedRawTokens: number;
+  estimatedCompressedTokens: number;
+  savedTokens: number;
+  savingsPercent: number;
+  bytesUsed: number;
+  budgetBytes: number;
+  overBudget: boolean;
+  decisionCount: number;
+  markdown: string;
+  harnessContractMarkdown?: string | undefined;
+  comparisons: PolicyCompressionComparison[];
+}
+
+export interface FetchPolicyPreviewOptions {
+  apiBaseUrl?: string | undefined;
+  token?: string | undefined;
+  projectId?: string | null | undefined;
+}
+
 export interface HealthStatusUpdate {
   current_version: string;
   latest_version: string | null;
@@ -2739,6 +2807,22 @@ export async function approveDecisionOnServer(
       }),
       token,
       projectId,
+    },
+  );
+}
+
+export async function fetchPolicyPreview(
+  style?: InstructionCompressionStyle,
+  options: FetchPolicyPreviewOptions = {},
+): Promise<PolicyPreviewPayload> {
+  const path = style
+    ? `/api/policy/preview?style=${encodeURIComponent(style)}`
+    : '/api/policy/preview';
+  return fetchJson<PolicyPreviewPayload>(
+    buildUrl(options.apiBaseUrl ?? '', path, options.projectId),
+    {
+      token: options.token,
+      projectId: options.projectId,
     },
   );
 }
