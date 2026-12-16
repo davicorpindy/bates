@@ -1,0 +1,1895 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import type {
+  Artifact,
+  CardColumn,
+  CardComment,
+  CardDependency,
+  EventRecord,
+  Group,
+  Priority,
+  Receipt,
+  SemverBump,
+  TaskNote,
+  TaskNoteKind,
+  YoloMode,
+} from '@bates/core';
+import {
+  Activity,
+  AlertOctagon,
+  Bot,
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  Clock,
+  Cpu,
+  Flame,
+  GitBranch,
+  Link2,
+  Lock,
+  MessageSquare,
+  OctagonAlert,
+  Pencil,
+  Play,
+  Plus,
+  Send,
+  ShieldCheck,
+  Trash2,
+  Unlink,
+  User,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  type AgentProgress,
+  ApiRequestError,
+  type BoardCardView,
+  CARD_STATES,
+  DEFAULT_OPERATOR_ACTOR,
+  PROGRESS_HISTORY_LIMIT,
+  type ReviewCardResponse,
+  buildProjectScopedUrl,
+  cardToView,
+  computeLeaseCountdown,
+  createCardNote,
+  deleteCardNote,
+  extractCardReviewDecision,
+  fetchCardComments,
+  fetchCardNotes,
+  getActorBadgeColor,
+  getDepartmentHue,
+  patchCardWithOcc,
+  postCardComment,
+  releaseCardLease,
+  sendCardFeedback,
+  submitCardReview,
+  updateCardNote,
+} from '../api/client.js';
+import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
+import { MarkdownView } from './MarkdownView.js';
+import { ReceiptInspector } from './ReceiptInspector.js';
+import {
+  CardCompletionSummaryPanel,
+  type WorkMetricsCardInput,
+} from './WorkMetricsBadge.js';
+
+export interface TaskDrawerProps {
+  card: BoardCardView & WorkMetricsCardInput;
+  allCards: ReadonlyArray<BoardCardView>;
+  groups: ReadonlyArray<Group>;
+  dependencies: ReadonlyArray<CardDependency>;
+  agentNames?: ReadonlyMap<string, string> | undefined;
+  receipts: ReadonlyArray<Receipt>;
+  artifacts: ReadonlyArray<Artifact>;
+  receiptsLoading?: boolean | undefined;
+  apiBaseUrl: string;
+  authToken?: string | undefined;
+  projectId?: string | null | undefined;
+  departments?: ReadonlyArray<{ id: string; name: string }> | undefined;
+  latestEventSeq?: number | undefined;
+  isPreviewMode: boolean;
+  nowMs: number;
+  progress?: AgentProgress | undefined;
+  workMetrics?: WorkMetricsCardInput | undefined;
+  executeWithAuthRecovery?:
+    | (<T>(
+        operation: (token: string) => Promise<T>,
+        options?: { authPromptNotice?: string },
+      ) => Promise<T>)
+    | undefined;
+  onClose: () => void;
+  onMoveColumn: (card: BoardCardView, targetColumn: CardColumn) => void;
+  onSelectCardId?: ((cardId: string) => void) | undefined;
+  onCardUpdated?: ((card: BoardCardView, event?: EventRecord) => void) | undefined;
+  onApproveProposal?: ((card: BoardCardView) => Promise<void> | void) | undefined;
+  onWithdrawProposal?: ((card: BoardCardView) => Promise<void> | void) | undefined;
+  onStartTask?: ((card: BoardCardView) => Promise<void> | void) | undefined;
+  onFinishCard?: ((card: BoardCardView, summary: string) => Promise<void> | void) | undefined;
+  onAskHuman?: ((card: BoardCardView, question: string) => Promise<void> | void) | undefined;
+  onSetYoloMode?: ((card: BoardCardView, mode: YoloMode) => Promise<void> | void) | undefined;
+  onAddDependency?: ((cardId: string, dependsOnId: string) => Promise<void> | void) | undefined;
+  onRemoveDependency?: ((cardId: string, dependsOnId: string) => Promise<void> | void) | undefined;
+  onPreviewReview?: (card: BoardCardView, decision: 'approve' | 'deny', note?: string) => Promise<void>;
+  onReviewSubmitted?: ((result: ReviewCardResponse) => void) | undefined;
+  onRefreshBoard?: (() => Promise<void> | void) | undefined;
+  onAuthRequired?: ((notice: string) => void) | undefined;
+}
+
+const STATE_LABELS: Record<CardColumn, string> = {
+  backlog: 'Proposed',
+  ready: 'To do',
+  in_progress: 'Doing',
+  review: 'Review',
+  blocked: 'Blocked',
+  done: 'Done',
+  archived: 'Archived',
+};
+
+const NOTE_KIND_LABELS: Record<TaskNoteKind, string> = {
+  note: 'Note',
+  question: 'Question',
+  change_request: 'Changes Requested',
+  plan: 'Plan',
+  summary: 'Summary',
+  system: 'System',
+};
+
+/**
+ * Toggles the Nth Markdown checklist item (`- [ ]` / `- [x]`) in-place, preserving surrounding text.
+ */
+export function toggleMarkdownChecklistItem(
+  markdown: string,
+  targetIndex: number,
+  checked: boolean,
+): string {
+  const lines = markdown.split(/\r?\n/);
+  let currentIdx = 0;
+  let inFence = false;
+
+  const updated = lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+    const match = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/.exec(line);
+    if (!match) return line;
+    if (currentIdx === targetIndex) {
+      currentIdx += 1;
+      return `${match[1]}${checked ? 'x' : ' '}${match[3]}`;
+    }
+    currentIdx += 1;
+    return line;
+  });
+
+  return updated.join('\n');
+}
+
+export function formatCliPrompt(card: Pick<BoardCardView, 'id' | 'display_id' | 'title'>): string {
+  const label = card.display_id ?? card.id;
+  return `b8s work ${label} # ${card.title}`;
+}
+
+function formatTimestamp(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso;
+  return new Date(parsed).toISOString().replace('T', ' ').slice(0, 16);
+}
+
+export function TaskDrawer({
+  card,
+  allCards,
+  groups,
+  dependencies,
+  agentNames,
+  receipts,
+  artifacts,
+  receiptsLoading = false,
+  apiBaseUrl,
+  authToken = '',
+  projectId,
+  departments = [],
+  latestEventSeq = 0,
+  isPreviewMode,
+  nowMs,
+  progress,
+  workMetrics,
+  executeWithAuthRecovery,
+  onClose,
+  onMoveColumn,
+  onSelectCardId,
+  onCardUpdated,
+  onApproveProposal,
+  onWithdrawProposal,
+  onStartTask,
+  onFinishCard,
+  onAskHuman,
+  onSetYoloMode,
+  onAddDependency,
+  onRemoveDependency,
+  onPreviewReview,
+  onReviewSubmitted,
+  onRefreshBoard,
+  onAuthRequired,
+}: TaskDrawerProps) {
+  const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'receipts'>('overview');
+  const [isEditing, setIsEditing] = useState(false);
+  const [descriptionTab, setDescriptionTab] = useState<'write' | 'preview'>('write');
+  const [draftTitle, setDraftTitle] = useState(card.title);
+  const [draftDescription, setDraftDescription] = useState(card.description);
+  const [draftPriority, setDraftPriority] = useState<Priority>(card.priority);
+  const [draftDepartment, setDraftDepartment] = useState<string>(card.department ?? '');
+  const [draftGroupId, setDraftGroupId] = useState<string>(card.group_id ?? '');
+  const [draftTargetRelease, setDraftTargetRelease] = useState<string>(card.target_release ?? '');
+  const [draftSemverBump, setDraftSemverBump] = useState<SemverBump>(card.semver_bump);
+  const [draftTagsRaw, setDraftTagsRaw] = useState<string>(card.tags.join(', '));
+  const [draftColumn, setDraftColumn] = useState<CardColumn>(card.column);
+  const [requiresApproval, setRequiresApproval] = useState(card.requires_approval === true);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const [notes, setNotes] = useState<TaskNote[]>([]);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [noteBody, setNoteBody] = useState('');
+  const [noteKind, setNoteKind] = useState<TaskNoteKind>('note');
+  const [postingNote, setPostingNote] = useState(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteBody, setEditingNoteBody] = useState('');
+
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+
+  const [finishSummary, setFinishSummary] = useState('');
+  const [showFinishForm, setShowFinishForm] = useState(false);
+  const [submittingFinish, setSubmittingFinish] = useState(false);
+
+  const [askQuestion, setAskQuestion] = useState('');
+  const [showAskForm, setShowAskForm] = useState(false);
+
+  const [newDepId, setNewDepId] = useState('');
+  const [depError, setDepError] = useState<string | null>(null);
+
+  const [reviewNote, setReviewNote] = useState('');
+  const [submittingReview, setSubmittingReview] = useState<'approve' | 'deny' | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  const [comments, setComments] = useState<CardComment[]>([]);
+  const [commentBody, setCommentBody] = useState('');
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const runWithAuth = useCallback(
+    <T,>(operation: (token: string) => Promise<T>, authPromptNotice: string): Promise<T> => {
+      if (executeWithAuthRecovery) {
+        return executeWithAuthRecovery(operation, { authPromptNotice });
+      }
+      return operation(authToken);
+    },
+    [authToken, executeWithAuthRecovery],
+  );
+
+  const syncDraftFromCard = useCallback((source: BoardCardView) => {
+    setDraftTitle(source.title);
+    setDraftDescription(source.description);
+    setDraftPriority(source.priority);
+    setDraftDepartment(source.department ?? '');
+    setDraftGroupId(source.group_id ?? '');
+    setDraftTargetRelease(source.target_release ?? '');
+    setDraftSemverBump(source.semver_bump);
+    setDraftTagsRaw(source.tags.join(', '));
+    setDraftColumn(source.column);
+    setRequiresApproval(source.requires_approval === true);
+  }, []);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setEditError(null);
+    setActionError(null);
+    setDepError(null);
+    setReviewError(null);
+    setShowFinishForm(false);
+    setShowAskForm(false);
+    setFinishSummary('');
+    setReplyText('');
+    setAskQuestion('');
+    setEditingNoteId(null);
+    syncDraftFromCard(card);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.id]);
+
+  useEffect(() => {
+    if (!isEditing) {
+      syncDraftFromCard(card);
+    }
+  }, [card, isEditing, syncDraftFromCard]);
+
+  const loadNotesAndComments = useCallback(async () => {
+    if (isPreviewMode) {
+      setNotes([]);
+      setComments([]);
+      return;
+    }
+    setNotesLoading(true);
+    try {
+      const [fetchedNotes, fetchedComments] = await Promise.all([
+        fetchCardNotes({ baseUrl: apiBaseUrl, token: authToken, projectId }, card.id).catch(
+          () => [] as TaskNote[],
+        ),
+        fetchCardComments(apiBaseUrl, card.id, projectId, authToken).catch(
+          () => [] as CardComment[],
+        ),
+      ]);
+      setNotes(fetchedNotes);
+      setComments(fetchedComments);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, [apiBaseUrl, authToken, card.id, isPreviewMode, projectId]);
+
+  useEffect(() => {
+    void loadNotesAndComments();
+  }, [card.id, latestEventSeq, loadNotesAndComments]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const upstreamDeps = useMemo(() => {
+    const ids = new Set<string>();
+    for (const d of dependencies) {
+      if (d.card_id === card.id) ids.add(d.depends_on_id);
+    }
+    for (const b of card.blocked_by) {
+      ids.add(b);
+    }
+    return Array.from(ids).map((id) => ({
+      id,
+      card: allCards.find((c) => c.id === id) ?? null,
+    }));
+  }, [allCards, card.blocked_by, card.id, dependencies]);
+
+  const downstreamDeps = useMemo(() => {
+    const ids = new Set<string>();
+    for (const d of dependencies) {
+      if (d.depends_on_id === card.id) ids.add(d.card_id);
+    }
+    return Array.from(ids).map((id) => ({
+      id,
+      card: allCards.find((c) => c.id === id) ?? null,
+    }));
+  }, [allCards, card.id, dependencies]);
+
+  const availableDepCandidates = useMemo(() => {
+    const existingUpstream = new Set(upstreamDeps.map((u) => u.id));
+    return allCards.filter(
+      (c) => c.id !== card.id && c.column !== 'archived' && !existingUpstream.has(c.id),
+    );
+  }, [allCards, card.id, upstreamDeps]);
+
+  const groupObj = useMemo(
+    () => (card.group_id ? groups.find((g) => g.id === card.group_id) ?? null : null),
+    [card.group_id, groups],
+  );
+
+  const deptHue = getDepartmentHue(card.department);
+  const displayLabel = card.display_id ?? card.id;
+  const cliPrompt = formatCliPrompt(card);
+  const countdown = card.lease
+    ? computeLeaseCountdown(card.lease.lease_expires_at, nowMs)
+    : null;
+  const reviewDecision = extractCardReviewDecision(card);
+  const isBlocked =
+    card.column === 'blocked' ||
+    (card.column !== 'done' &&
+      card.column !== 'backlog' &&
+      (card.derived_blocked === true || card.blocked_by.length > 0));
+  const agentName = card.active_lease_agent_id
+    ? agentNames?.get(card.active_lease_agent_id) ??
+      resolveDisplayName(card.active_lease_agent_id, card.active_lease_agent_id)
+    : null;
+  const agentRoleLabel = card.active_lease_agent_id
+    ? resolveRoleLabel(card.active_lease_agent_id)
+    : null;
+
+  const handleCopyText = async (text: string, which: 'id' | 'prompt') => {
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      // Ignore clipboard API restrictions in non-HTTPS/headless tests
+    }
+    if (which === 'id') {
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1800);
+    } else {
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1800);
+    }
+  };
+
+  const handleToggleChecklist = async (index: number, checked: boolean) => {
+    const nextDesc = toggleMarkdownChecklistItem(card.description, index, checked);
+    if (nextDesc === card.description) return;
+    setDraftDescription(nextDesc);
+
+    if (isPreviewMode) {
+      onCardUpdated?.({
+        ...card,
+        description: nextDesc,
+        version: card.version + 1,
+        updated_at: new Date().toISOString(),
+      });
+      return;
+    }
+
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          patchCardWithOcc(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            { expected_version: card.version, description: nextDesc },
+            projectId,
+          ),
+        'Bearer token required to update checklist items.',
+      );
+      onCardUpdated?.(
+        cardToView(res.card, {
+          blocked_by: card.blocked_by,
+          active_lease_agent_id: card.active_lease_agent_id,
+          lease: card.lease,
+          latest_receipt: card.latest_receipt,
+          latest_artifact: card.latest_artifact,
+        }),
+        res.event,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to toggle checklist item');
+    }
+  };
+
+  const handleSaveEdit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmedTitle = draftTitle.trim();
+    if (!trimmedTitle) {
+      setEditError('Title is required.');
+      return;
+    }
+    const parsedTags = draftTagsRaw
+      .split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    const nextDept = draftDepartment.trim() || null;
+    const nextGroup = draftGroupId.trim() || null;
+    const nextRelease = draftTargetRelease.trim() || null;
+
+    setSavingEdit(true);
+    setEditError(null);
+
+    if (isPreviewMode) {
+      onCardUpdated?.({
+        ...card,
+        title: trimmedTitle,
+        description: draftDescription,
+        priority: draftPriority,
+        department: nextDept,
+        group_id: nextGroup,
+        target_release: nextRelease,
+        semver_bump: draftSemverBump,
+        tags: parsedTags,
+        column: draftColumn,
+        requires_approval: requiresApproval,
+        version: card.version + 1,
+        updated_at: new Date().toISOString(),
+      });
+      setIsEditing(false);
+      setSavingEdit(false);
+      return;
+    }
+
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          patchCardWithOcc(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            {
+              expected_version: card.version,
+              title: trimmedTitle,
+              description: draftDescription,
+              priority: draftPriority,
+              department: nextDept,
+              group_id: nextGroup,
+              target_release: nextRelease,
+              semver_bump: draftSemverBump,
+              tags: parsedTags,
+              column: draftColumn,
+              ...(requiresApproval !== (card.requires_approval === true)
+                ? { requires_approval: requiresApproval }
+                : {}),
+            },
+            projectId,
+          ),
+        'Bearer token required to save card edits.',
+      );
+      onCardUpdated?.(
+        cardToView(res.card, {
+          blocked_by: card.blocked_by,
+          active_lease_agent_id: card.active_lease_agent_id,
+          lease: card.lease,
+          latest_receipt: card.latest_receipt,
+          latest_artifact: card.latest_artifact,
+        }),
+        res.event,
+      );
+      setIsEditing(false);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        onAuthRequired?.('Bearer token required to save card edits.');
+      }
+      setEditError(err instanceof Error ? err.message : 'Failed to update card');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleReplyToAsk = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+    setSendingReply(true);
+    setActionError(null);
+
+    if (isPreviewMode) {
+      const nowIso = new Date().toISOString();
+      setNotes((prev) => [
+        ...prev,
+        {
+          id: `note_preview_${String(Date.now())}`,
+          card_id: card.id,
+          author_type: 'user',
+          author_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+          kind: 'note',
+          body: trimmed,
+          attachment_ids: [],
+          created_at: nowIso,
+          edited_at: null,
+        },
+      ]);
+      onCardUpdated?.({
+        ...card,
+        waiting_for_human: false,
+        question_text: null,
+        asked_at: null,
+        asked_by: null,
+        version: card.version + 1,
+        updated_at: nowIso,
+      });
+      setReplyText('');
+      setSendingReply(false);
+      return;
+    }
+
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          createCardNote(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            { body: trimmed, kind: 'note' },
+          ),
+        'Bearer token required to reply to question.',
+      );
+      setNotes((prev) => [...prev, res.note]);
+      setReplyText('');
+      onCardUpdated?.(
+        cardToView(res.card, {
+          blocked_by: card.blocked_by,
+          active_lease_agent_id: card.active_lease_agent_id,
+          lease: card.lease,
+          latest_receipt: card.latest_receipt,
+          latest_artifact: card.latest_artifact,
+        }),
+        res.event,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to send reply');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleAddNote = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = noteBody.trim();
+    if (!trimmed) return;
+    setPostingNote(true);
+    setActionError(null);
+
+    if (isPreviewMode) {
+      const nowIso = new Date().toISOString();
+      setNotes((prev) => [
+        ...prev,
+        {
+          id: `note_preview_${String(Date.now())}`,
+          card_id: card.id,
+          author_type: 'user',
+          author_id: DEFAULT_OPERATOR_ACTOR.actor_id,
+          kind: noteKind,
+          body: trimmed,
+          attachment_ids: [],
+          created_at: nowIso,
+          edited_at: null,
+        },
+      ]);
+      setNoteBody('');
+      setPostingNote(false);
+      return;
+    }
+
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          createCardNote(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            { body: trimmed, kind: noteKind },
+          ),
+        'Bearer token required to add task note.',
+      );
+      setNotes((prev) => [...prev, res.note]);
+      setNoteBody('');
+      onCardUpdated?.(
+        cardToView(res.card, {
+          blocked_by: card.blocked_by,
+          active_lease_agent_id: card.active_lease_agent_id,
+          lease: card.lease,
+          latest_receipt: card.latest_receipt,
+          latest_artifact: card.latest_artifact,
+        }),
+        res.event,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to create task note');
+    } finally {
+      setPostingNote(false);
+    }
+  };
+
+  const handleSaveEditedNote = async (noteId: string) => {
+    const trimmed = editingNoteBody.trim();
+    if (!trimmed) return;
+    if (isPreviewMode) {
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === noteId ? { ...n, body: trimmed, edited_at: new Date().toISOString() } : n,
+        ),
+      );
+      setEditingNoteId(null);
+      return;
+    }
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          updateCardNote(
+            { baseUrl: apiBaseUrl, token, projectId },
+            card.id,
+            noteId,
+            { body: trimmed },
+          ),
+        'Bearer token required to edit task note.',
+      );
+      setNotes((prev) => prev.map((n) => (n.id === noteId ? res.note : n)));
+      setEditingNoteId(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update note');
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    if (isPreviewMode) {
+      setNotes((prev) => prev.filter((n) => n.id !== noteId));
+      return;
+    }
+    try {
+      await runWithAuth(
+        (token) =>
+          deleteCardNote({ baseUrl: apiBaseUrl, token, projectId }, card.id, noteId),
+        'Bearer token required to delete task note.',
+      );
+      setNotes((prev) => prev.filter((n) => n.id !== noteId));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete note');
+    }
+  };
+
+  const handleSubmitReview = async (decision: 'approve' | 'deny') => {
+    if (isPreviewMode) {
+      await onPreviewReview?.(card, decision, reviewNote.trim());
+      setReviewNote('');
+      return;
+    }
+    setSubmittingReview(decision);
+    setReviewError(null);
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          submitCardReview(
+            apiBaseUrl,
+            card.id,
+            {
+              decision,
+              ...(reviewNote.trim() ? { note: reviewNote.trim() } : {}),
+              expected_version: card.version,
+            },
+            token,
+            projectId,
+          ),
+        'Bearer token required to review card.',
+      );
+      setReviewNote('');
+      onCardUpdated?.(res.card);
+      onReviewSubmitted?.(res);
+      if (decision === 'approve' && !card.active_lease_agent_id) {
+        onMoveColumn(res.card, 'done');
+      }
+      await onRefreshBoard?.();
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Failed to submit review');
+    } finally {
+      setSubmittingReview(null);
+    }
+  };
+
+  const handleRequestChanges = async () => {
+    const trimmed = reviewNote.trim();
+    if (!trimmed) {
+      setReviewError('Enter change request notes before sending back.');
+      return;
+    }
+    if (isPreviewMode) {
+      await onPreviewReview?.(card, 'deny', trimmed);
+      setReviewNote('');
+      return;
+    }
+    setSubmittingReview('deny');
+    setReviewError(null);
+    try {
+      const res = await runWithAuth(
+        (token) =>
+          sendCardFeedback(
+            apiBaseUrl,
+            card.id,
+            token,
+            { body: trimmed, expected_version: card.version },
+            projectId,
+          ),
+        'Bearer token required to request changes.',
+      );
+      setReviewNote('');
+      onCardUpdated?.(
+        cardToView(res.card, {
+          blocked_by: card.blocked_by,
+          active_lease_agent_id: card.active_lease_agent_id,
+          lease: card.lease,
+          latest_receipt: card.latest_receipt,
+          latest_artifact: card.latest_artifact,
+        }),
+      );
+      await onRefreshBoard?.();
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Failed to send feedback');
+    } finally {
+      setSubmittingReview(null);
+    }
+  };
+
+  const metricsCard: WorkMetricsCardInput = workMetrics ? { ...card, ...workMetrics } : card;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Task drawer for ${displayLabel}`}
+      data-testid="task-drawer"
+      className="fixed inset-0 z-40 flex justify-start bg-black/55 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside className="flex h-full w-full flex-col border-r border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl sm:w-[500px] lg:w-[560px]">
+        {/* Header */}
+        <div className="shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <span
+                  className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold"
+                  style={{
+                    borderColor: groupObj?.color ?? deptHue,
+                    backgroundColor: `${groupObj?.color ?? deptHue}20`,
+                    color: groupObj?.color ?? deptHue,
+                  }}
+                >
+                  {displayLabel}
+                </span>
+                {card.display_id && card.display_id !== card.id && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(card.id, 'id')}
+                    title="Copy underlying UUID"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                  >
+                    {card.id}
+                    {copiedId ? <Check className="h-2.5 w-2.5 text-[#2bb3a3]" /> : <ClipboardCopy className="h-2.5 w-2.5" />}
+                  </button>
+                )}
+                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]">
+                  {isBlocked ? 'Blocked (To do)' : STATE_LABELS[card.column]}
+                </span>
+                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]">
+                  {card.priority} · v{String(card.version)}
+                </span>
+                {card.yolo_mode && card.yolo_mode !== 'off' && (
+                  <span className="inline-flex items-center gap-1 rounded border border-[rgba(245,185,66,0.5)] bg-[rgba(245,185,66,0.16)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--bh-state-yolo)]">
+                    {card.yolo_mode === 'yolo_before' ? (
+                      <>
+                        <OctagonAlert className="h-2.5 w-2.5" />
+                        STOP BEFORE
+                      </>
+                    ) : (
+                      <>
+                        <Flame className="h-2.5 w-2.5" />
+                        YOLO TARGET
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+
+              <h2
+                className="text-base font-semibold leading-snug text-[var(--bh-text-primary)]"
+                style={{ fontFamily: 'var(--bh-font-display)' }}
+              >
+                {card.title}
+              </h2>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsEditing((v) => !v)}
+                aria-label="Edit task"
+                className="bh-touch-target inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {isEditing ? 'Cancel' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close task drawer"
+                className="bh-touch-target rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Copyable CLI Agent Prompt */}
+          <div
+            className="mt-2.5 flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-[11px]"
+            style={{ fontFamily: 'var(--bh-font-mono)' }}
+          >
+            <code className="truncate text-[var(--bh-text-secondary)]">{cliPrompt}</code>
+            <button
+              type="button"
+              onClick={() => void handleCopyText(cliPrompt, 'prompt')}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-primary)] hover:border-[var(--bh-dept-core)]"
+            >
+              {copiedPrompt ? <Check className="h-3 w-3 text-[#2bb3a3]" /> : <ClipboardCopy className="h-3 w-3" />}
+              {copiedPrompt ? 'Copied' : 'Copy prompt'}
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation tabs */}
+        <div
+          className="flex shrink-0 items-center gap-1 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-4 py-1.5 text-[11px]"
+          style={{ fontFamily: 'var(--bh-font-mono)' }}
+        >
+          {(
+            [
+              ['overview', 'Overview & Deps'],
+              ['notes', `Notes (${String(notes.length)})`],
+              ['receipts', `Progress & Receipt (${String(receipts.length)})`],
+            ] as const
+          ).map(([tabKey, label]) => (
+            <button
+              key={tabKey}
+              type="button"
+              onClick={() => setActiveTab(tabKey)}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                activeTab === tabKey
+                  ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                  : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Scrollable body */}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+          {actionError && (
+            <div
+              role="alert"
+              className="rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-2 text-[#e07a63]"
+              style={{ fontFamily: 'var(--bh-font-mono)' }}
+            >
+              {actionError}
+            </div>
+          )}
+
+          {/* Waiting for you question callout */}
+          {card.waiting_for_human && (
+            <section
+              data-testid="waiting-for-you-callout"
+              className="space-y-2.5 rounded-md border border-[var(--bh-state-ask)] bg-[rgba(240,98,93,0.12)] p-3"
+            >
+              <div
+                className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--bh-state-ask)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertOctagon className="h-3.5 w-3.5" />
+                  Waiting for you
+                </span>
+                {card.asked_by && (
+                  <span className="text-[10px] font-normal">
+                    asked by {card.asked_by}
+                    {card.asked_at ? ` · ${formatTimestamp(card.asked_at)}` : ''}
+                  </span>
+                )}
+              </div>
+              <p className="text-sm leading-relaxed text-[var(--bh-text-primary)]">
+                {card.question_text ?? 'An agent requested human input before continuing.'}
+              </p>
+              <form onSubmit={(e) => void handleReplyToAsk(e)} className="flex gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Type your answer to unblock agent..."
+                  aria-label="Reply to agent question"
+                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingReply || replyText.trim().length === 0}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-medium text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.28)] disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {sendingReply ? 'Sending...' : 'Reply & Resume'}
+                </button>
+              </form>
+            </section>
+          )}
+
+          {/* Context-aware primary CTA & YOLO Controls */}
+          <section className="space-y-2.5 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)]/60 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {card.column === 'backlog' && onApproveProposal && (
+                <button
+                  type="button"
+                  onClick={() => void onApproveProposal(card)}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.3)]"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                  Approve Proposal
+                </button>
+              )}
+
+              {card.column === 'backlog' && onWithdrawProposal && (
+                <button
+                  type="button"
+                  onClick={() => void onWithdrawProposal(card)}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-1.5 text-xs text-[#e07a63] hover:bg-[rgba(224,122,99,0.22)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Withdraw
+                </button>
+              )}
+
+              {card.column === 'ready' && onStartTask && (
+                <button
+                  type="button"
+                  onClick={() => void onStartTask(card)}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(111,168,220,0.28)]"
+                >
+                  <Play className="h-3.5 w-3.5 text-[var(--bh-dept-release)]" />
+                  Start Task
+                </button>
+              )}
+
+              {card.column === 'in_progress' && onFinishCard && (
+                <button
+                  type="button"
+                  onClick={() => setShowFinishForm((v) => !v)}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-text-primary)] hover:bg-[rgba(43,179,163,0.28)]"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                  Finish &amp; Submit
+                </button>
+              )}
+
+              {card.column === 'in_progress' && onAskHuman && (
+                <button
+                  type="button"
+                  onClick={() => setShowAskForm((v) => !v)}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Ask Human
+                </button>
+              )}
+
+              {card.column === 'done' && (
+                <button
+                  type="button"
+                  onClick={() => onMoveColumn(card, 'ready')}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  Reopen to To do
+                </button>
+              )}
+
+              {card.column !== 'done' && card.column !== 'backlog' && card.column !== 'review' && (
+                <button
+                  type="button"
+                  onClick={() => onMoveColumn(card, 'done')}
+                  className="bh-touch-target inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+                >
+                  Mark Done
+                </button>
+              )}
+            </div>
+
+            {showFinishForm && onFinishCard && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const s = finishSummary.trim() || 'Completed by operator';
+                  setSubmittingFinish(true);
+                  void Promise.resolve(onFinishCard(card, s)).finally(() => {
+                    setSubmittingFinish(false);
+                    setShowFinishForm(false);
+                    setFinishSummary('');
+                  });
+                }}
+                className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5"
+              >
+                <textarea
+                  rows={2}
+                  value={finishSummary}
+                  onChange={(e) => setFinishSummary(e.target.value)}
+                  placeholder="Summary of what changed or what to check..."
+                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowFinishForm(false)}
+                    className="rounded border border-[var(--bh-border-hairline)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingFinish}
+                    className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.2)] px-2.5 py-1 text-[11px] font-medium text-[var(--bh-text-primary)]"
+                  >
+                    {submittingFinish ? 'Submitting...' : 'Confirm Finish'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {showAskForm && onAskHuman && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = askQuestion.trim();
+                  if (!q) return;
+                  void Promise.resolve(onAskHuman(card, q)).then(() => {
+                    setShowAskForm(false);
+                    setAskQuestion('');
+                  });
+                }}
+                className="flex gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2"
+              >
+                <input
+                  type="text"
+                  value={askQuestion}
+                  onChange={(e) => setAskQuestion(e.target.value)}
+                  placeholder="Question to flag as Waiting for you..."
+                  className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded border border-[var(--bh-state-ask)] bg-[rgba(240,98,93,0.16)] px-2.5 py-1 text-[11px] text-[var(--bh-state-ask)]"
+                >
+                  Flag Question
+                </button>
+              </form>
+            )}
+
+            {/* YOLO Controls */}
+            {onSetYoloMode && card.column !== 'done' && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 border-t border-[var(--bh-border-hairline)]/70 pt-2 text-[11px]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <span className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                  YOLO:
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onSetYoloMode(card, card.yolo_mode === 'yolo' ? 'off' : 'yolo')
+                  }
+                  aria-pressed={card.yolo_mode === 'yolo'}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
+                    card.yolo_mode === 'yolo'
+                      ? 'border-[var(--bh-state-yolo)] bg-[rgba(245,185,66,0.2)] font-semibold text-[var(--bh-state-yolo)]'
+                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-state-yolo)]'
+                  }`}
+                >
+                  <Flame className="h-3 w-3" />
+                  YOLO up to here
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onSetYoloMode(
+                      card,
+                      card.yolo_mode === 'yolo_before' ? 'off' : 'yolo_before',
+                    )
+                  }
+                  aria-pressed={card.yolo_mode === 'yolo_before'}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
+                    card.yolo_mode === 'yolo_before'
+                      ? 'border-[var(--bh-state-yolo)] bg-[rgba(245,185,66,0.2)] font-semibold text-[var(--bh-state-yolo)]'
+                      : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-state-yolo)]'
+                  }`}
+                >
+                  <OctagonAlert className="h-3 w-3" />
+                  Stop before (yolo_before)
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Review gate panel when card is in review */}
+          {card.column === 'review' && (
+            <section
+              data-testid="drawer-review-panel"
+              className="space-y-2.5 rounded-md border border-[rgba(224,166,62,0.5)] bg-[rgba(224,166,62,0.08)] p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--bh-dept-qa)]">
+                  <ShieldCheck className="h-4 w-4" />
+                  Human Review Gate
+                </span>
+                {reviewDecision && (
+                  <span className="text-[10px] text-[var(--bh-text-secondary)]">
+                    Last: {reviewDecision.verdict.toUpperCase()} by {reviewDecision.reviewer_id}
+                  </span>
+                )}
+              </div>
+              {reviewError && <p className="text-[11px] text-[#e07a63]">{reviewError}</p>}
+              <textarea
+                rows={2}
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+                placeholder="Approval note or requested changes..."
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={submittingReview !== null}
+                  onClick={() => void handleSubmitReview('approve')}
+                  className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.16)] px-3 py-1.5 text-xs font-medium text-[#2bb3a3] hover:bg-[rgba(43,179,163,0.26)] disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Approve &amp; Mark Done
+                </button>
+                <button
+                  type="button"
+                  disabled={submittingReview !== null}
+                  onClick={() => void handleRequestChanges()}
+                  className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.14)] px-3 py-1.5 text-xs font-medium text-[#e07a63] hover:bg-[rgba(224,122,99,0.24)] disabled:opacity-50"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Request Changes
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Overview Tab */}
+          {activeTab === 'overview' && (
+            <>
+              {isEditing ? (
+                <form
+                  onSubmit={(e) => void handleSaveEdit(e)}
+                  className="space-y-3 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+                >
+                  {editError && <p className="text-[11px] text-[#e07a63]">{editError}</p>}
+                  <p className="text-[10px] text-[var(--bh-text-muted)]">
+                    {card.column === 'backlog'
+                      ? 'Proposed task: freely editable before approval.'
+                      : 'Active task: prefer adding structured notes for scope adjustments.'}
+                  </p>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[var(--bh-text-secondary)]">Title</span>
+                    <input
+                      type="text"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)]"
+                    />
+                  </label>
+
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] text-[var(--bh-text-secondary)]">
+                        Description (Markdown)
+                      </span>
+                      <div className="flex gap-1 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setDescriptionTab('write')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            descriptionTab === 'write'
+                              ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                              : 'text-[var(--bh-text-muted)]'
+                          }`}
+                        >
+                          Write
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDescriptionTab('preview')}
+                          className={`rounded px-1.5 py-0.5 ${
+                            descriptionTab === 'preview'
+                              ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
+                              : 'text-[var(--bh-text-muted)]'
+                          }`}
+                        >
+                          Preview
+                        </button>
+                      </div>
+                    </div>
+                    {descriptionTab === 'write' ? (
+                      <textarea
+                        rows={5}
+                        value={draftDescription}
+                        onChange={(e) => setDraftDescription(e.target.value)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)]"
+                      />
+                    ) : (
+                      <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2.5">
+                        <MarkdownView content={draftDescription || '_No description_'} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">State</span>
+                      <select
+                        value={draftColumn}
+                        onChange={(e) => setDraftColumn(e.target.value as CardColumn)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      >
+                        {CARD_STATES.map((c) => (
+                          <option key={c} value={c}>
+                            {STATE_LABELS[c]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">Priority</span>
+                      <select
+                        value={draftPriority}
+                        onChange={(e) => setDraftPriority(e.target.value as Priority)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      >
+                        <option value="P0">P0</option>
+                        <option value="P1">P1</option>
+                        <option value="P2">P2</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">Group</span>
+                      <select
+                        value={draftGroupId}
+                        onChange={(e) => setDraftGroupId(e.target.value)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      >
+                        <option value="">Ungrouped</option>
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.prefix} · {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">Department</span>
+                      <select
+                        value={draftDepartment}
+                        onChange={(e) => setDraftDepartment(e.target.value)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      >
+                        <option value="">None</option>
+                        {departments.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">Target Release</span>
+                      <input
+                        type="text"
+                        value={draftTargetRelease}
+                        onChange={(e) => setDraftTargetRelease(e.target.value)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">Tags</span>
+                      <input
+                        type="text"
+                        value={draftTagsRaw}
+                        onChange={(e) => setDraftTagsRaw(e.target.value)}
+                        className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-[var(--bh-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={requiresApproval}
+                      onChange={(e) => setRequiresApproval(e.target.checked)}
+                      className="accent-[#2bb3a3]"
+                    />
+                    Require human approval before Done
+                  </label>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditing(false)}
+                      className="rounded border border-[var(--bh-border-hairline)] px-3 py-1 text-xs text-[var(--bh-text-secondary)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingEdit}
+                      className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1 text-xs font-medium text-[var(--bh-text-primary)]"
+                    >
+                      {savingEdit ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <section className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                    <span>Description &amp; Checklist</span>
+                    {card.started_by && (
+                      <span className="inline-flex items-center gap-1 normal-case text-[var(--bh-text-secondary)]">
+                        {card.started_by === 'human' ? (
+                          <User className="h-3 w-3 text-[var(--bh-dept-qa)]" />
+                        ) : (
+                          <Bot className="h-3 w-3 text-[var(--bh-dept-core)]" />
+                        )}
+                        Started by {card.started_by}
+                      </span>
+                    )}
+                  </div>
+                  <MarkdownView
+                    content={card.description || '_No description yet._'}
+                    onToggleChecklistItem={(idx, checked) => void handleToggleChecklist(idx, checked)}
+                  />
+                </section>
+              )}
+
+              {/* Active lease / branch / metadata */}
+              {(agentName || card.branch || card.target_release || card.tags.length > 0) && (
+                <section
+                  className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3 text-[11px]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  {agentName && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[var(--bh-text-primary)]">
+                        <Bot className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                        {agentName} · {agentRoleLabel}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {countdown && (
+                          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-secondary)]">
+                            <Clock className="h-3 w-3" />
+                            {countdown.label}
+                          </span>
+                        )}
+                        {!isPreviewMode && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void runWithAuth(
+                                (token) =>
+                                  releaseCardLease(
+                                    apiBaseUrl,
+                                    card.id,
+                                    { target_column: 'ready', expected_version: card.version },
+                                    token,
+                                    projectId,
+                                  ).then(() => onRefreshBoard?.()),
+                                'Bearer token required to release lease.',
+                              )
+                            }
+                            className="rounded border border-[var(--bh-border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                          >
+                            Release
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {card.branch && (
+                    <div className="flex items-center gap-1.5 text-[var(--bh-text-secondary)]">
+                      <GitBranch className="h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
+                      {card.branch}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {card.target_release && (
+                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)]">
+                        {card.target_release} ({card.semver_bump})
+                      </span>
+                    )}
+                    {card.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
+                      >
+                        #{t}
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Dependencies editor */}
+              <section className="space-y-2.5 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                <div
+                  className="flex items-center justify-between text-[11px] font-semibold text-[var(--bh-text-secondary)]"
+                  style={{ fontFamily: 'var(--bh-font-mono)' }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
+                    Dependencies ({String(upstreamDeps.length)} upstream · {String(downstreamDeps.length)} downstream)
+                  </span>
+                </div>
+
+                {depError && <p className="text-[11px] text-[#e07a63]">{depError}</p>}
+
+                {upstreamDeps.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] uppercase text-[var(--bh-text-muted)]">
+                      Depends on
+                    </div>
+                    {upstreamDeps.map(({ id, card: depCard }) => (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectCardId?.(id)}
+                          className="flex min-w-0 items-center gap-2 text-left hover:underline"
+                        >
+                          {depCard?.column !== 'done' && (
+                            <Lock className="h-3 w-3 shrink-0 text-[#e07a63]" />
+                          )}
+                          <span
+                            className="shrink-0 font-semibold text-[var(--bh-text-secondary)]"
+                            style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          >
+                            {depCard?.display_id ?? id}
+                          </span>
+                          <span className="truncate text-[var(--bh-text-primary)]">
+                            {depCard?.title ?? id}
+                          </span>
+                        </button>
+                        {onRemoveDependency && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDepError(null);
+                              void Promise.resolve(onRemoveDependency(card.id, id)).catch((err) => {
+                                setDepError(err instanceof Error ? err.message : 'Failed to remove dependency');
+                              });
+                            }}
+                            aria-label={`Remove dependency ${id}`}
+                            className="shrink-0 rounded p-1 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                          >
+                            <Unlink className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {downstreamDeps.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] uppercase text-[var(--bh-text-muted)]">
+                      Blocks downstream
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {downstreamDeps.map(({ id, card: child }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => onSelectCardId?.(id)}
+                          className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {child?.display_id ?? id}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {onAddDependency && availableDepCandidates.length > 0 && (
+                  <div className="flex gap-2 pt-1">
+                    <select
+                      aria-label="Select upstream dependency"
+                      value={newDepId}
+                      onChange={(e) => setNewDepId(e.target.value)}
+                      className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)]"
+                    >
+                      <option value="">Add upstream dependency...</option>
+                      {availableDepCandidates.map((candidate) => (
+                        <option key={candidate.id} value={candidate.id}>
+                          {candidate.display_id ?? candidate.id} · {candidate.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!newDepId}
+                      onClick={() => {
+                        if (!newDepId) return;
+                        setDepError(null);
+                        const depId = newDepId;
+                        setNewDepId('');
+                        void Promise.resolve(onAddDependency(card.id, depId)).catch((err) => {
+                          setDepError(
+                            err instanceof Error ? err.message : 'Failed to add dependency',
+                          );
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2.5 py-1 text-xs text-[var(--bh-text-primary)] disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {/* Notes Tab */}
+          {activeTab === 'notes' && (
+            <section data-testid="task-notes-timeline" className="space-y-3">
+              <form
+                onSubmit={(e) => void handleAddNote(e)}
+                className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[11px] font-semibold text-[var(--bh-text-secondary)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    Add Task Note
+                  </span>
+                  <select
+                    aria-label="Note kind"
+                    value={noteKind}
+                    onChange={(e) => setNoteKind(e.target.value as TaskNoteKind)}
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[11px] text-[var(--bh-text-primary)]"
+                  >
+                    <option value="note">Note</option>
+                    <option value="plan">Plan</option>
+                    <option value="change_request">Changes Requested</option>
+                    <option value="summary">Summary</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  value={noteBody}
+                  onChange={(e) => setNoteBody(e.target.value)}
+                  placeholder="Write a structured note, plan, or review decision..."
+                  className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={postingNote || noteBody.trim().length === 0}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.18)] px-3 py-1 text-xs font-medium text-[var(--bh-text-primary)] disabled:opacity-50"
+                  >
+                    <Send className="h-3 w-3" />
+                    {postingNote ? 'Posting...' : 'Post Note'}
+                  </button>
+                </div>
+              </form>
+
+              {notesLoading ? (
+                <p className="text-xs text-[var(--bh-text-muted)]">Loading notes...</p>
+              ) : notes.length === 0 ? (
+                <p className="rounded border border-dashed border-[var(--bh-border-hairline)] p-4 text-center text-xs text-[var(--bh-text-muted)]">
+                  No structured task notes yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {notes.map((note) => {
+                    const badgeColor = getActorBadgeColor(note.author_type);
+                    const isEditingThis = editingNoteId === note.id;
+                    return (
+                      <article
+                        key={note.id}
+                        className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
+                      >
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium"
+                              style={{
+                                backgroundColor: badgeColor.bg,
+                                color: badgeColor.text,
+                                borderColor: badgeColor.border,
+                              }}
+                            >
+                              {note.author_type === 'user' ? (
+                                <User className="h-2.5 w-2.5" />
+                              ) : note.author_type === 'agent' ? (
+                                <Bot className="h-2.5 w-2.5" />
+                              ) : (
+                                <Cpu className="h-2.5 w-2.5" />
+                              )}
+                              {note.author_id}
+                            </span>
+                            <span className="rounded border border-[var(--bh-border-hairline)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                              {NOTE_KIND_LABELS[note.kind]}
+                            </span>
+                            <span className="text-[var(--bh-text-muted)]">
+                              {formatTimestamp(note.created_at)}
+                            </span>
+                            {note.edited_at && (
+                              <span
+                                title={`Edited at ${note.edited_at}`}
+                                className="text-[var(--bh-text-muted)]"
+                              >
+                                · edited {formatTimestamp(note.edited_at)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteId(note.id);
+                                setEditingNoteBody(note.body);
+                              }}
+                              aria-label={`Edit note ${note.id}`}
+                              className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteNote(note.id)}
+                              aria-label={`Delete note ${note.id}`}
+                              className="rounded p-1 text-[var(--bh-text-muted)] hover:text-[#e07a63]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEditingThis ? (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={2}
+                              value={editingNoteBody}
+                              onChange={(e) => setEditingNoteBody(e.target.value)}
+                              className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)]"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteId(null)}
+                                className="rounded border border-[var(--bh-border-hairline)] px-2 py-0.5 text-[10px]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveEditedNote(note.id)}
+                                className="rounded border border-[var(--bh-dept-core)] bg-[rgba(43,179,163,0.16)] px-2 py-0.5 text-[10px]"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <MarkdownView content={note.body} compact />
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Receipts & Progress Tab */}
+          {activeTab === 'receipts' && (
+            <section className="space-y-3">
+              <CardCompletionSummaryPanel card={metricsCard} />
+
+              {progress && (
+                <div className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                  <div
+                    className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--bh-text-secondary)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                  >
+                    <Activity className="h-3.5 w-3.5 text-[#2bb3a3]" />
+                    Live Agent Progress ({String(Math.min(progress.history.length, PROGRESS_HISTORY_LIMIT))})
+                  </div>
+                  <div className="space-y-1.5">
+                    {progress.history.slice(0, PROGRESS_HISTORY_LIMIT).map((item, idx) => (
+                      <div
+                        key={`${item.at}-${String(idx)}`}
+                        className="flex items-start justify-between gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5"
+                      >
+                        <span className="text-[var(--bh-text-primary)]">{item.summary}</span>
+                        <span
+                          className="shrink-0 text-[10px] text-[var(--bh-text-muted)] tabular-nums"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          {item.percent !== null ? `${String(item.percent)}% · ` : ''}
+                          {formatTimestamp(item.at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <ReceiptInspector receipts={receipts} loading={receiptsLoading} />
+
+              {artifacts.length > 0 && (
+                <div className="space-y-1.5 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                  <div className="text-[11px] font-semibold text-[var(--bh-text-secondary)]">
+                    Artifacts ({String(artifacts.length)})
+                  </div>
+                  {artifacts.map((art) => (
+                    <a
+                      key={art.id}
+                      href={buildProjectScopedUrl(
+                        `${apiBaseUrl.replace(/\/$/, '')}/api/artifacts/${encodeURIComponent(art.id)}`,
+                        projectId,
+                      )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center justify-between rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-dept-release)] hover:underline"
+                    >
+                      <span>{art.label ?? art.kind}</span>
+                      <span className="text-[10px] text-[var(--bh-text-muted)]">
+                        {art.mime_type}
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {/* Legacy CardComments fallback */}
+              <div className="space-y-2 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
+                <div className="text-[11px] font-semibold text-[var(--bh-text-secondary)]">
+                  Card Comments ({String(comments.length)})
+                </div>
+                {comments.map((cmt) => (
+                  <div
+                    key={cmt.id}
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2"
+                  >
+                    <div className="flex items-center justify-between text-[10px] text-[var(--bh-text-muted)]">
+                      <span>{cmt.author_id}</span>
+                      <span>{formatTimestamp(cmt.created_at)}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--bh-text-primary)]">{cmt.body}</p>
+                  </div>
+                ))}
+                {!isPreviewMode && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const body = commentBody.trim();
+                      if (!body) return;
+                      void runWithAuth(
+                        (token) =>
+                          postCardComment(apiBaseUrl, card.id, token, { body }, projectId).then(
+                            (res) => {
+                              setComments((prev) => [...prev, res.comment]);
+                              setCommentBody('');
+                            },
+                          ),
+                        'Bearer token required to post comment.',
+                      );
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={commentBody}
+                      onChange={(e) => setCommentBody(e.target.value)}
+                      placeholder="Add legacy comment..."
+                      className="min-w-0 flex-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)]"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded border border-[var(--bh-border-hairline)] px-2.5 py-1 text-xs"
+                    >
+                      Send
+                    </button>
+                  </form>
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

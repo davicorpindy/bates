@@ -11,29 +11,43 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   ActorContextSchema,
+  AgentRoleSchema,
   BoardSnapshotInputSchema,
   CardColumnSchema,
   CommentKindSchema,
   DecisionStatusSchema,
   EntityTypeSchema,
+  GroupPrefixSchema,
   PrioritySchema,
+  ReceiptSubmissionSchema,
   SemverBumpSchema,
+  TaskNoteKindSchema,
   WorkMetricsFilterSchema,
+  WorkflowStateSchema,
+  YoloModeSchema,
   errors,
   isBatesError,
   type ActorContext,
+  type BatchProposeInput,
   type BoardSnapshotInput,
+  type CardColumn,
   type CardComment,
   type CreateCardInput,
+  type CreateGroupInput,
   type Decision,
   type DecisionStatus,
   type EntityType,
   type EventRecord,
+  type FinishTaskInput,
+  type Group,
   type ListCardsFilter,
   type PathMapping,
+  type ProposeTaskInput,
   type RemoteGitConfig,
   type Store,
+  type TaskNoteKind,
   type UpdateCardInput,
+  type UpdateGroupInput,
   type WorkMetricsFilter,
   type WorkMetricsOutput,
 } from '@bates/core';
@@ -155,6 +169,7 @@ const CreateCardBodySchema = z.object({
   title: z.string().min(1),
   description: z.string().optional(),
   column: CardColumnSchema.optional(),
+  state: WorkflowStateSchema.optional(),
   priority: PrioritySchema.optional(),
   rank: z.string().min(1).optional(),
   department: z.string().min(1).nullable().optional(),
@@ -169,6 +184,13 @@ const CreateCardBodySchema = z.object({
   requires_approval: z.boolean().optional(),
   metadata_json: z.string().optional(),
   depends_on: z.array(z.string().min(1)).optional(),
+  group_id: z.string().min(1).nullable().optional(),
+  group: z.string().min(1).optional(),
+  display_seq: z.number().int().min(1).optional(),
+  display_id: z.string().min(1).optional(),
+  started_by: z.string().min(1).nullable().optional(),
+  manual_order: z.number().int().optional(),
+  yolo_mode: YoloModeSchema.optional(),
   idempotency_key: z.string().min(1).optional(),
   actor: ActorContextSchema.optional(),
 });
@@ -178,6 +200,7 @@ const UpdateCardBodySchema = z.object({
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   column: CardColumnSchema.optional(),
+  state: WorkflowStateSchema.optional(),
   priority: PrioritySchema.optional(),
   rank: z.string().min(1).optional(),
   department: z.string().min(1).nullable().optional(),
@@ -191,7 +214,134 @@ const UpdateCardBodySchema = z.object({
   tags: z.array(z.string().min(1)).optional(),
   requires_approval: z.boolean().optional(),
   metadata_json: z.string().optional(),
+  group_id: z.string().min(1).nullable().optional(),
+  started_by: z.string().min(1).nullable().optional(),
+  manual_order: z.number().int().optional(),
+  yolo_mode: YoloModeSchema.optional(),
   idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const CreateGroupBodySchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1),
+  prefix: GroupPrefixSchema,
+  color: z.string().min(1).nullable().optional(),
+  position: z.number().int().min(0).optional(),
+  next_seq: z.number().int().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const UpdateGroupBodySchema = z.object({
+  name: z.string().min(1).optional(),
+  prefix: GroupPrefixSchema.optional(),
+  color: z.string().min(1).nullable().optional(),
+  position: z.number().int().min(0).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ReorderGroupCardsBodySchema = z.object({
+  group_id: z.string().min(1).nullable().optional(),
+  card_ids: z.array(z.string().min(1)),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ProposeTaskBodySchema = CreateCardBodySchema.omit({ column: true, state: true });
+
+const BatchProposeBodySchema = z.object({
+  groups: z.array(CreateGroupBodySchema.omit({ actor: true })).optional(),
+  tasks: z.array(ProposeTaskBodySchema.omit({ actor: true })).min(1),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ApproveProposalBodySchema = z.object({
+  expected_version: z.number().int().min(1).optional(),
+  clear_requires_approval: z.boolean().optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const ApproveAllProposalsBodySchema = z.object({
+  group_id: z.string().min(1).optional(),
+  clear_requires_approval: z.boolean().optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const WithdrawProposalBodySchema = z.object({
+  expected_version: z.number().int().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const AskHumanBodySchema = z.object({
+  question: z.string().min(1),
+  asked_by: z.string().min(1).optional(),
+  expected_version: z.number().int().min(1).optional(),
+  lease_token: z.number().int().min(1).optional(),
+  attachment_ids: z.array(z.string().min(1)).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const CreateTaskNoteBodySchema = z.object({
+  id: z.string().min(1).optional(),
+  kind: TaskNoteKindSchema.optional(),
+  body: z.string().min(1),
+  attachment_ids: z.array(z.string().min(1)).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const UpdateTaskNoteBodySchema = z.object({
+  body: z.string().min(1),
+  kind: TaskNoteKindSchema.optional(),
+  attachment_ids: z.array(z.string().min(1)).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const DeleteTaskNoteBodySchema = z.object({
+  actor: ActorContextSchema.optional(),
+});
+
+const SetYoloModeBodySchema = z.object({
+  yolo_mode: YoloModeSchema,
+  expected_version: z.number().int().min(1).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const FinishTaskBodySchema = z.object({
+  summary: z.string().min(1).optional(),
+  agent_id: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
+  lease_token: z.number().int().min(1).optional(),
+  agent_model: z.string().min(1).optional(),
+  role: AgentRoleSchema.optional(),
+  harness: z.string().min(1).optional(),
+  expected_version: z.number().int().min(1).optional(),
+  pr_url: z.string().min(1).optional(),
+  receipt: ReceiptSubmissionSchema.optional(),
+  artifact_ids: z.array(z.string().min(1)).optional(),
+  last_seen_seq: z.number().int().min(0).optional(),
+  ack_card_version: z.number().int().min(1).optional(),
+  target_column: z.enum(['review', 'done']).optional(),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const AddDependencyBodySchema = z.object({
+  depends_on_id: z.string().min(1),
+  idempotency_key: z.string().min(1).optional(),
+  actor: ActorContextSchema.optional(),
+});
+
+const DeleteDependencyBodySchema = z.object({
   actor: ActorContextSchema.optional(),
 });
 
@@ -245,6 +395,7 @@ const ListCardsQuerySchema = z.object({
   repo: z.string().min(1).optional(),
   target_release: z.string().min(1).optional(),
   priority: PrioritySchema.optional(),
+  group_id: z.string().min(1).nullable().optional(),
   limit: z.number().int().min(1).max(500).optional(),
 });
 
@@ -869,6 +1020,24 @@ async function broadcastEventsSince(
   }
 }
 
+function broadcastEventList(ctx: ProjectContext, events: ReadonlyArray<EventRecord>): void {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+  for (const event of sorted) {
+    ctx.sseHub.broadcast(event);
+  }
+}
+
+function requireStoreMethod<K extends keyof Store>(
+  store: Store,
+  methodName: K,
+): NonNullable<Store[K]> {
+  const fn = store[methodName];
+  if (typeof fn !== 'function') {
+    throw errors.validation(`Store method "${String(methodName)}" is not supported by this backend`);
+  }
+  return fn.bind(store) as NonNullable<Store[K]>;
+}
+
 /**
  * Creates the local `127.0.0.1` Bates HTTP + SSE server with strict Host/Origin
  * DNS-rebinding guards, Bearer token auth on mutating `/api/*` and `/mcp` routes,
@@ -1203,6 +1372,10 @@ export function createBatesServer(
 
     if (method === 'GET' && pathname === '/api/board') {
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const groupIdParam = normalizeOptionalParam(requestUrl.searchParams.get('group_id'));
+      const groupPrefixParam = normalizeOptionalParam(
+        requestUrl.searchParams.get('group_prefix'),
+      );
       const rawQuery = {
         department: requestUrl.searchParams.get('department') ?? undefined,
         repo: requestUrl.searchParams.get('repo') ?? undefined,
@@ -1222,9 +1395,63 @@ export function createBatesServer(
       if (!parsed.success) {
         throw errors.validation('Invalid board snapshot query', formatZodIssues(parsed.error));
       }
-      const snapshot = await ctx.store.getBoardSnapshot(
-        parsed.data as BoardSnapshotInput,
-      );
+      const groups: Group[] =
+        typeof ctx.store.listGroups === 'function'
+          ? await ctx.store.listGroups()
+          : [];
+      const dependencies = await ctx.store.listDependencies();
+
+      let resolvedGroupFilter: string | null | undefined;
+      if (groupIdParam !== undefined) {
+        resolvedGroupFilter =
+          groupIdParam === 'null' || groupIdParam === 'none' || groupIdParam === 'ungrouped'
+            ? null
+            : groupIdParam;
+      } else if (groupPrefixParam !== undefined) {
+        const upperPrefix = groupPrefixParam.toUpperCase();
+        const matched = groups.find((g) => g.prefix.toUpperCase() === upperPrefix);
+        resolvedGroupFilter = matched ? matched.id : '__missing_group__';
+      }
+
+      const snapshotInput: BoardSnapshotInput =
+        resolvedGroupFilter !== undefined
+          ? ({ ...parsed.data, limit: undefined } as BoardSnapshotInput)
+          : (parsed.data as BoardSnapshotInput);
+      const rawSnapshot = await ctx.store.getBoardSnapshot(snapshotInput);
+
+      let snapshot = rawSnapshot;
+      if (resolvedGroupFilter !== undefined) {
+        const scopedCards = rawSnapshot.cards.filter(
+          (c) => (c.group_id ?? null) === resolvedGroupFilter,
+        );
+        const limit = parsed.data.limit ?? scopedCards.length;
+        const limitedCards = scopedCards.slice(0, limit);
+        const scopedCounts: Record<CardColumn, number> = {
+          backlog: 0,
+          ready: 0,
+          in_progress: 0,
+          review: 0,
+          blocked: 0,
+          done: 0,
+          archived: 0,
+        };
+        for (const c of scopedCards) {
+          scopedCounts[c.column] += 1;
+        }
+        snapshot = {
+          ...rawSnapshot,
+          counts: scopedCounts,
+          cards: limitedCards,
+          ready_count: scopedCards.filter(
+            (c) =>
+              c.column === 'ready' &&
+              c.active_lease_agent_id === null &&
+              c.blocked_by.length === 0,
+          ).length,
+          truncated: rawSnapshot.truncated || scopedCards.length > limit,
+        };
+      }
+
       const eventsLimit = parseRecentEventsLimit(
         requestUrl.searchParams.get('events_limit'),
         'events_limit',
@@ -1232,8 +1459,156 @@ export function createBatesServer(
       const recent = await fetchRecentEvents(ctx.store, { limit: eventsLimit });
       sendJson(res, 200, {
         ...snapshot,
+        groups,
+        dependencies,
         recent_events: recent.events,
       });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/groups') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const groups =
+        typeof ctx.store.listGroups === 'function'
+          ? await ctx.store.listGroups()
+          : [];
+      sendJson(res, 200, { groups });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/groups') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = CreateGroupBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid create group payload', formatZodIssues(parsed.error));
+      }
+      const createGroup = requireStoreMethod(ctx.store, 'createGroup');
+      const { actor, ...groupInput } = parsed.data;
+      const result = await createGroup(
+        groupInput as CreateGroupInput,
+        actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    const groupReorderMatch = /^\/api\/groups\/([^/]+)\/reorder$/.exec(pathname);
+    if (method === 'POST' && groupReorderMatch && groupReorderMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawGroupParam = decodePathParam(groupReorderMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = ReorderGroupCardsBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid reorder group cards payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const reorderGroupCards = requireStoreMethod(ctx.store, 'reorderGroupCards');
+      const targetGroupId =
+        parsed.data.group_id !== undefined
+          ? parsed.data.group_id
+          : rawGroupParam === 'ungrouped' || rawGroupParam === 'null' || rawGroupParam === 'none'
+            ? null
+            : rawGroupParam;
+      const result = await reorderGroupCards(
+        {
+          group_id: targetGroupId,
+          card_ids: parsed.data.card_ids,
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        parsed.data.actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const groupByIdMatch = /^\/api\/groups\/([^/]+)$/.exec(pathname);
+    if (method === 'PATCH' && groupByIdMatch && groupByIdMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const groupId = decodePathParam(groupByIdMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = UpdateGroupBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid update group payload', formatZodIssues(parsed.error));
+      }
+      const updateGroup = requireStoreMethod(ctx.store, 'updateGroup');
+      const { actor, ...groupPatch } = parsed.data;
+      const result = await updateGroup(
+        {
+          ...(groupPatch as Omit<UpdateGroupInput, 'id'>),
+          id: groupId,
+        },
+        actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/dependencies') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const dependencies = await ctx.store.listDependencies();
+      sendJson(res, 200, { dependencies });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/proposals') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = ProposeTaskBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid propose task payload', formatZodIssues(parsed.error));
+      }
+      const proposeTask = requireStoreMethod(ctx.store, 'proposeTask');
+      const { actor, ...taskInput } = parsed.data;
+      const result = await proposeTask(
+        taskInput as ProposeTaskInput,
+        actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/proposals/batch') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = BatchProposeBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid batch propose payload', formatZodIssues(parsed.error));
+      }
+      const batchPropose = requireStoreMethod(ctx.store, 'batchPropose');
+      const { actor, ...batchInput } = parsed.data;
+      const result = await batchPropose(
+        batchInput as BatchProposeInput,
+        actor ?? defaultActor,
+      );
+      broadcastEventList(ctx, result.events);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/proposals/approve-all') {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = ApproveAllProposalsBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid approve-all proposals payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const approveAllProposals = requireStoreMethod(ctx.store, 'approveAllProposals');
+      const { actor, ...approveInput } = parsed.data;
+      const result = await approveAllProposals(approveInput, actor ?? defaultActor);
+      broadcastEventList(ctx, result.events);
+      sendJson(res, 200, result);
       return;
     }
 
@@ -1267,6 +1642,13 @@ export function createBatesServer(
 
     if (method === 'GET' && pathname === '/api/cards') {
       const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const rawGroupId = requestUrl.searchParams.get('group_id');
+      const parsedGroupId =
+        rawGroupId === null
+          ? undefined
+          : rawGroupId === 'null' || rawGroupId === 'none' || rawGroupId === 'ungrouped'
+            ? null
+            : rawGroupId;
       const rawQuery = {
         column: requestUrl.searchParams.get('column') ?? undefined,
         columns: parseOptionalColumnsParam(requestUrl.searchParams),
@@ -1274,6 +1656,7 @@ export function createBatesServer(
         repo: requestUrl.searchParams.get('repo') ?? undefined,
         target_release: requestUrl.searchParams.get('target_release') ?? undefined,
         priority: requestUrl.searchParams.get('priority') ?? undefined,
+        group_id: parsedGroupId,
         limit: parseOptionalIntParam(requestUrl.searchParams.get('limit'), 'limit'),
       };
       const parsed = ListCardsQuerySchema.safeParse(rawQuery);
@@ -1437,6 +1820,470 @@ export function createBatesServer(
       );
       await broadcastEventsSince(ctx, seqBefore, result.event_seq);
       sendJson(res, 200, result);
+      return;
+    }
+
+    const noteByIdMatch = /^\/api\/cards\/([^/]+)\/notes\/([^/]+)$/.exec(pathname);
+    if (noteByIdMatch && noteByIdMatch[1] && noteByIdMatch[2]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(noteByIdMatch[1]);
+      const noteId = decodePathParam(noteByIdMatch[2]);
+      await ctx.store.getCardOrThrow(cardId);
+      if (method === 'PATCH') {
+        const rawBody = await readJsonBody(req, maxBodyBytes);
+        const parsed = UpdateTaskNoteBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw errors.validation(
+            'Invalid update task note payload',
+            formatZodIssues(parsed.error),
+          );
+        }
+        const updateTaskNote = requireStoreMethod(ctx.store, 'updateTaskNote');
+        const listTaskNotes = requireStoreMethod(ctx.store, 'listTaskNotes');
+        const existingNotes = await listTaskNotes(cardId);
+        if (!existingNotes.some((n) => n.id === noteId)) {
+          throw errors.notFound(`Task note not found on card '${cardId}': ${noteId}`, {
+            card_id: cardId,
+            note_id: noteId,
+          });
+        }
+        const result = await updateTaskNote(
+          {
+            id: noteId,
+            body: parsed.data.body,
+            ...(parsed.data.kind !== undefined ? { kind: parsed.data.kind } : {}),
+            ...(parsed.data.attachment_ids !== undefined
+              ? { attachment_ids: parsed.data.attachment_ids }
+              : {}),
+            ...(parsed.data.idempotency_key !== undefined
+              ? { idempotency_key: parsed.data.idempotency_key }
+              : {}),
+          },
+          parsed.data.actor ?? defaultActor,
+        );
+        ctx.sseHub.broadcast(result.event);
+        sendJson(res, 200, result);
+        return;
+      }
+      if (method === 'DELETE') {
+        const rawBody = await readJsonBody(req, maxBodyBytes, true);
+        const parsed = DeleteTaskNoteBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw errors.validation(
+            'Invalid delete task note payload',
+            formatZodIssues(parsed.error),
+          );
+        }
+        const deleteTaskNote = requireStoreMethod(ctx.store, 'deleteTaskNote');
+        const listTaskNotes = requireStoreMethod(ctx.store, 'listTaskNotes');
+        const existingNotes = await listTaskNotes(cardId);
+        if (!existingNotes.some((n) => n.id === noteId)) {
+          throw errors.notFound(`Task note not found on card '${cardId}': ${noteId}`, {
+            card_id: cardId,
+            note_id: noteId,
+          });
+        }
+        const result = await deleteTaskNote(noteId, parsed.data.actor ?? defaultActor);
+        ctx.sseHub.broadcast(result.event);
+        sendJson(res, 200, result);
+        return;
+      }
+    }
+
+    const notesMatch = /^\/api\/cards\/([^/]+)\/notes$/.exec(pathname);
+    if (notesMatch && notesMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(notesMatch[1]);
+      if (method === 'GET') {
+        const rawKind = normalizeOptionalParam(requestUrl.searchParams.get('kind'));
+        let kind: TaskNoteKind | undefined;
+        if (rawKind !== undefined) {
+          const parsedKind = TaskNoteKindSchema.safeParse(rawKind);
+          if (!parsedKind.success) {
+            throw errors.validation(
+              'Invalid task note kind query',
+              formatZodIssues(parsedKind.error),
+            );
+          }
+          kind = parsedKind.data;
+        }
+        const listTaskNotes = requireStoreMethod(ctx.store, 'listTaskNotes');
+        const notes = await listTaskNotes(cardId, kind);
+        sendJson(res, 200, { notes });
+        return;
+      }
+      if (method === 'POST') {
+        const rawBody = await readJsonBody(req, maxBodyBytes);
+        const parsed = CreateTaskNoteBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw errors.validation(
+            'Invalid create task note payload',
+            formatZodIssues(parsed.error),
+          );
+        }
+        const createTaskNote = requireStoreMethod(ctx.store, 'createTaskNote');
+        const result = await createTaskNote(
+          {
+            card_id: cardId,
+            body: parsed.data.body,
+            ...(parsed.data.id !== undefined ? { id: parsed.data.id } : {}),
+            ...(parsed.data.kind !== undefined ? { kind: parsed.data.kind } : {}),
+            ...(parsed.data.attachment_ids !== undefined
+              ? { attachment_ids: parsed.data.attachment_ids }
+              : {}),
+            ...(parsed.data.idempotency_key !== undefined
+              ? { idempotency_key: parsed.data.idempotency_key }
+              : {}),
+          },
+          parsed.data.actor ?? defaultActor,
+        );
+        ctx.sseHub.broadcast(result.event);
+        sendJson(res, 201, result);
+        return;
+      }
+    }
+
+    const depByIdMatch = /^\/api\/cards\/([^/]+)\/dependencies\/([^/]+)$/.exec(pathname);
+    if (method === 'DELETE' && depByIdMatch && depByIdMatch[1] && depByIdMatch[2]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(depByIdMatch[1]);
+      const depId = decodePathParam(depByIdMatch[2]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = DeleteDependencyBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid delete dependency payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const result = await ctx.store.removeDependency(
+        cardId,
+        depId,
+        parsed.data.actor ?? defaultActor,
+      );
+      if (result.event) {
+        ctx.sseHub.broadcast(result.event);
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const depsMatch = /^\/api\/cards\/([^/]+)\/dependencies$/.exec(pathname);
+    if (depsMatch && depsMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(depsMatch[1]);
+      if (method === 'GET') {
+        await ctx.store.getCardOrThrow(cardId);
+        const dependencies = await ctx.store.listDependencies(cardId);
+        sendJson(res, 200, { dependencies });
+        return;
+      }
+      if (method === 'POST') {
+        const rawBody = await readJsonBody(req, maxBodyBytes);
+        const parsed = AddDependencyBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw errors.validation(
+            'Invalid add dependency payload',
+            formatZodIssues(parsed.error),
+          );
+        }
+        const result = await ctx.store.addDependency(
+          {
+            card_id: cardId,
+            depends_on_id: parsed.data.depends_on_id,
+            ...(parsed.data.idempotency_key !== undefined
+              ? { idempotency_key: parsed.data.idempotency_key }
+              : {}),
+          },
+          parsed.data.actor ?? defaultActor,
+        );
+        ctx.sseHub.broadcast(result.event);
+        sendJson(res, 201, result);
+        return;
+      }
+    }
+
+    const approveProposalMatch = /^\/api\/cards\/([^/]+)\/approve$/.exec(pathname);
+    if (method === 'POST' && approveProposalMatch && approveProposalMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(approveProposalMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = ApproveProposalBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid approve proposal payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const approveProposal = requireStoreMethod(ctx.store, 'approveProposal');
+      const result = await approveProposal(
+        {
+          card_id: cardId,
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.clear_requires_approval !== undefined
+            ? { clear_requires_approval: parsed.data.clear_requires_approval }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        parsed.data.actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const withdrawProposalMatch = /^\/api\/cards\/([^/]+)\/proposal$/.exec(pathname);
+    if (method === 'DELETE' && withdrawProposalMatch && withdrawProposalMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(withdrawProposalMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = WithdrawProposalBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation(
+          'Invalid withdraw proposal payload',
+          formatZodIssues(parsed.error),
+        );
+      }
+      const queryVersion = parseOptionalIntParam(
+        requestUrl.searchParams.get('expected_version'),
+        'expected_version',
+      );
+      const withdrawProposal = requireStoreMethod(ctx.store, 'withdrawProposal');
+      const expectedVersion = parsed.data.expected_version ?? queryVersion;
+      const result = await withdrawProposal(
+        {
+          card_id: cardId,
+          ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        parsed.data.actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const askHumanMatch = /^\/api\/cards\/([^/]+)\/ask$/.exec(pathname);
+    if (method === 'POST' && askHumanMatch && askHumanMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(askHumanMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = AskHumanBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid ask human payload', formatZodIssues(parsed.error));
+      }
+      const askHuman = requireStoreMethod(ctx.store, 'askHuman');
+      const result = await askHuman(
+        {
+          card_id: cardId,
+          question: parsed.data.question,
+          ...(parsed.data.asked_by !== undefined ? { asked_by: parsed.data.asked_by } : {}),
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.lease_token !== undefined
+            ? { lease_token: parsed.data.lease_token }
+            : {}),
+          ...(parsed.data.attachment_ids !== undefined
+            ? { attachment_ids: parsed.data.attachment_ids }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        parsed.data.actor ?? defaultActor,
+      );
+      ctx.sseHub.broadcast(result.event);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const yoloMatch = /^\/api\/cards\/([^/]+)\/yolo$/.exec(pathname);
+    if (method === 'POST' && yoloMatch && yoloMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(yoloMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes);
+      const parsed = SetYoloModeBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid set yolo mode payload', formatZodIssues(parsed.error));
+      }
+      const setYoloMode = requireStoreMethod(ctx.store, 'setYoloMode');
+      const result = await setYoloMode(
+        {
+          card_id: cardId,
+          yolo_mode: parsed.data.yolo_mode,
+          ...(parsed.data.expected_version !== undefined
+            ? { expected_version: parsed.data.expected_version }
+            : {}),
+          ...(parsed.data.idempotency_key !== undefined
+            ? { idempotency_key: parsed.data.idempotency_key }
+            : {}),
+        },
+        parsed.data.actor ?? defaultActor,
+      );
+      broadcastEventList(ctx, result.events);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const finishMatch = /^\/api\/cards\/([^/]+)\/finish$/.exec(pathname);
+    if (method === 'POST' && finishMatch && finishMatch[1]) {
+      const ctx = await projectManager.resolveProjectContext(req, requestUrl);
+      const cardId = decodePathParam(finishMatch[1]);
+      const rawBody = await readJsonBody(req, maxBodyBytes, true);
+      const parsed = FinishTaskBodySchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw errors.validation('Invalid finish task payload', formatZodIssues(parsed.error));
+      }
+      const effectiveActor = parsed.data.actor ?? defaultActor;
+      const seqBefore = await ctx.store.getLatestEventSeq();
+      const existingCard = await ctx.store.getCardOrThrow(cardId);
+      const activeLease = await ctx.store.getActiveLease(cardId);
+
+      const hasExplicitLeaseArgs =
+        parsed.data.lease_token !== undefined &&
+        parsed.data.agent_id !== undefined &&
+        parsed.data.session_id !== undefined;
+
+      if (hasExplicitLeaseArgs || (activeLease !== null && parsed.data.target_column !== 'done')) {
+        const finishTask = requireStoreMethod(ctx.store, 'finishTask');
+        const resolvedLease = activeLease;
+        const agentId = parsed.data.agent_id ?? resolvedLease?.agent_id;
+        const sessionId = parsed.data.session_id ?? resolvedLease?.session_id;
+        const leaseToken = parsed.data.lease_token ?? resolvedLease?.lease_token;
+        if (agentId === undefined || sessionId === undefined || leaseToken === undefined) {
+          throw errors.validation(
+            'Active lease parameters (agent_id, session_id, lease_token) are required to finish leased task',
+            { card_id: cardId },
+          );
+        }
+        const summary = parsed.data.summary?.trim();
+        if (!summary) {
+          throw errors.validation('finish requires a non-empty summary', { card_id: cardId });
+        }
+        const result = await finishTask(
+          {
+            card_id: cardId,
+            agent_id: agentId,
+            session_id: sessionId,
+            lease_token: leaseToken,
+            summary,
+            ...(parsed.data.agent_model !== undefined
+              ? { agent_model: parsed.data.agent_model }
+              : {}),
+            ...(parsed.data.role !== undefined ? { role: parsed.data.role } : {}),
+            ...(parsed.data.harness !== undefined ? { harness: parsed.data.harness } : {}),
+            ...(parsed.data.expected_version !== undefined
+              ? { expected_version: parsed.data.expected_version }
+              : {}),
+            ...(parsed.data.pr_url !== undefined ? { pr_url: parsed.data.pr_url } : {}),
+            ...(parsed.data.receipt !== undefined
+              ? { receipt: parsed.data.receipt as FinishTaskInput['receipt'] }
+              : {}),
+            ...(parsed.data.artifact_ids !== undefined
+              ? { artifact_ids: parsed.data.artifact_ids }
+              : {}),
+            ...(parsed.data.last_seen_seq !== undefined
+              ? { last_seen_seq: parsed.data.last_seen_seq }
+              : {}),
+            ...(parsed.data.ack_card_version !== undefined
+              ? { ack_card_version: parsed.data.ack_card_version }
+              : {}),
+            ...(parsed.data.idempotency_key !== undefined
+              ? { idempotency_key: parsed.data.idempotency_key }
+              : {}),
+          },
+          effectiveActor,
+        );
+        await broadcastEventsSince(ctx, seqBefore, result.event_seq);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (effectiveActor.actor_type !== 'user') {
+        throw errors.validation(
+          'Agent finish requires an active lease with agent_id, session_id, and lease_token',
+          { card_id: cardId },
+        );
+      }
+
+      if (
+        parsed.data.expected_version !== undefined &&
+        existingCard.version !== parsed.data.expected_version
+      ) {
+        throw errors.versionConflict(
+          `Card '${existingCard.id}' version mismatch: expected ${String(parsed.data.expected_version)}, actual ${String(existingCard.version)}`,
+          {
+            card_id: existingCard.id,
+            expected_version: parsed.data.expected_version,
+            actual_version: existingCard.version,
+          },
+        );
+      }
+
+      if (activeLease !== null) {
+        await ctx.store.releaseCard(
+          {
+            card_id: cardId,
+            agent_id: effectiveActor.actor_id,
+            session_id: 'operator-finish',
+            force: true,
+            target_column: 'ready',
+            reason: parsed.data.summary ?? 'Completed by human operator',
+          },
+          effectiveActor,
+        );
+      }
+
+      const refreshedCard = await ctx.store.getCardOrThrow(cardId);
+      const targetColumn: CardColumn =
+        parsed.data.target_column ?? (existingCard.column === 'review' ? 'done' : 'review');
+      const summaryText = parsed.data.summary?.trim();
+      if (summaryText && typeof ctx.store.createTaskNote === 'function') {
+        await ctx.store.createTaskNote(
+          {
+            card_id: cardId,
+            kind: 'summary',
+            body: summaryText,
+            ...(parsed.data.artifact_ids !== undefined
+              ? { attachment_ids: parsed.data.artifact_ids }
+              : {}),
+          },
+          effectiveActor,
+        );
+      }
+      const updated = await ctx.store.updateCard(
+        {
+          id: cardId,
+          expected_version: refreshedCard.version,
+          column: targetColumn,
+          ...(parsed.data.pr_url !== undefined ? { pr_url: parsed.data.pr_url } : {}),
+        },
+        effectiveActor,
+      );
+      await broadcastEventsSince(ctx, seqBefore, updated.event.seq);
+      sendJson(res, 200, {
+        card_id: updated.card.id,
+        column: updated.card.column,
+        version: updated.card.version,
+        lease_token: activeLease?.lease_token ?? 0,
+        lease_status: 'completed',
+        receipt: null,
+        receipt_id: null,
+        yolo_outcome: 'none',
+        escalation_reason: null,
+        yolo_role: updated.card.yolo_role ?? 'none',
+        yolo_target_ids: updated.card.yolo_chain_target_ids ?? [],
+        reached_stop_before_ids: [],
+        event_seq: updated.event.seq,
+        card: updated.card,
+      });
       return;
     }
 

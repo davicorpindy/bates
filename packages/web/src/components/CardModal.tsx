@@ -4,6 +4,7 @@ import type {
   CardColumn,
   CardComment,
   EventRecord,
+  Group,
   Priority,
   Receipt,
   SemverBump,
@@ -1815,6 +1816,8 @@ export function CardModal({
 
 export interface NewCardModalProps {
   departments: ReadonlyArray<{ id: string; name: string }>;
+  groups?: ReadonlyArray<Group> | undefined;
+  initialGroupId?: string | null | undefined;
   submitting: boolean;
   errorMessage: string | null;
   onClose: () => void;
@@ -1823,6 +1826,8 @@ export interface NewCardModalProps {
 
 export function NewCardModal({
   departments,
+  groups = [],
+  initialGroupId = null,
   submitting,
   errorMessage,
   onClose,
@@ -1834,6 +1839,7 @@ export function NewCardModal({
   const [requiresApproval, setRequiresApproval] = useState(false);
   const [priority, setPriority] = useState<Priority>('P1');
   const [department, setDepartment] = useState<string>('core');
+  const [groupId, setGroupId] = useState<string>(initialGroupId ?? '');
   const [repo, setRepo] = useState('bates');
   const [targetRelease, setTargetRelease] = useState('v0.2.0');
   const [semverBump, setSemverBump] = useState<SemverBump>('patch');
@@ -1874,6 +1880,7 @@ export function NewCardModal({
       repo: repo.trim().length > 0 ? repo.trim() : null,
       target_release: targetRelease.trim().length > 0 ? targetRelease.trim() : null,
       semver_bump: semverBump,
+      group_id: groupId.trim().length > 0 ? groupId.trim() : null,
       tags: tags.length > 0 ? tags : undefined,
       depends_on: dependsOn.length > 0 ? dependsOn : undefined,
     });
@@ -2052,6 +2059,27 @@ export function NewCardModal({
               />
             </label>
           </div>
+
+          {groups.length > 0 && (
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--bh-text-secondary)]">
+                Group Lane
+              </span>
+              <select
+                value={groupId}
+                onChange={(e) => setGroupId(e.target.value)}
+                className="w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--bh-text-primary)] outline-none focus:border-[var(--bh-dept-core)]"
+                style={{ fontFamily: 'var(--bh-font-mono)' }}
+              >
+                <option value="">Ungrouped</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.prefix} · {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block space-y-1">

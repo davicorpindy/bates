@@ -3,18 +3,26 @@ import type {
   ActorType,
   AgentIdentity,
   Artifact,
+  AskHumanResult,
+  BatchProposeInput,
+  BatchProposeResult,
   BoardSnapshotAgentSummary,
   BoardSnapshotCardSummary,
   BoardSnapshotOutput,
   Card,
   CardColumn,
   CardComment,
+  CardDependency,
   ColumnCounts,
   CommentKind,
+  CreateTaskNoteResult,
   Decision,
+  DeleteTaskNoteResult,
   Department,
   EntityType,
   EventRecord,
+  FinishTaskResult,
+  Group,
   Lease,
   PendingDecisionSummary,
   PendingFeedbackCard,
@@ -22,17 +30,23 @@ import type {
   ProjectEntry,
   ProjectsRegistry,
   Receipt,
+  ReceiptSubmission,
   ReviewDecision,
   ReviewVerdict,
   SemverBump,
   SendBackFeedbackResult,
+  SetYoloModeResult,
+  TaskNote,
+  TaskNoteKind,
+  UpdateTaskNoteResult,
   VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
+  YoloMode,
 } from '@bates/core';
 
-export const OPS_BOARD_COLUMNS = ['backlog', 'ready', 'in_progress', 'done'] as const;
-export const CARD_STATES = [...OPS_BOARD_COLUMNS, 'review', 'blocked'] as const;
+export const OPS_BOARD_COLUMNS = ['backlog', 'ready', 'in_progress', 'review', 'done'] as const;
+export const CARD_STATES = [...OPS_BOARD_COLUMNS, 'blocked'] as const;
 
 export type OpsBoardColumn = (typeof CARD_STATES)[number];
 
@@ -52,6 +66,17 @@ export const SSE_EVENT_TYPES = [
   'card.released',
   'card.lease_expired',
   'card.dead_lettered',
+  'card.asked',
+  'card.proposal_approved',
+  'card.proposal_withdrawn',
+  'proposal.proposed',
+  'proposal.approved',
+  'proposal.withdrawn',
+  'group.created',
+  'group.updated',
+  'task_note.created',
+  'task_note.updated',
+  'task_note.deleted',
   'dependency.added',
   'dependency.removed',
   'artifact.created',
@@ -97,6 +122,8 @@ export interface ProjectSseEventPayload {
 export interface BoardResponse extends BoardSnapshotOutput {
   recent_events?: EventRecord[] | undefined;
   pending_decisions?: PendingDecisionSummary[] | undefined;
+  groups?: Group[] | undefined;
+  dependencies?: CardDependency[] | undefined;
 }
 
 export interface LocalAuthTokenResponse {
@@ -161,11 +188,18 @@ export interface BoardCardView extends BoardSnapshotCardSummary {
   latest_artifact: Artifact | null;
   review_verdict?: ReviewVerdict | undefined;
   needs_agent_sync?: boolean | undefined;
+  display_seq?: number | null | undefined;
+  question_text?: string | null | undefined;
+  asked_at?: string | null | undefined;
+  asked_by?: string | null | undefined;
+  completion_summary?: string | undefined;
 }
 
 export interface OpsBoardState {
   snapshot: BoardSnapshotOutput;
   cards: BoardCardView[];
+  groups?: Group[] | undefined;
+  dependencies?: CardDependency[] | undefined;
   departments: Department[];
   agents: AgentIdentity[];
   receiptsByCard: Record<string, Receipt[]>;
@@ -214,6 +248,10 @@ export interface OccMovePayload {
   semver_bump?: SemverBump | undefined;
   requires_approval?: boolean | undefined;
   tags?: string[] | undefined;
+  group_id?: string | null | undefined;
+  started_by?: string | null | undefined;
+  manual_order?: number | undefined;
+  yolo_mode?: YoloMode | undefined;
   actor?: ActorContext | undefined;
   idempotency_key?: string | undefined;
 }
@@ -230,6 +268,9 @@ export interface CreateCardPayload {
   requires_approval?: boolean | undefined;
   tags?: string[] | undefined;
   depends_on?: string[] | undefined;
+  group_id?: string | null | undefined;
+  group?: string | undefined;
+  yolo_mode?: YoloMode | undefined;
   idempotency_key?: string | undefined;
 }
 
@@ -453,6 +494,7 @@ export function filterCards(
 
     const haystack = [
       card.id,
+      card.display_id ?? '',
       card.title,
       card.description,
       card.department ?? '',
@@ -460,6 +502,8 @@ export function filterCards(
       card.branch ?? '',
       card.target_release ?? '',
       card.active_lease_agent_id ?? '',
+      card.started_by ?? '',
+      card.question_text ?? '',
       criteria.agentNames?.get(card.active_lease_agent_id ?? '') ?? '',
       ...card.tags,
       ...card.blocked_by,
@@ -1037,6 +1081,17 @@ function toCardSummary(card: BoardCardView): BoardSnapshotCardSummary {
     version: card.version,
     blocked_by: card.blocked_by,
     active_lease_agent_id: card.active_lease_agent_id,
+    ...(card.group_id !== undefined ? { group_id: card.group_id } : {}),
+    ...(card.display_id !== undefined ? { display_id: card.display_id } : {}),
+    ...(card.waiting_for_human !== undefined ? { waiting_for_human: card.waiting_for_human } : {}),
+    ...(card.started_by !== undefined ? { started_by: card.started_by } : {}),
+    ...(card.manual_order !== undefined ? { manual_order: card.manual_order } : {}),
+    ...(card.yolo_mode !== undefined ? { yolo_mode: card.yolo_mode } : {}),
+    ...(card.yolo_role !== undefined ? { yolo_role: card.yolo_role } : {}),
+    ...(card.yolo_chain_target_ids !== undefined
+      ? { yolo_chain_target_ids: card.yolo_chain_target_ids }
+      : {}),
+    ...(card.derived_blocked !== undefined ? { derived_blocked: card.derived_blocked } : {}),
   };
 }
 
@@ -1051,6 +1106,17 @@ function parseCardRecord(obj: Record<string, unknown>): Card | null {
   ) {
     return null;
   }
+  const yoloMode: YoloMode | undefined =
+    obj.yolo_mode === 'off' || obj.yolo_mode === 'yolo' || obj.yolo_mode === 'yolo_before'
+      ? obj.yolo_mode
+      : undefined;
+  const yoloRole =
+    obj.yolo_role === 'none' ||
+    obj.yolo_role === 'intermediate' ||
+    obj.yolo_role === 'target' ||
+    obj.yolo_role === 'stop_before'
+      ? obj.yolo_role
+      : undefined;
   return {
     id: obj.id,
     requires_approval: obj.requires_approval === true,
@@ -1071,6 +1137,46 @@ function parseCardRecord(obj: Record<string, unknown>): Card | null {
     max_reclaims: typeof obj.max_reclaims === 'number' ? obj.max_reclaims : 3,
     tags: Array.isArray(obj.tags) ? obj.tags.filter((t): t is string => typeof t === 'string') : [],
     metadata_json: typeof obj.metadata_json === 'string' ? obj.metadata_json : '{}',
+    ...(typeof obj.completion_summary === 'string'
+      ? { completion_summary: obj.completion_summary }
+      : {}),
+    ...(obj.group_id === null || typeof obj.group_id === 'string'
+      ? { group_id: obj.group_id }
+      : {}),
+    ...(obj.display_seq === null || typeof obj.display_seq === 'number'
+      ? { display_seq: obj.display_seq }
+      : {}),
+    ...(obj.display_id === null || typeof obj.display_id === 'string'
+      ? { display_id: obj.display_id }
+      : {}),
+    ...(typeof obj.waiting_for_human === 'boolean'
+      ? { waiting_for_human: obj.waiting_for_human }
+      : {}),
+    ...(obj.question_text === null || typeof obj.question_text === 'string'
+      ? { question_text: obj.question_text }
+      : {}),
+    ...(obj.asked_at === null || typeof obj.asked_at === 'string'
+      ? { asked_at: obj.asked_at }
+      : {}),
+    ...(obj.asked_by === null || typeof obj.asked_by === 'string'
+      ? { asked_by: obj.asked_by }
+      : {}),
+    ...(obj.started_by === null || typeof obj.started_by === 'string'
+      ? { started_by: obj.started_by }
+      : {}),
+    ...(typeof obj.manual_order === 'number' ? { manual_order: obj.manual_order } : {}),
+    ...(yoloMode !== undefined ? { yolo_mode: yoloMode } : {}),
+    ...(yoloRole !== undefined ? { yolo_role: yoloRole } : {}),
+    ...(Array.isArray(obj.yolo_chain_target_ids)
+      ? {
+          yolo_chain_target_ids: obj.yolo_chain_target_ids.filter(
+            (x): x is string => typeof x === 'string',
+          ),
+        }
+      : {}),
+    ...(typeof obj.derived_blocked === 'boolean'
+      ? { derived_blocked: obj.derived_blocked }
+      : {}),
     created_at: typeof obj.created_at === 'string' ? obj.created_at : new Date().toISOString(),
     updated_at: typeof obj.updated_at === 'string' ? obj.updated_at : new Date().toISOString(),
   };
@@ -1086,6 +1192,7 @@ export function cardToView(
     latest_artifact?: Artifact | null | undefined;
     review_verdict?: ReviewVerdict | undefined;
     needs_agent_sync?: boolean | undefined;
+    derived_blocked?: boolean | undefined;
   },
 ): BoardCardView {
   return {
@@ -1115,6 +1222,30 @@ export function cardToView(
     lease: extras?.lease ?? null,
     latest_receipt: extras?.latest_receipt ?? null,
     latest_artifact: extras?.latest_artifact ?? null,
+    ...(card.group_id !== undefined ? { group_id: card.group_id } : {}),
+    ...(card.display_seq !== undefined ? { display_seq: card.display_seq } : {}),
+    ...(card.display_id !== undefined ? { display_id: card.display_id } : {}),
+    ...(card.waiting_for_human !== undefined
+      ? { waiting_for_human: card.waiting_for_human }
+      : {}),
+    ...(card.question_text !== undefined ? { question_text: card.question_text } : {}),
+    ...(card.asked_at !== undefined ? { asked_at: card.asked_at } : {}),
+    ...(card.asked_by !== undefined ? { asked_by: card.asked_by } : {}),
+    ...(card.started_by !== undefined ? { started_by: card.started_by } : {}),
+    ...(card.manual_order !== undefined ? { manual_order: card.manual_order } : {}),
+    ...(card.yolo_mode !== undefined ? { yolo_mode: card.yolo_mode } : {}),
+    ...(card.yolo_role !== undefined ? { yolo_role: card.yolo_role } : {}),
+    ...(card.yolo_chain_target_ids !== undefined
+      ? { yolo_chain_target_ids: card.yolo_chain_target_ids }
+      : {}),
+    ...(extras?.derived_blocked !== undefined
+      ? { derived_blocked: extras.derived_blocked }
+      : card.derived_blocked !== undefined
+        ? { derived_blocked: card.derived_blocked }
+        : {}),
+    ...(card.completion_summary !== undefined
+      ? { completion_summary: card.completion_summary }
+      : {}),
     ...(extras?.review_verdict !== undefined
       ? { review_verdict: extras.review_verdict }
       : {}),
@@ -1137,6 +1268,8 @@ export function applySseEventToSnapshot(
   }
 
   let nextCards = [...state.cards];
+  let nextGroups = state.groups ? [...state.groups] : undefined;
+  let nextDeps = state.dependencies ? [...state.dependencies] : undefined;
   let nextAgents = state.agents;
   let nextSnapshotActiveAgents = state.snapshot.active_agents;
   const nextEvents = [event, ...state.events.filter((e) => e.id !== event.id)].slice(0, 200);
@@ -1146,8 +1279,13 @@ export function applySseEventToSnapshot(
   const payloadObj = safeParseRecord(event.payload_json);
 
   if (event.entity_type === 'card') {
-    if (event.event_type === 'card.deleted') {
+    if (event.event_type === 'card.deleted' || event.event_type === 'card.proposal_withdrawn' || event.event_type === 'proposal.withdrawn') {
       nextCards = nextCards.filter((c) => c.id !== event.entity_id);
+      if (nextDeps) {
+        nextDeps = nextDeps.filter(
+          (d) => d.card_id !== event.entity_id && d.depends_on_id !== event.entity_id,
+        );
+      }
     } else if (afterObj) {
       const parsedCard = parseCardRecord(afterObj);
       const existingIndex = nextCards.findIndex((c) => c.id === event.entity_id);
@@ -1327,6 +1465,91 @@ export function applySseEventToSnapshot(
     nextCards = nextCards.map((c) =>
       c.id === receiptCardId ? { ...c, latest_receipt: receipt } : c,
     );
+  } else if (event.entity_type === 'dependency') {
+    if (event.event_type === 'dependency.added' && afterObj) {
+      const cardId = typeof afterObj.card_id === 'string' ? afterObj.card_id : null;
+      const dependsOnId = typeof afterObj.depends_on_id === 'string' ? afterObj.depends_on_id : null;
+      if (cardId && dependsOnId) {
+        const list = nextDeps ?? [];
+        if (!list.some((d) => d.card_id === cardId && d.depends_on_id === dependsOnId)) {
+          list.push({
+            card_id: cardId,
+            depends_on_id: dependsOnId,
+            created_at:
+              typeof afterObj.created_at === 'string' ? afterObj.created_at : event.created_at,
+          });
+        }
+        nextDeps = list;
+        const target = nextCards.find((c) => c.id === dependsOnId);
+        if (target && target.column !== 'done') {
+          nextCards = nextCards.map((c) =>
+            c.id === cardId && !c.blocked_by.includes(dependsOnId)
+              ? {
+                  ...c,
+                  blocked_by: [...c.blocked_by, dependsOnId],
+                  derived_blocked: true,
+                }
+              : c,
+          );
+        }
+      }
+    } else if (event.event_type === 'dependency.removed' && payloadObj) {
+      const cardId = typeof payloadObj.card_id === 'string' ? payloadObj.card_id : null;
+      const dependsOnId = typeof payloadObj.depends_on_id === 'string' ? payloadObj.depends_on_id : null;
+      if (cardId && dependsOnId) {
+        if (nextDeps) {
+          nextDeps = nextDeps.filter(
+            (d) => !(d.card_id === cardId && d.depends_on_id === dependsOnId),
+          );
+        }
+        nextCards = nextCards.map((c) => {
+          if (c.id !== cardId) return c;
+          const nextBlocked = c.blocked_by.filter((id) => id !== dependsOnId);
+          return {
+            ...c,
+            blocked_by: nextBlocked,
+            derived_blocked: c.column === 'blocked' || nextBlocked.length > 0,
+          };
+        });
+      }
+    }
+  } else if (event.entity_type === 'group') {
+    if (afterObj && typeof afterObj.id === 'string' && typeof afterObj.name === 'string' && typeof afterObj.prefix === 'string') {
+      const group: Group = {
+        id: afterObj.id,
+        name: afterObj.name,
+        prefix: afterObj.prefix,
+        color: typeof afterObj.color === 'string' ? afterObj.color : null,
+        position: typeof afterObj.position === 'number' ? afterObj.position : 0,
+        next_seq: typeof afterObj.next_seq === 'number' ? afterObj.next_seq : 1,
+        created_at: typeof afterObj.created_at === 'string' ? afterObj.created_at : event.created_at,
+        updated_at: typeof afterObj.updated_at === 'string' ? afterObj.updated_at : event.created_at,
+      };
+      const list = nextGroups ?? [];
+      const idx = list.findIndex((g) => g.id === group.id);
+      if (idx >= 0) {
+        list[idx] = group;
+      } else {
+        list.push(group);
+      }
+      nextGroups = list;
+    } else if (payloadObj?.action === 'reorder_group_cards' && Array.isArray(payloadObj.card_ids)) {
+      const orderMap = new Map<string, number>();
+      payloadObj.card_ids.forEach((id, i) => {
+        if (typeof id === 'string') orderMap.set(id, i);
+      });
+      nextCards = nextCards.map((c) =>
+        orderMap.has(c.id) ? { ...c, manual_order: orderMap.get(c.id) } : c,
+      );
+    }
+  } else if (event.entity_type === 'task_note' && event.event_type === 'task_note.created') {
+    if (payloadObj?.cleared_waiting_for_human === true && typeof payloadObj.card_id === 'string') {
+      nextCards = nextCards.map((c) =>
+        c.id === payloadObj.card_id
+          ? { ...c, waiting_for_human: false, question_text: null, asked_at: null, asked_by: null }
+          : c,
+      );
+    }
   } else if (event.event_type === 'agent.offline') {
     const offlineAgentId =
       typeof afterObj?.id === 'string' && afterObj.id.trim().length > 0
@@ -1365,6 +1588,8 @@ export function applySseEventToSnapshot(
   return {
     ...state,
     agents: nextAgents,
+    ...(nextGroups !== undefined ? { groups: nextGroups } : {}),
+    ...(nextDeps !== undefined ? { dependencies: nextDeps } : {}),
     snapshot: {
       counts,
       cards: nextCards.map(toCardSummary),
@@ -1805,15 +2030,63 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
     },
   ];
 
-  const cards: BoardCardView[] = rawCards.map(({ card, blocked_by, active_lease_agent_id }) =>
-    cardToView(card, {
+  const demoGroups: Group[] = [
+    {
+      id: 'grp_core',
+      name: 'Core Runtime',
+      prefix: 'CORE',
+      color: '#2bb3a3',
+      position: 0,
+      next_seq: 6,
+      created_at: iso(-86_400_000 * 5),
+      updated_at: iso(-86_400_000 * 5),
+    },
+    {
+      id: 'grp_ui',
+      name: 'Ops & Studio UI',
+      prefix: 'UI',
+      color: '#6366f1',
+      position: 1,
+      next_seq: 4,
+      created_at: iso(-86_400_000 * 5),
+      updated_at: iso(-86_400_000 * 5),
+    },
+  ];
+
+  const demoDependencies: CardDependency[] = [
+    { card_id: 't_006', depends_on_id: 't_005', created_at: iso(-86_400_000 * 4) },
+    { card_id: 't_008', depends_on_id: 't_007', created_at: iso(-86_400_000 * 2) },
+    { card_id: 't_014', depends_on_id: 't_006', created_at: iso(-86_400_000 * 2) },
+    { card_id: 't_014', depends_on_id: 't_009', created_at: iso(-86_400_000 * 2) },
+    { card_id: 't_011', depends_on_id: 't_005', created_at: iso(-86_400_000 * 2) },
+  ];
+
+  const groupByCardId: Record<string, { group_id: string; display_id: string }> = {
+    t_005: { group_id: 'grp_core', display_id: 'CORE-01' },
+    t_006: { group_id: 'grp_core', display_id: 'CORE-02' },
+    t_009: { group_id: 'grp_core', display_id: 'CORE-03' },
+    t_011: { group_id: 'grp_core', display_id: 'CORE-04' },
+    t_014: { group_id: 'grp_core', display_id: 'CORE-05' },
+    t_007: { group_id: 'grp_ui', display_id: 'UI-01' },
+    t_008: { group_id: 'grp_ui', display_id: 'UI-02' },
+    t_010: { group_id: 'grp_ui', display_id: 'UI-03' },
+  };
+
+  const cards: BoardCardView[] = rawCards.map(({ card, blocked_by, active_lease_agent_id }) => {
+    const g = groupByCardId[card.id];
+    const enrichedCard: Card = {
+      ...card,
+      ...(g ? { group_id: g.group_id, display_id: g.display_id } : {}),
+      derived_blocked: card.column === 'blocked' || blocked_by.length > 0,
+    };
+    return cardToView(enrichedCard, {
       blocked_by,
       active_lease_agent_id,
       lease: demoLeases[card.id] ?? null,
       latest_receipt: demoReceipts[card.id]?.[0] ?? null,
       latest_artifact: demoArtifacts[card.id]?.[0] ?? null,
-    }),
-  );
+    });
+  });
 
   const agents: AgentIdentity[] = [
     {
@@ -1946,6 +2219,8 @@ export function createDemoBoardData(nowMs: number = Date.now()): OpsBoardState {
       truncated: false,
     },
     cards,
+    groups: demoGroups,
+    dependencies: demoDependencies,
     departments,
     agents,
     receiptsByCard: demoReceipts,
@@ -2434,7 +2709,12 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     fetchAgentsFromServer(config).catch(() => [] as AgentIdentity[]),
   ]);
 
-  const { recent_events: recentEvents, ...snapshot } = boardResponse;
+  const {
+    recent_events: recentEvents,
+    groups: boardGroups,
+    dependencies: boardDependencies,
+    ...snapshot
+  } = boardResponse;
 
   const summaryById = new Map<string, BoardSnapshotCardSummary>(
     snapshot.cards.map((s) => [s.id, s]),
@@ -2487,6 +2767,10 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
       blocked_by: summary?.blocked_by ?? [],
       active_lease_agent_id: summary?.active_lease_agent_id ?? null,
       latest_receipt: receipts?.[0] ?? null,
+      derived_blocked:
+        summary?.derived_blocked ??
+        card.derived_blocked ??
+        (card.column === 'blocked' || (summary?.blocked_by.length ?? 0) > 0),
       ...(reviewVerdict !== undefined ? { review_verdict: reviewVerdict } : {}),
       ...(needsAgentSync !== undefined ? { needs_agent_sync: needsAgentSync } : {}),
     });
@@ -2547,6 +2831,8 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
   return {
     snapshot,
     cards,
+    groups: Array.isArray(boardGroups) ? boardGroups : [],
+    dependencies: Array.isArray(boardDependencies) ? boardDependencies : [],
     departments,
     agents,
     receiptsByCard,
@@ -2750,6 +3036,399 @@ export async function createCardOnServer(
         ...payload,
         actor: DEFAULT_OPERATOR_ACTOR,
       }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+// ============================================================================
+// Kanvas Groups, Task Notes, Proposals, Interrupts, YOLO & Dependency APIs
+// ============================================================================
+
+export async function fetchGroups(config: ApiClientConfig): Promise<Group[]> {
+  const res = await fetchJson<{ groups: Group[] }>(
+    buildUrl(config.baseUrl, '/api/groups', config.projectId),
+    { token: config.token, projectId: config.projectId },
+  );
+  return Array.isArray(res.groups) ? res.groups : [];
+}
+
+export async function createGroup(
+  config: ApiClientConfig,
+  payload: {
+    name: string;
+    prefix: string;
+    color?: string | null | undefined;
+    position?: number | undefined;
+    next_seq?: number | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<{ group: Group; event: EventRecord }> {
+  return fetchJson<{ group: Group; event: EventRecord }>(
+    buildUrl(config.baseUrl, '/api/groups', config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function updateGroup(
+  config: ApiClientConfig,
+  groupId: string,
+  payload: {
+    name?: string | undefined;
+    prefix?: string | undefined;
+    color?: string | null | undefined;
+    position?: number | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<{ group: Group; event: EventRecord }> {
+  return fetchJson<{ group: Group; event: EventRecord }>(
+    buildUrl(config.baseUrl, `/api/groups/${encodeURIComponent(groupId)}`, config.projectId),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function fetchCardNotes(
+  config: ApiClientConfig,
+  cardId: string,
+  kind?: TaskNoteKind,
+): Promise<TaskNote[]> {
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const res = await fetchJson<{ notes: TaskNote[] }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/notes${qs}`,
+      config.projectId,
+    ),
+    { token: config.token, projectId: config.projectId },
+  );
+  return Array.isArray(res.notes) ? res.notes : [];
+}
+
+export async function createCardNote(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    body: string;
+    kind?: TaskNoteKind | undefined;
+    attachment_ids?: string[] | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<CreateTaskNoteResult> {
+  return fetchJson<CreateTaskNoteResult>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/notes`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function updateCardNote(
+  config: ApiClientConfig,
+  cardId: string,
+  noteId: string,
+  payload: {
+    body: string;
+    kind?: TaskNoteKind | undefined;
+    attachment_ids?: string[] | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<UpdateTaskNoteResult> {
+  return fetchJson<UpdateTaskNoteResult>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/notes/${encodeURIComponent(noteId)}`,
+      config.projectId,
+    ),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function deleteCardNote(
+  config: ApiClientConfig,
+  cardId: string,
+  noteId: string,
+): Promise<DeleteTaskNoteResult> {
+  return fetchJson<DeleteTaskNoteResult>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/notes/${encodeURIComponent(noteId)}`,
+      config.projectId,
+    ),
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function proposeTask(
+  config: ApiClientConfig,
+  payload: Omit<CreateCardPayload, 'column'>,
+): Promise<{ card: Card; depends_on: string[]; event: EventRecord }> {
+  return fetchJson<{ card: Card; depends_on: string[]; event: EventRecord }>(
+    buildUrl(config.baseUrl, '/api/proposals', config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function batchPropose(
+  config: ApiClientConfig,
+  payload: BatchProposeInput,
+): Promise<BatchProposeResult> {
+  return fetchJson<BatchProposeResult>(
+    buildUrl(config.baseUrl, '/api/proposals/batch', config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function approveProposal(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    expected_version?: number | undefined;
+    clear_requires_approval?: boolean | undefined;
+    idempotency_key?: string | undefined;
+  } = {},
+): Promise<{ card: Card; event: EventRecord }> {
+  return fetchJson<{ card: Card; event: EventRecord }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/approve`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function approveAllProposals(
+  config: ApiClientConfig,
+  payload: {
+    group_id?: string | undefined;
+    clear_requires_approval?: boolean | undefined;
+    idempotency_key?: string | undefined;
+  } = {},
+): Promise<{ cards: Card[]; count: number; events: EventRecord[] }> {
+  return fetchJson<{ cards: Card[]; count: number; events: EventRecord[] }>(
+    buildUrl(config.baseUrl, '/api/proposals/approve-all', config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function withdrawProposal(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    expected_version?: number | undefined;
+    idempotency_key?: string | undefined;
+  } = {},
+): Promise<{ withdrawn: true; card_id: string; event: EventRecord }> {
+  return fetchJson<{ withdrawn: true; card_id: string; event: EventRecord }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/proposal`,
+      config.projectId,
+    ),
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function askHuman(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    question: string;
+    asked_by?: string | undefined;
+    expected_version?: number | undefined;
+    lease_token?: number | undefined;
+    attachment_ids?: string[] | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<AskHumanResult> {
+  return fetchJson<AskHumanResult>(
+    buildUrl(config.baseUrl, `/api/cards/${encodeURIComponent(cardId)}/ask`, config.projectId),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function setYoloMode(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    yolo_mode: YoloMode;
+    expected_version?: number | undefined;
+    idempotency_key?: string | undefined;
+  },
+): Promise<SetYoloModeResult> {
+  return fetchJson<SetYoloModeResult>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/yolo`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function finishCard(
+  config: ApiClientConfig,
+  cardId: string,
+  payload: {
+    summary?: string | undefined;
+    expected_version?: number | undefined;
+    target_column?: 'review' | 'done' | undefined;
+    pr_url?: string | undefined;
+    receipt?: ReceiptSubmission | undefined;
+    agent_id?: string | undefined;
+    session_id?: string | undefined;
+    lease_token?: number | undefined;
+    idempotency_key?: string | undefined;
+  } = {},
+): Promise<FinishTaskResult & { card?: Card | undefined }> {
+  return fetchJson<FinishTaskResult & { card?: Card | undefined }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/finish`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, actor: DEFAULT_OPERATOR_ACTOR }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function reorderGroupCards(
+  config: ApiClientConfig,
+  groupId: string | null,
+  cardIds: string[],
+): Promise<{ cards: Card[]; event: EventRecord }> {
+  const pathSegment = groupId ? encodeURIComponent(groupId) : 'ungrouped';
+  return fetchJson<{ cards: Card[]; event: EventRecord }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/groups/${pathSegment}/reorder`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        group_id: groupId,
+        card_ids: cardIds,
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function fetchDependencies(config: ApiClientConfig): Promise<CardDependency[]> {
+  const res = await fetchJson<{ dependencies: CardDependency[] }>(
+    buildUrl(config.baseUrl, '/api/dependencies', config.projectId),
+    { token: config.token, projectId: config.projectId },
+  );
+  return Array.isArray(res.dependencies) ? res.dependencies : [];
+}
+
+export async function addCardDependency(
+  config: ApiClientConfig,
+  cardId: string,
+  dependsOnId: string,
+): Promise<{ dependency: CardDependency; event: EventRecord }> {
+  return fetchJson<{ dependency: CardDependency; event: EventRecord }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/dependencies`,
+      config.projectId,
+    ),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        depends_on_id: dependsOnId,
+        actor: DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: config.token,
+      projectId: config.projectId,
+    },
+  );
+}
+
+export async function removeCardDependency(
+  config: ApiClientConfig,
+  cardId: string,
+  dependsOnId: string,
+): Promise<{ removed: boolean; event: EventRecord | null }> {
+  return fetchJson<{ removed: boolean; event: EventRecord | null }>(
+    buildUrl(
+      config.baseUrl,
+      `/api/cards/${encodeURIComponent(cardId)}/dependencies/${encodeURIComponent(dependsOnId)}`,
+      config.projectId,
+    ),
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ actor: DEFAULT_OPERATOR_ACTOR }),
       token: config.token,
       projectId: config.projectId,
     },
