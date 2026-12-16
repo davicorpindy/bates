@@ -2359,9 +2359,19 @@ export class SqliteStore implements Store {
       department: query.department,
       repo: query.repo,
     });
+    const groups = (
+      this.db
+        .prepare('SELECT id, name, prefix FROM groups ORDER BY position ASC, id ASC')
+        .all() as Array<{ id: string; name: string; prefix: string }>
+    ).map((g) => ({
+      id: g.id,
+      name: g.name,
+      prefix: g.prefix,
+    }));
 
     const output: BoardSnapshotOutput = {
       counts,
+      groups,
       cards: cardSummaries,
       ready_count: readyCount,
       active_agents: agentRows,

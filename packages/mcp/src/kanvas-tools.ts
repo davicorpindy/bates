@@ -561,7 +561,7 @@ export function registerKanvasTools(
     'propose_task',
     {
       description:
-        'Propose a new task in backlog (proposed) state for human approval, with optional group_id/group_prefix, dependencies, priority, department, and tags.',
+        'Propose a new task in backlog (proposed) state for human approval, with optional group_id/group_prefix, dependencies, priority, department, and tags. Inspect board_snapshot.groups first and specify an existing group_id/group_prefix (or call create_group) rather than leaving tasks in Ungrouped; when omitted, auto_group infers a matching workstream unless auto_group=false.',
       inputSchema: withProjectSelector(ProposeTaskInputSchema.shape),
       outputSchema: ProposeTaskOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -606,7 +606,7 @@ export function registerKanvasTools(
     'batch_propose',
     {
       description:
-        'Atomically propose one or more groups and multiple backlog (proposed) tasks in a single all-or-nothing transaction.',
+        'Atomically propose one or more groups and multiple backlog (proposed) tasks in a single all-or-nothing transaction. Inspect board_snapshot.groups first and specify group_id/group_prefix (or define new groups in the batch) instead of leaving tasks in Ungrouped; omitted tasks use auto_group inference unless auto_group=false.',
       inputSchema: withProjectSelector(BatchProposeInputSchema.shape),
       outputSchema: BatchProposeOutputSchema.shape,
       annotations: mutationAnnotations,
@@ -1088,7 +1088,7 @@ export function registerKanvasTools(
     'create_group',
     {
       description:
-        'Create a Kanvas task group with a unique uppercase prefix (e.g. AUTH, EV) for sequential display IDs.',
+        'Create a workstream task group with a clean 2-6 char uppercase prefix (e.g. UI, AUTH, API, CORE, QA) for sequential display IDs and organized Graph lanes.',
       inputSchema: withProjectSelector(CreateGroupInputSchema.shape),
       outputSchema: CreateGroupOutputSchema.shape,
       annotations: mutationAnnotations,
