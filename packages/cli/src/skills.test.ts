@@ -60,6 +60,9 @@ it('installs bates SKILL.md matching repo .agents/skills/bates/SKILL.md and supp
     expect(claudeSkill).toBe(repoSkill);
     expect(agentsSkill).toContain('Copyright (c) 2026 XMihura');
     expect(agentsSkill).toContain('THIRD_PARTY_NOTICES.md');
+    expect(agentsSkill).toContain('## Groups & Workstreams');
+    expect(agentsSkill).toContain('board_snapshot.groups');
+    expect(agentsSkill).toContain('Ungrouped');
 
     // Auto-detects existing .claude/ directory without --claude flag
     const cwd2 = await mkdtemp(join(tmpdir(), 'b8s-bates-claude-dir-'));

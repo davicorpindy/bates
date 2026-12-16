@@ -2680,4 +2680,113 @@ describe('@bates/mcp 12-tool core, project routing & resources', () => {
     expect(finishTarget.yolo_outcome).toBe('target_review');
     expect(finishTarget.receipt?.id).toBeTruthy();
   });
+
+  it('exposes groups on board_snapshot, wires group/group_id/auto_group on create_task, and includes group guidance in MCP instructions', async () => {
+    const harness = await createTestHarness();
+    activeHarnesses.push(harness);
+    const { client, store } = harness;
+
+    const instructions = client.getInstructions();
+    expect(instructions).toBeDefined();
+    expect(instructions).toContain('board_snapshot.groups');
+    expect(instructions).toContain('create_group');
+    expect(instructions).toContain('Ungrouped');
+
+    await store.createGroup({ id: 'grp_ui', name: 'Frontend', prefix: 'UI', position: 1 }, OPERATOR_ACTOR);
+    await store.createGroup({ id: 'grp_core', name: 'Core', prefix: 'CORE', position: 0 }, OPERATOR_ACTOR);
+
+    const initialSnap = BoardSnapshotOutputSchema.parse(
+      parseToolJson(await client.callTool({ name: 'board_snapshot', arguments: {} })),
+    );
+    expect(initialSnap.groups).toEqual([
+      { id: 'grp_core', name: 'Core', prefix: 'CORE' },
+      { id: 'grp_ui', name: 'Frontend', prefix: 'UI' },
+    ]);
+
+    // 1. Explicit group prefix and group_id
+    const byPrefix = parseToolJson<{ card: { group_id: string | null; display_id: string | null } }>(
+      await client.callTool({
+        name: 'create_task',
+        arguments: {
+          agent_id: 'planner_groups',
+          session_id: 'sess_grp',
+          id: 'c_grp_prefix',
+          title: 'Explicit prefix task',
+          group: 'UI',
+        },
+      }),
+    );
+    expect(byPrefix.card.group_id).toBe('grp_ui');
+    expect(byPrefix.card.display_id).toBe('UI-01');
+
+    const byGroupId = parseToolJson<{ card: { group_id: string | null; display_id: string | null } }>(
+      await client.callTool({
+        name: 'create_task',
+        arguments: {
+          agent_id: 'planner_groups',
+          session_id: 'sess_grp',
+          id: 'c_grp_id',
+          title: 'Explicit group_id task',
+          group_id: 'grp_core',
+        },
+      }),
+    );
+    expect(byGroupId.card.group_id).toBe('grp_core');
+    expect(byGroupId.card.display_id).toBe('CORE-01');
+
+    // 2. auto_group infers domain group ('Fix OAuth login' -> AUTH) and reuses it on subsequent tasks
+    const autoAuth1 = parseToolJson<{ card: { group_id: string | null; display_id: string | null } }>(
+      await client.callTool({
+        name: 'create_task',
+        arguments: {
+          agent_id: 'planner_groups',
+          session_id: 'sess_grp',
+          id: 'c_auto_auth_1',
+          title: 'Fix OAuth login',
+        },
+      }),
+    );
+    expect(autoAuth1.card.group_id).toBeTruthy();
+    expect(autoAuth1.card.display_id).toBe('AUTH-01');
+
+    const autoAuth2 = parseToolJson<{ card: { group_id: string | null; display_id: string | null } }>(
+      await client.callTool({
+        name: 'create_task',
+        arguments: {
+          agent_id: 'planner_groups',
+          session_id: 'sess_grp',
+          id: 'c_auto_auth_2',
+          title: 'Handle SSO logout',
+        },
+      }),
+    );
+    expect(autoAuth2.card.group_id).toBe(autoAuth1.card.group_id);
+    expect(autoAuth2.card.display_id).toBe('AUTH-02');
+
+    // 3. auto_group: false leaves task ungrouped
+    const ungroupedRes = parseToolJson<{ card: { group_id: string | null; display_id: string | null } }>(
+      await client.callTool({
+        name: 'create_task',
+        arguments: {
+          agent_id: 'planner_groups',
+          session_id: 'sess_grp',
+          id: 'c_no_auto',
+          title: 'Fix OAuth login',
+          auto_group: false,
+        },
+      }),
+    );
+    expect(ungroupedRes.card.group_id).toBeNull();
+    expect(ungroupedRes.card.display_id).toBeNull();
+
+    // 4. board_snapshot reflects the newly auto-created AUTH group
+    const updatedSnap = BoardSnapshotOutputSchema.parse(
+      parseToolJson(await client.callTool({ name: 'board_snapshot', arguments: {} })),
+    );
+    expect(updatedSnap.groups).toEqual([
+      { id: 'grp_core', name: 'Core', prefix: 'CORE' },
+      { id: 'grp_ui', name: 'Frontend', prefix: 'UI' },
+      { id: autoAuth1.card.group_id!, name: 'Authentication', prefix: 'AUTH' },
+    ]);
+  });
 });

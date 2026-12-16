@@ -73,6 +73,14 @@ EOF
 - \`deps\` / \`depends_on\` accepts existing card IDs, display IDs (\`SM-01\`), or titles of earlier tasks in the same batch.
 - Write each \`desc\` so the human can decide: state what it achieves and what "finished" means.
 
+## Groups & Workstreams
+
+Keep Graph lanes clean by assigning every planned or created task to a workstream group instead of leaving it in \`Ungrouped\`:
+
+1. **Inspect existing groups first:** Check \`b8s status\` or MCP \`board_snapshot.groups\` (\`id\`, \`name\`, \`prefix\`) before creating tasks.
+2. **Reuse or create clean prefixes:** Reuse matching workstreams when they exist, or create a concise 2–6 character uppercase prefix (e.g., \`UI\`, \`AUTH\`, \`API\`, \`CORE\`, \`QA\`) via \`b8s add-group\` or MCP \`create_group\`.
+3. **Always pass the group:** Set \`group\` / \`group_id\` / \`group_prefix\` or \`--group\` on \`create_task\`, \`propose_task\`, \`batch_propose\`, and \`b8s propose\` (\`auto_group\` infers obvious domains when omitted, unless \`auto_group: false\`). Avoid leaving planned tasks in \`Ungrouped\`.
+
 ## Writing for the Human
 
 The human decides whether to approve a proposal, accept finished work, or answer a question without your session context:

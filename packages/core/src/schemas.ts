@@ -809,6 +809,15 @@ export const BoardSnapshotAgentSummarySchema = z.object({
 
 export const BoardSnapshotOutputSchema = z.object({
   counts: ColumnCountsSchema,
+  groups: z
+    .array(
+      z.object({
+        id: NonEmptyStringSchema,
+        name: NonEmptyStringSchema,
+        prefix: GroupPrefixSchema,
+      }),
+    )
+    .optional(),
   cards: z.array(BoardSnapshotCardSummarySchema),
   ready_count: z.number().int().min(0),
   active_agents: z.array(BoardSnapshotAgentSummarySchema),
@@ -1105,6 +1114,15 @@ export const CreateTaskInputSchema = z.object({
   target_release: NonEmptyStringSchema.optional(),
   semver_bump: SemverBumpSchema.optional(),
   depends_on: z.array(NonEmptyStringSchema).optional(),
+  group: NonEmptyStringSchema.optional().describe(
+    'Existing workstream group prefix or ID (inspect board_snapshot.groups first).',
+  ),
+  group_id: NonEmptyStringSchema.optional().describe(
+    'Existing workstream group ID (inspect board_snapshot.groups first).',
+  ),
+  auto_group: z.boolean().optional().describe(
+    'Infer a workstream group when group and group_id are omitted. Pass false to leave ungrouped.',
+  ),
   tags: z.array(NonEmptyStringSchema).optional(),
   max_reclaims: z.number().int().min(0).optional(),
   metadata: z.record(z.unknown()).optional(),

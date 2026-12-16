@@ -35,6 +35,7 @@ import {
 } from '@bates/core';
 import { DefaultPolicyEvaluator } from '@bates/policy';
 import { KANVAS_MCP_TOOL_NAMES, registerKanvasTools } from './kanvas-tools.js';
+import { organizeProposals } from './organize.js';
 
 export const PROJECT_MCP_TOOL_NAMES = [
   'list_projects',
@@ -1164,7 +1165,7 @@ export function registerBatesTools(
     'board_snapshot',
     {
       description:
-        'Return a token-budgeted summary of board column counts, cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence. Pass notes_card_id to read that task conversation. After reading an operator reply, use add_note with ack_note_id and ack_revision (edited_at or created_at).',
+        'Return a token-budgeted summary of board column counts, groups (workstream names & prefixes), cards, active agents, pending_feedback_cards, pending_decisions, and latest event sequence. Pass notes_card_id to read that task conversation. After reading an operator reply, use add_note with ack_note_id and ack_revision (edited_at or created_at).',
       inputSchema: withProjectSelector({ ...MCP_TOOL_SCHEMAS.board_snapshot.input.shape, notes_card_id: z.string().trim().min(1).optional() }),
       outputSchema: BoardSnapshotToolOutputSchema.shape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -1407,7 +1408,7 @@ export function registerBatesTools(
     'create_task',
     {
       description:
-        'Create a new card with optional DAG dependencies (cycle-checked), department, repo, and target release.',
+        'Create a new card with optional DAG dependencies (cycle-checked), department, repo, and target release. Inspect board_snapshot.groups first and pass an existing group prefix or group_id (or create one via create_group) rather than leaving tasks in Ungrouped; when omitted, auto_group infers a matching workstream unless auto_group=false.',
       inputSchema: withProjectSelector(MCP_TOOL_SCHEMAS.create_task.input.shape),
       outputSchema: MCP_TOOL_SCHEMAS.create_task.output.shape,
       annotations: MUTATION_ANNOTATIONS,
@@ -1420,6 +1421,61 @@ export function registerBatesTools(
         MCP_TOOL_SCHEMAS.create_task.output,
         onEvent,
         async (targetStore) => {
+          const actor = buildAgentActor(toolArgs, getDetectedHarness);
+          let resolvedGroup = toolArgs.group;
+          let resolvedGroupId = toolArgs.group_id;
+          if (
+            resolvedGroup === undefined &&
+            resolvedGroupId === undefined &&
+            toolArgs.auto_group !== false &&
+            targetStore.listGroups &&
+            targetStore.createGroup
+          ) {
+            const existingGroups = await targetStore.listGroups();
+            const plan = organizeProposals(
+              {
+                tasks: [
+                  {
+                    title: toolArgs.title,
+                    ...(toolArgs.department !== undefined
+                      ? { department: toolArgs.department }
+                      : {}),
+                    ...(toolArgs.tags !== undefined ? { tags: toolArgs.tags } : {}),
+                  },
+                ],
+              },
+              existingGroups,
+            );
+            const inferredPrefix = plan.tasks[0]?.group;
+            if (inferredPrefix !== undefined) {
+              const newGroup = plan.groups?.find(
+                (g) => g.prefix.toUpperCase() === inferredPrefix.toUpperCase(),
+              );
+              if (newGroup) {
+                try {
+                  const createdGroup = await targetStore.createGroup(
+                    {
+                      name: newGroup.name,
+                      prefix: newGroup.prefix,
+                    },
+                    actor,
+                  );
+                  resolvedGroupId = createdGroup.group.id;
+                } catch (err) {
+                  const refreshed = await targetStore.listGroups();
+                  const existing = refreshed.find(
+                    (g) => g.prefix.toUpperCase() === newGroup.prefix.toUpperCase(),
+                  );
+                  if (!existing) {
+                    throw err;
+                  }
+                  resolvedGroupId = existing.id;
+                }
+              } else {
+                resolvedGroup = inferredPrefix;
+              }
+            }
+          }
           const input: CreateCardInput = {
             title: toolArgs.title,
             ...(toolArgs.id !== undefined ? { id: toolArgs.id } : {}),
@@ -1445,6 +1501,8 @@ export function registerBatesTools(
             ...(toolArgs.depends_on !== undefined
               ? { depends_on: toolArgs.depends_on }
               : {}),
+            ...(resolvedGroup !== undefined ? { group: resolvedGroup } : {}),
+            ...(resolvedGroupId !== undefined ? { group_id: resolvedGroupId } : {}),
             ...(toolArgs.requires_approval !== undefined
               ? { requires_approval: toolArgs.requires_approval } : {}),
             ...(toolArgs.tags !== undefined ? { tags: toolArgs.tags } : {}),
@@ -1458,10 +1516,7 @@ export function registerBatesTools(
               ? { idempotency_key: toolArgs.idempotency_key }
               : {}),
           };
-          const created = await targetStore.createCard(
-            input,
-            buildAgentActor(toolArgs, getDetectedHarness),
-          );
+          const created = await targetStore.createCard(input, actor);
           const output: CreateTaskOutput = {
             card: created.card,
             depends_on: created.depends_on,

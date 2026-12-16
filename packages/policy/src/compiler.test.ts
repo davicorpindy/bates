@@ -291,6 +291,9 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('pending_feedback_cards.review_verdict');
     expect(md).toContain('pending_decisions');
     expect(md).toContain('board_snapshot');
+    expect(md).toContain('board_snapshot.groups');
+    expect(md).toContain('create_group');
+    expect(md).toContain('Ungrouped');
     expect(md).toContain('next_task');
     expect(md).toContain('completion_summary');
     expect(md).toContain('request_review');
