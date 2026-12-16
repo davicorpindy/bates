@@ -11,6 +11,7 @@ import type {
 import {
   AlertOctagon,
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ClipboardCopy,
@@ -347,7 +348,7 @@ export function partitionReleaseCards(
 }
 
 /**
- * Format a `SemverBump` or `ReleaseBump` into display label and dark-matte pill colors.
+ * Format a `SemverBump` or `ReleaseBump` into display label and semantic theme pill colors.
  */
 export function formatBumpBadge(bump: SemverBump | ReleaseBump): BumpBadgeMeta {
   switch (bump) {
@@ -355,33 +356,33 @@ export function formatBumpBadge(bump: SemverBump | ReleaseBump): BumpBadgeMeta {
       return {
         bump: 'major',
         label: 'major',
-        accent: '#e07a63',
-        bg: 'rgba(224, 122, 99, 0.14)',
-        border: 'rgba(224, 122, 99, 0.45)',
+        accent: 'var(--bh-state-blocked)',
+        bg: 'color-mix(in srgb, var(--bh-state-blocked) 14%, var(--bh-bg-surface))',
+        border: 'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
       };
     case 'minor':
       return {
         bump: 'minor',
         label: 'minor',
-        accent: '#2bb3a3',
-        bg: 'rgba(43, 179, 163, 0.14)',
-        border: 'rgba(43, 179, 163, 0.45)',
+        accent: 'var(--bh-state-todo)',
+        bg: 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))',
+        border: 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))',
       };
     case 'patch':
       return {
         bump: 'patch',
         label: 'patch',
-        accent: '#e0a63e',
-        bg: 'rgba(224, 166, 62, 0.14)',
-        border: 'rgba(224, 166, 62, 0.45)',
+        accent: 'var(--bh-state-review)',
+        bg: 'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-surface))',
+        border: 'color-mix(in srgb, var(--bh-state-review) 45%, var(--bh-border-hairline))',
       };
     case 'none':
       return {
         bump: 'none',
         label: 'none',
-        accent: '#9aa3b2',
-        bg: 'rgba(154, 163, 178, 0.1)',
-        border: 'rgba(154, 163, 178, 0.35)',
+        accent: 'var(--bh-text-muted)',
+        bg: 'var(--bh-bg-elevated)',
+        border: 'var(--bh-border-hairline)',
       };
   }
 }
@@ -826,7 +827,7 @@ function WorkHoursSummaryStrip({
     >
       <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
         <span>Active Agent Hours:</span>
-        <strong className="font-medium text-[#2bb3a3]">{activeText}</strong>
+        <strong className="font-medium text-[var(--bh-state-todo)]">{activeText}</strong>
       </span>
       <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
         <span>Wall-Clock Elapsed:</span>
@@ -836,7 +837,7 @@ function WorkHoursSummaryStrip({
       </span>
       <span className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]">
         <span>Waiting/Paused:</span>
-        <strong className="font-medium text-[#e0a63e]">{waitingText}</strong>
+        <strong className="font-medium text-[var(--bh-state-review)]">{waitingText}</strong>
       </span>
       <span className="text-[var(--bh-text-muted)]">
         ({String(metrics.timed_card_count)}/{String(metrics.card_count)} timed)
@@ -2100,36 +2101,37 @@ export function ReleaseTrain({
                 Release Train
               </h1>
               <span
-                className="rounded border px-1.5 py-0.5 text-[10px] uppercase"
+                className="rounded border px-1.5 py-0.5 uppercase"
                 style={{
                   fontFamily: 'var(--bh-font-mono)',
+                  fontSize: 'var(--bh-text-meta)',
                   borderColor:
                     connectionState === 'live'
-                      ? 'rgba(43, 179, 163, 0.4)'
+                      ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
                       : 'var(--bh-border-hairline)',
                   backgroundColor:
                     connectionState === 'live'
-                      ? 'rgba(43, 179, 163, 0.12)'
+                      ? 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))'
                       : 'var(--bh-bg-elevated)',
                   color:
                     connectionState === 'live'
-                      ? '#2bb3a3'
+                      ? 'var(--bh-state-todo)'
                       : 'var(--bh-text-muted)',
                 }}
               >
                 {connectionState === 'live' ? 'LIVE API' : 'OFFLINE PREVIEW'}
               </span>
               <span
-                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)] tabular-nums"
+                style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
               >
                 {String(partition.orderedReleases.length)} milestones ·{' '}
                 {String(shippedCount)} shipped · {String(proposedCount)} proposed
               </span>
             </div>
             <p
-              className="mt-0.5 text-[11px] text-[var(--bh-text-muted)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="mt-0.5 text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               Smart SemVer 0.x train · receipt-grounded changelogs · fail-closed
               human ship gate
@@ -2138,21 +2140,25 @@ export function ReleaseTrain({
 
           <div className="flex flex-wrap items-center gap-2.5">
             <span
-              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[10px] uppercase"
+              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 uppercase"
               style={{
                 fontFamily: 'var(--bh-font-mono)',
+                fontSize: 'var(--bh-text-meta)',
                 borderColor:
                   effectiveToken.length > 0
-                    ? 'rgba(43, 179, 163, 0.4)'
-                    : 'rgba(224, 166, 62, 0.4)',
+                    ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
+                    : 'color-mix(in srgb, var(--bh-state-review) 45%, var(--bh-border-hairline))',
                 backgroundColor:
                   effectiveToken.length > 0
-                    ? 'rgba(43, 179, 163, 0.1)'
-                    : 'rgba(224, 166, 62, 0.1)',
-                color: effectiveToken.length > 0 ? '#2bb3a3' : '#e0a63e',
+                    ? 'color-mix(in srgb, var(--bh-state-todo) 12%, var(--bh-bg-surface))'
+                    : 'var(--bh-priority-p1-bg)',
+                color:
+                  effectiveToken.length > 0
+                    ? 'var(--bh-state-todo)'
+                    : 'var(--bh-state-review)',
               }}
             >
-              <KeyRound className="h-3 w-3" />
+              <KeyRound className="h-3 w-3 shrink-0" />
               {effectiveToken.length > 0
                 ? 'Operator Bearer Ready'
                 : 'Bearer Token Unset'}
@@ -2163,8 +2169,8 @@ export function ReleaseTrain({
               onClick={() => void fetchReleases()}
               disabled={loading}
               title="Refresh release milestones"
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -2177,8 +2183,14 @@ export function ReleaseTrain({
         {actionError && (
           <div
             role="alert"
-            className="mt-3 flex items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="mt-3 flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+            style={{
+              fontFamily: 'var(--bh-font-mono)',
+              borderColor:
+                'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p0-bg)',
+              color: 'var(--bh-state-blocked)',
+            }}
           >
             <div className="flex items-center gap-2">
               <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
@@ -2187,7 +2199,8 @@ export function ReleaseTrain({
             <button
               type="button"
               onClick={() => setActionError(null)}
-              className="text-[10px] uppercase underline hover:opacity-80"
+              className="uppercase underline hover:opacity-80"
+              style={{ fontSize: 'var(--bh-text-meta)' }}
             >
               Dismiss
             </button>
@@ -2321,9 +2334,9 @@ export function ReleaseTrain({
                             className="h-4 w-4"
                             style={{
                               color: isShipped
-                                ? '#2bb3a3'
+                                ? 'var(--bh-state-todo)'
                                 : isProposed
-                                  ? '#6fa8dc'
+                                  ? 'var(--bh-state-doing)'
                                   : 'var(--bh-text-secondary)',
                             }}
                           />
@@ -2336,28 +2349,28 @@ export function ReleaseTrain({
                         </div>
                       </DitherTransition>
 
-                      <div>
+                      <div className="min-w-0">
                         <div
-                          className="flex flex-wrap items-center gap-2 text-[10px]"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          className="flex flex-wrap items-center gap-2"
+                          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                         >
                           <span
-                            className="rounded border px-1.5 py-0.5 font-medium uppercase"
+                            className="rounded border px-2 py-0.5 font-medium uppercase"
                             style={{
                               borderColor: isShipped
-                                ? 'rgba(43, 179, 163, 0.45)'
+                                ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
                                 : isProposed
-                                  ? 'rgba(111, 168, 220, 0.45)'
+                                  ? 'color-mix(in srgb, var(--bh-state-doing) 45%, var(--bh-border-hairline))'
                                   : 'var(--bh-border-hairline)',
                               backgroundColor: isShipped
-                                ? 'rgba(43, 179, 163, 0.14)'
+                                ? 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))'
                                 : isProposed
-                                  ? 'rgba(111, 168, 220, 0.14)'
+                                  ? 'color-mix(in srgb, var(--bh-state-doing) 14%, var(--bh-bg-surface))'
                                   : 'var(--bh-bg-elevated)',
                               color: isShipped
-                                ? '#2bb3a3'
+                                ? 'var(--bh-state-todo)'
                                 : isProposed
-                                  ? '#6fa8dc'
+                                  ? 'var(--bh-state-doing)'
                                   : 'var(--bh-text-muted)',
                             }}
                           >
@@ -2365,19 +2378,28 @@ export function ReleaseTrain({
                           </span>
 
                           <span
-                            className="rounded border px-1.5 py-0.5 uppercase"
+                            className="rounded border px-2 py-0.5 uppercase"
                             style={{
                               borderColor: bumpMeta.border,
                               backgroundColor: bumpMeta.bg,
                               color: bumpMeta.accent,
                             }}
                           >
-                            bump:{bumpMeta.label}
+                            Bump: {bumpMeta.label}
                           </span>
 
                           {release.tag_name && (
-                            <span className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.35)] bg-[rgba(43,179,163,0.1)] px-1.5 py-0.5 text-[#2bb3a3]">
-                              <PackageCheck className="h-3 w-3" />
+                            <span
+                              className="inline-flex items-center gap-1 rounded border px-2 py-0.5"
+                              style={{
+                                borderColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 38%, var(--bh-border-hairline))',
+                                backgroundColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 12%, var(--bh-bg-surface))',
+                                color: 'var(--bh-state-todo)',
+                              }}
+                            >
+                              <PackageCheck className="h-3 w-3 shrink-0" />
                               {release.tag_name}
                             </span>
                           )}
@@ -2390,8 +2412,8 @@ export function ReleaseTrain({
 
                     <div className="min-w-[240px] flex-1 max-w-sm">
                       <div
-                        className="flex items-center justify-between gap-2 text-[10px]"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        className="flex items-center justify-between gap-2"
+                        style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                       >
                         <span className="uppercase tracking-wider text-[var(--bh-text-muted)]">
                           Milestone Completion
@@ -2414,22 +2436,38 @@ export function ReleaseTrain({
                           style={{
                             width: `${String(progress.percent)}%`,
                             backgroundColor: progress.isComplete
-                              ? '#2bb3a3'
-                              : '#6fa8dc',
+                              ? 'var(--bh-state-todo)'
+                              : 'var(--bh-state-doing)',
                           }}
                         />
                       </div>
                       <div
-                        className="mt-1 flex flex-wrap gap-2 text-[9px] text-[var(--bh-text-muted)] tabular-nums"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        className="mt-2 flex flex-wrap items-center gap-1.5 tabular-nums"
+                        style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                       >
-                        <span>done:{String(progress.done)}</span>
-                        <span>review:{String(progress.review)}</span>
-                        <span>active:{String(progress.inProgress)}</span>
-                        <span>ready:{String(progress.ready)}</span>
+                        <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                          Done: {String(progress.done)}
+                        </span>
+                        <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                          Review: {String(progress.review)}
+                        </span>
+                        <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                          Active: {String(progress.inProgress)}
+                        </span>
+                        <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)]">
+                          Ready: {String(progress.ready)}
+                        </span>
                         {progress.blocked > 0 && (
-                          <span className="text-[#e07a63]">
-                            blocked:{String(progress.blocked)}
+                          <span
+                            className="rounded border px-2 py-0.5"
+                            style={{
+                              borderColor:
+                                'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
+                              backgroundColor: 'var(--bh-priority-p0-bg)',
+                              color: 'var(--bh-state-blocked)',
+                            }}
+                          >
+                            Blocked: {String(progress.blocked)}
                           </span>
                         )}
                       </div>
@@ -2444,15 +2482,15 @@ export function ReleaseTrain({
                   </header>
 
                   <div className="grid gap-4 p-4 lg:grid-cols-2">
-                    <div className="flex flex-col gap-2.5">
+                    <div className="flex min-w-0 flex-col gap-2.5">
                       <div
-                        className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
-                        style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        className="flex items-center justify-between uppercase tracking-wider text-[var(--bh-text-muted)]"
+                        style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                       >
                         <span>
                           Tagged Cards ({String(releaseCards.length)})
                         </span>
-                        <span>
+                        <span className="tabular-nums">
                           {unverifiedCount === 0
                             ? 'All receipts verified'
                             : `${String(unverifiedCount)} unverified`}
@@ -2461,7 +2499,7 @@ export function ReleaseTrain({
 
                       {releaseCards.length === 0 ? (
                         <div
-                          className="rounded border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-4 text-center text-[11px] text-[var(--bh-text-muted)]"
+                          className="rounded border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-4 text-center text-xs text-[var(--bh-text-muted)]"
                           style={{ fontFamily: 'var(--bh-font-mono)' }}
                         >
                           No cards tagged to {release.version}
@@ -2477,41 +2515,49 @@ export function ReleaseTrain({
                               switch (receipt?.verification_mode) {
                                 case 'verified':
                                   return {
-                                    borderColor: 'rgba(43, 179, 163, 0.4)',
-                                    backgroundColor: 'rgba(43, 179, 163, 0.12)',
-                                    color: '#2bb3a3',
+                                    borderColor:
+                                      'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))',
+                                    backgroundColor:
+                                      'color-mix(in srgb, var(--bh-state-todo) 12%, var(--bh-bg-surface))',
+                                    color: 'var(--bh-state-todo)',
                                     label: 'VERIFIED',
                                     kind: 'shield' as const,
                                   };
                                 case 'verified_remote':
                                   return {
-                                    borderColor: 'rgba(111, 168, 220, 0.4)',
-                                    backgroundColor: 'rgba(111, 168, 220, 0.12)',
-                                    color: '#6fa8dc',
+                                    borderColor:
+                                      'color-mix(in srgb, var(--bh-state-doing) 45%, var(--bh-border-hairline))',
+                                    backgroundColor:
+                                      'color-mix(in srgb, var(--bh-state-doing) 12%, var(--bh-bg-surface))',
+                                    color: 'var(--bh-state-doing)',
                                     label: 'VERIFIED_REMOTE',
                                     kind: 'shield' as const,
                                   };
                                 case 'client_attested':
                                   return {
-                                    borderColor: 'rgba(163, 148, 232, 0.4)',
-                                    backgroundColor: 'rgba(163, 148, 232, 0.12)',
-                                    color: '#a394e8',
+                                    borderColor:
+                                      'color-mix(in srgb, var(--bh-dept-sound) 45%, var(--bh-border-hairline))',
+                                    backgroundColor:
+                                      'color-mix(in srgb, var(--bh-dept-sound) 12%, var(--bh-bg-surface))',
+                                    color: 'var(--bh-dept-sound)',
                                     label: 'CLIENT_ATTESTED',
                                     kind: 'shield' as const,
                                   };
                                 case 'agent_asserted':
                                   return {
-                                    borderColor: 'rgba(224, 166, 62, 0.45)',
-                                    backgroundColor: 'rgba(224, 166, 62, 0.12)',
-                                    color: '#e0a63e',
+                                    borderColor:
+                                      'color-mix(in srgb, var(--bh-state-review) 48%, var(--bh-border-hairline))',
+                                    backgroundColor: 'var(--bh-priority-p1-bg)',
+                                    color: 'var(--bh-state-review)',
                                     label: 'AGENT_ASSERTED',
                                     kind: 'warn' as const,
                                   };
                                 case undefined:
                                   return {
-                                    borderColor: 'rgba(224, 122, 99, 0.4)',
-                                    backgroundColor: 'rgba(224, 122, 99, 0.12)',
-                                    color: '#e07a63',
+                                    borderColor:
+                                      'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
+                                    backgroundColor: 'var(--bh-priority-p0-bg)',
+                                    color: 'var(--bh-state-blocked)',
                                     label: 'UNVERIFIED',
                                     kind: 'alert' as const,
                                   };
@@ -2619,14 +2665,14 @@ export function ReleaseTrain({
                       )}
                     </div>
 
-                    <div className="flex flex-col gap-3">
-                      <div>
+                    <div className="flex min-w-0 flex-col gap-3">
+                      <div className="min-w-0">
                         <div
-                          className="mb-1.5 flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          className="mb-1.5 flex flex-wrap items-center justify-between gap-2 uppercase tracking-wider text-[var(--bh-text-muted)]"
+                          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                         >
                           <span>Receipt-Grounded Changelog Preview</span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               aria-pressed={Boolean(changelogRawByReleaseId[release.id])}
@@ -2636,9 +2682,9 @@ export function ReleaseTrain({
                                   [release.id]: !prev[release.id],
                                 }))
                               }
-                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                             >
-                              <Eye className="h-3 w-3" />
+                              <Eye className="h-3 w-3 shrink-0" />
                               {changelogRawByReleaseId[release.id]
                                 ? 'Show Markdown Preview'
                                 : 'Raw MD'}
@@ -2651,16 +2697,19 @@ export function ReleaseTrain({
                                   changelogPreview,
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                             >
                               {copiedKey === `${release.id}:changelog` ? (
                                 <>
-                                  <Check className="h-3 w-3 text-[#2bb3a3]" />
+                                  <Check
+                                    className="h-3 w-3 shrink-0"
+                                    style={{ color: 'var(--bh-state-todo)' }}
+                                  />
                                   Copied
                                 </>
                               ) : (
                                 <>
-                                  <ClipboardCopy className="h-3 w-3" />
+                                  <ClipboardCopy className="h-3 w-3 shrink-0" />
                                   Copy MD
                                 </>
                               )}
@@ -2669,25 +2718,25 @@ export function ReleaseTrain({
                         </div>
                         {changelogRawByReleaseId[release.id] ? (
                           <pre
-                            className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
+                            className="max-h-[340px] overflow-auto whitespace-pre-wrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3 text-xs leading-relaxed text-[var(--bh-text-secondary)] [overflow-wrap:anywhere]"
                             style={{ fontFamily: 'var(--bh-font-mono)' }}
                           >
                             {changelogPreview}
                           </pre>
                         ) : (
-                          <div className="max-h-48 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
+                          <div className="max-h-[340px] overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3 [overflow-wrap:anywhere]">
                             <MarkdownView content={changelogPreview} compact />
                           </div>
                         )}
                       </div>
 
-                      <div className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
+                      <div className="min-w-0 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5">
                         <div
-                          className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px]"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          className="mb-2 flex flex-wrap items-center justify-between gap-2"
+                          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                         >
                           <div
-                            className="flex items-center gap-1"
+                            className="flex min-w-0 flex-wrap items-center gap-1"
                             role="tablist"
                             aria-label={`${release.version} release config snippets`}
                           >
@@ -2701,13 +2750,21 @@ export function ReleaseTrain({
                                   [release.id]: 'release-please',
                                 }))
                               }
-                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition-colors ${
                                 snippetTab === 'release-please'
-                                  ? 'border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.14)] text-[#6fa8dc]'
-                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                                  ? 'border-[var(--bh-dept-release)] text-[var(--bh-dept-release)]'
+                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
                               }`}
+                              style={
+                                snippetTab === 'release-please'
+                                  ? {
+                                      backgroundColor:
+                                        'color-mix(in srgb, var(--bh-dept-release) 14%, var(--bh-bg-surface))',
+                                    }
+                                  : undefined
+                              }
                             >
-                              <FileCode2 className="h-3 w-3" />
+                              <FileCode2 className="h-3 w-3 shrink-0" />
                               release-please-config.json
                             </button>
                             <button
@@ -2720,18 +2777,26 @@ export function ReleaseTrain({
                                   [release.id]: 'changeset',
                                 }))
                               }
-                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition-colors ${
                                 snippetTab === 'changeset'
-                                  ? 'border-[var(--bh-dept-release)] bg-[rgba(111,168,220,0.14)] text-[#6fa8dc]'
-                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]'
+                                  ? 'border-[var(--bh-dept-release)] text-[var(--bh-dept-release)]'
+                                  : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
                               }`}
+                              style={
+                                snippetTab === 'changeset'
+                                  ? {
+                                      backgroundColor:
+                                        'color-mix(in srgb, var(--bh-dept-release) 14%, var(--bh-bg-surface))',
+                                    }
+                                  : undefined
+                              }
                             >
-                              <FileCode2 className="h-3 w-3" />
+                              <FileCode2 className="h-3 w-3 shrink-0" />
                               {changesetPreview.filename}
                             </button>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {snippetTab === 'changeset' &&
                               releaseCards.length > 1 && (
                                 <select
@@ -2743,7 +2808,7 @@ export function ReleaseTrain({
                                       [release.id]: e.target.value,
                                     }))
                                   }
-                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-primary)]"
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[var(--bh-text-primary)]"
                                 >
                                   {releaseCards.map((card) => (
                                     <option key={card.id} value={card.id}>
@@ -2763,16 +2828,19 @@ export function ReleaseTrain({
                                     : changesetPreview.content,
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                             >
                               {copiedKey === `${release.id}:${snippetTab}` ? (
                                 <>
-                                  <Check className="h-3 w-3 text-[#2bb3a3]" />
+                                  <Check
+                                    className="h-3 w-3 shrink-0"
+                                    style={{ color: 'var(--bh-state-todo)' }}
+                                  />
                                   Copied
                                 </>
                               ) : (
                                 <>
-                                  <ClipboardCopy className="h-3 w-3" />
+                                  <ClipboardCopy className="h-3 w-3 shrink-0" />
                                   Copy Snippet
                                 </>
                               )}
@@ -2781,7 +2849,7 @@ export function ReleaseTrain({
                         </div>
 
                         <pre
-                          className="max-h-40 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2 text-[10px] leading-relaxed text-[var(--bh-text-secondary)]"
+                          className="max-h-[340px] overflow-auto whitespace-pre-wrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 text-xs leading-relaxed text-[var(--bh-text-secondary)] [overflow-wrap:anywhere]"
                           style={{ fontFamily: 'var(--bh-font-mono)' }}
                         >
                           {snippetTab === 'release-please'
@@ -2793,20 +2861,28 @@ export function ReleaseTrain({
                   </div>
 
                   <footer
-                    className="border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5 text-[11px]"
+                    className="border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5 text-xs"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}
                   >
                     {isShipped ? (
                       <div className="flex flex-col gap-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[#2bb3a3]">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Shipped as {release.tag_name ?? `v${release.version}`} ·
-                            confirmed by {release.confirmed_by ?? 'local-operator'}{' '}
-                            at {formatShortTimestamp(release.confirmed_at)}
+                          <span
+                            className="inline-flex flex-wrap items-center gap-1.5"
+                            style={{ color: 'var(--bh-state-todo)' }}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              Shipped as {release.tag_name ?? `v${release.version}`} ·
+                              confirmed by {release.confirmed_by ?? 'local-operator'}{' '}
+                              at {formatShortTimestamp(release.confirmed_at)}
+                            </span>
                           </span>
-                          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--bh-text-muted)]">
-                            <Lock className="h-3 w-3" />
+                          <span
+                            className="inline-flex items-center gap-1 text-[var(--bh-text-muted)]"
+                            style={{ fontSize: 'var(--bh-text-meta)' }}
+                          >
+                            <Lock className="h-3 w-3 shrink-0" />
                             Release Locked
                           </span>
                         </div>
@@ -2817,10 +2893,16 @@ export function ReleaseTrain({
                             aria-label={`Release execution results for ${release.version}`}
                             className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5"
                           >
-                            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                            <div
+                              className="mb-1.5 font-semibold uppercase tracking-wider text-[var(--bh-text-secondary)]"
+                              style={{ fontSize: 'var(--bh-text-meta)' }}
+                            >
                               Execution Results
                             </div>
-                            <ul className="space-y-1 text-[10px]">
+                            <ul
+                              className="space-y-1"
+                              style={{ fontSize: 'var(--bh-text-meta)' }}
+                            >
                               {executionResults.map((item) => (
                                 <li
                                   key={item.step}
@@ -2831,21 +2913,21 @@ export function ReleaseTrain({
                                     style={{
                                       borderColor:
                                         item.status === 'ok'
-                                          ? 'rgba(43, 179, 163, 0.45)'
+                                          ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
                                           : item.status === 'failed'
-                                            ? 'rgba(224, 122, 99, 0.5)'
+                                            ? 'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))'
                                             : 'var(--bh-border-hairline)',
                                       backgroundColor:
                                         item.status === 'ok'
-                                          ? 'rgba(43, 179, 163, 0.14)'
+                                          ? 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))'
                                           : item.status === 'failed'
-                                            ? 'rgba(224, 122, 99, 0.14)'
+                                            ? 'var(--bh-priority-p0-bg)'
                                             : 'var(--bh-bg-elevated)',
                                       color:
                                         item.status === 'ok'
-                                          ? '#2bb3a3'
+                                          ? 'var(--bh-state-todo)'
                                           : item.status === 'failed'
-                                            ? '#e07a63'
+                                            ? 'var(--bh-state-blocked)'
                                             : 'var(--bh-text-muted)',
                                     }}
                                   >
@@ -2854,7 +2936,7 @@ export function ReleaseTrain({
                                   <span className="font-semibold text-[var(--bh-text-primary)]">
                                     {item.step}
                                   </span>
-                                  <span className="text-[var(--bh-text-secondary)]">
+                                  <span className="text-[var(--bh-text-secondary)] [overflow-wrap:break-word]">
                                     {item.detail}
                                   </span>
                                 </li>
@@ -2871,14 +2953,18 @@ export function ReleaseTrain({
                           className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]">
+                            <span
+                              className="font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                              style={{ fontSize: 'var(--bh-text-meta)' }}
+                            >
                               What Ship Executes
                             </span>
                             <button
                               type="button"
                               disabled={isMutating || isDryRunLoading}
                               onClick={() => void handlePreviewDryRun(release)}
-                              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[10px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+                              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+                              style={{ fontSize: 'var(--bh-text-meta)' }}
                             >
                               <RefreshCw
                                 className={`h-3 w-3 ${isDryRunLoading ? 'animate-spin' : ''}`}
@@ -2887,14 +2973,26 @@ export function ReleaseTrain({
                             </button>
                           </div>
 
-                          <div className="mt-2 grid gap-1.5 text-[10px] sm:grid-cols-2">
-                            <label className="flex items-center gap-2 rounded border border-[rgba(43,179,163,0.3)] bg-[rgba(43,179,163,0.08)] px-2 py-1.5 text-[#2bb3a3] sm:col-span-2">
+                          <div
+                            className="mt-2 grid gap-1.5 sm:grid-cols-2"
+                            style={{ fontSize: 'var(--bh-text-meta)' }}
+                          >
+                            <label
+                              className="flex items-center gap-2 rounded border px-2 py-1.5 sm:col-span-2"
+                              style={{
+                                borderColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 35%, var(--bh-border-hairline))',
+                                backgroundColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 10%, var(--bh-bg-surface))',
+                                color: 'var(--bh-state-todo)',
+                              }}
+                            >
                               <input
                                 type="checkbox"
                                 checked
                                 disabled
                                 aria-label="Lock milestone in Bates ledger"
-                                className="accent-[#2bb3a3]"
+                                className="accent-[var(--bh-state-todo)]"
                               />
                               <Lock className="h-3 w-3 shrink-0" />
                               <span>
@@ -2903,7 +3001,7 @@ export function ReleaseTrain({
                               </span>
                             </label>
 
-                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]">
                               <input
                                 type="checkbox"
                                 checked={selectedActions.write_changelog}
@@ -2914,12 +3012,12 @@ export function ReleaseTrain({
                                     e.target.checked,
                                   )
                                 }
-                                className="accent-[#2bb3a3]"
+                                className="accent-[var(--bh-state-todo)]"
                               />
                               <span>Update CHANGELOG.md</span>
                             </label>
 
-                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]">
                               <input
                                 type="checkbox"
                                 checked={selectedActions.bump_package_version}
@@ -2930,12 +3028,12 @@ export function ReleaseTrain({
                                     e.target.checked,
                                   )
                                 }
-                                className="accent-[#2bb3a3]"
+                                className="accent-[var(--bh-state-todo)]"
                               />
                               <span>Bump package.json version</span>
                             </label>
 
-                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]">
                               <input
                                 type="checkbox"
                                 checked={selectedActions.create_git_tag}
@@ -2946,14 +3044,14 @@ export function ReleaseTrain({
                                     e.target.checked,
                                   )
                                 }
-                                className="accent-[#2bb3a3]"
+                                className="accent-[var(--bh-state-todo)]"
                               />
                               <span>
                                 Commit &amp; create annotated Git tag ({tagDraft})
                               </span>
                             </label>
 
-                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]">
+                            <label className="flex cursor-pointer items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]">
                               <input
                                 type="checkbox"
                                 checked={selectedActions.publish_github_release}
@@ -2964,7 +3062,7 @@ export function ReleaseTrain({
                                     e.target.checked,
                                   )
                                 }
-                                className="accent-[#2bb3a3]"
+                                className="accent-[var(--bh-state-todo)]"
                               />
                               <span>
                                 Publish GitHub Release (gh release create)
@@ -2976,31 +3074,39 @@ export function ReleaseTrain({
                             <div
                               role="region"
                               aria-label={`Dry-run preview for ${release.version}`}
-                              className="mt-2.5 space-y-2 rounded border border-[rgba(111,168,220,0.35)] bg-[var(--bh-bg-surface)] p-2.5 text-[10px]"
+                              className="mt-2.5 space-y-2 rounded border bg-[var(--bh-bg-surface)] p-2.5"
+                              style={{
+                                fontSize: 'var(--bh-text-meta)',
+                                borderColor:
+                                  'color-mix(in srgb, var(--bh-state-doing) 40%, var(--bh-border-hairline))',
+                              }}
                             >
                               <div className="flex flex-wrap items-center gap-2">
                                 <span
                                   className="rounded border px-1.5 py-0.5 uppercase"
                                   style={{
                                     borderColor: dryRunPlan.git_clean
-                                      ? 'rgba(43, 179, 163, 0.45)'
-                                      : 'rgba(224, 122, 99, 0.5)',
+                                      ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
+                                      : 'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))',
                                     backgroundColor: dryRunPlan.git_clean
-                                      ? 'rgba(43, 179, 163, 0.14)'
-                                      : 'rgba(224, 122, 99, 0.14)',
+                                      ? 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))'
+                                      : 'var(--bh-priority-p0-bg)',
                                     color: dryRunPlan.git_clean
-                                      ? '#2bb3a3'
-                                      : '#e07a63',
+                                      ? 'var(--bh-state-todo)'
+                                      : 'var(--bh-state-blocked)',
                                   }}
                                 >
                                   {dryRunPlan.git_clean
                                     ? 'git clean'
                                     : 'git dirty'}
                                 </span>
-                                <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
-                                  package.json:{' '}
-                                  {dryRunPlan.current_package_version ?? 'unset'}{' '}
-                                  → {dryRunPlan.next_package_version}
+                                <span className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
+                                  <span>
+                                    package.json:{' '}
+                                    {dryRunPlan.current_package_version ?? 'unset'}
+                                  </span>
+                                  <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>{dryRunPlan.next_package_version}</span>
                                 </span>
                                 <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-secondary)]">
                                   tag: {dryRunPlan.tag_name} (
@@ -3024,15 +3130,15 @@ export function ReleaseTrain({
                                       style={{
                                         borderColor:
                                           step.status === 'ready'
-                                            ? 'rgba(43, 179, 163, 0.45)'
+                                            ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
                                             : step.status === 'blocked'
-                                              ? 'rgba(224, 122, 99, 0.5)'
+                                              ? 'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))'
                                               : 'var(--bh-border-hairline)',
                                         color:
                                           step.status === 'ready'
-                                            ? '#2bb3a3'
+                                            ? 'var(--bh-state-todo)'
                                             : step.status === 'blocked'
-                                              ? '#e07a63'
+                                              ? 'var(--bh-state-blocked)'
                                               : 'var(--bh-text-muted)',
                                       }}
                                     >
@@ -3041,7 +3147,7 @@ export function ReleaseTrain({
                                     <span className="font-medium text-[var(--bh-text-primary)]">
                                       {step.label}
                                     </span>
-                                    <span className="text-[var(--bh-text-muted)]">
+                                    <span className="text-[var(--bh-text-muted)] [overflow-wrap:break-word]">
                                       — {step.detail}
                                     </span>
                                   </li>
@@ -3049,10 +3155,10 @@ export function ReleaseTrain({
                               </ul>
 
                               <div>
-                                <div className="mb-1 text-[9px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                                <div className="mb-1 uppercase tracking-wider text-[var(--bh-text-muted)]">
                                   CHANGELOG.md Entry Preview
                                 </div>
-                                <div className="max-h-32 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2">
+                                <div className="max-h-[340px] overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-2.5 [overflow-wrap:anywhere]">
                                   <MarkdownView
                                     content={dryRunPlan.changelog_entry}
                                     compact
@@ -3064,8 +3170,14 @@ export function ReleaseTrain({
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--bh-text-muted)]">
-                            <Lock className="h-3 w-3 text-[#e0a63e]" />
+                          <span
+                            className="inline-flex items-center gap-1.5 text-[var(--bh-text-muted)]"
+                            style={{ fontSize: 'var(--bh-text-meta)' }}
+                          >
+                            <Lock
+                              className="h-3 w-3 shrink-0"
+                              style={{ color: 'var(--bh-state-review)' }}
+                            />
                             Human Operator Gate: agents may propose bumps; only
                             an operator may confirm &amp; ship.
                           </span>
@@ -3075,9 +3187,16 @@ export function ReleaseTrain({
                               type="button"
                               disabled={isMutating}
                               onClick={() => void handleProposeBump(release)}
-                              className="inline-flex items-center gap-1.5 rounded border border-[rgba(111,168,220,0.45)] bg-[rgba(111,168,220,0.14)] px-3 py-1.5 text-[11px] font-medium text-[#6fa8dc] transition-colors hover:bg-[rgba(111,168,220,0.22)] disabled:opacity-50"
+                              className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-50"
+                              style={{
+                                borderColor:
+                                  'color-mix(in srgb, var(--bh-state-doing) 45%, var(--bh-border-hairline))',
+                                backgroundColor:
+                                  'color-mix(in srgb, var(--bh-state-doing) 14%, var(--bh-bg-surface))',
+                                color: 'var(--bh-state-doing)',
+                              }}
                             >
-                              <GitPullRequestArrow className="h-3.5 w-3.5" />
+                              <GitPullRequestArrow className="h-3.5 w-3.5 shrink-0" />
                               {isMutating ? 'Working…' : 'Propose Bump'}
                             </button>
 
@@ -3086,9 +3205,16 @@ export function ReleaseTrain({
                               disabled={isMutating}
                               onClick={() => openShipGate(release)}
                               aria-expanded={isConfirming}
-                              className="inline-flex items-center gap-1.5 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-3 py-1.5 text-[11px] font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.24)] disabled:opacity-50"
+                              className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-50"
+                              style={{
+                                borderColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))',
+                                backgroundColor:
+                                  'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))',
+                                color: 'var(--bh-state-todo)',
+                              }}
                             >
-                              <Rocket className="h-3.5 w-3.5" />
+                              <Rocket className="h-3.5 w-3.5 shrink-0" />
                               Confirm &amp; Ship Release
                             </button>
                           </div>
@@ -3098,21 +3224,34 @@ export function ReleaseTrain({
                           <div
                             role="region"
                             aria-label={`Human confirmation gate for ${release.version}`}
-                            className="rounded border border-[rgba(224,166,62,0.45)] bg-[var(--bh-bg-canvas)] p-3"
+                            className="rounded border bg-[var(--bh-bg-canvas)] p-3"
+                            style={{
+                              borderColor:
+                                'color-mix(in srgb, var(--bh-state-review) 48%, var(--bh-border-hairline))',
+                            }}
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-[#e0a63e]">
-                                <ShieldAlert className="h-3.5 w-3.5" />
+                              <span
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase"
+                                style={{ color: 'var(--bh-state-review)' }}
+                              >
+                                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                                 Operator Ship Confirmation — {release.version}
                               </span>
-                              <span className="text-[10px] text-[var(--bh-text-muted)]">
+                              <span
+                                className="text-[var(--bh-text-muted)] tabular-nums"
+                                style={{ fontSize: 'var(--bh-text-meta)' }}
+                              >
                                 {progress.done}/{progress.total} cards done ·{' '}
                                 {unverifiedCount} unverified
                               </span>
                             </div>
 
                             <div className="mt-2.5 flex flex-wrap items-end gap-3">
-                              <label className="flex flex-col gap-1 text-[10px] text-[var(--bh-text-secondary)]">
+                              <label
+                                className="flex flex-col gap-1 text-[var(--bh-text-secondary)]"
+                                style={{ fontSize: 'var(--bh-text-meta)' }}
+                              >
                                 <span>Git Tag Name</span>
                                 <input
                                   type="text"
@@ -3123,12 +3262,15 @@ export function ReleaseTrain({
                                       [release.id]: e.target.value,
                                     }))
                                   }
-                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-primary)]"
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)]"
                                 />
                               </label>
 
                               {(bearerToken?.trim() ?? '').length === 0 && (
-                                <label className="flex min-w-[220px] flex-1 flex-col gap-1 text-[10px] text-[var(--bh-text-secondary)]">
+                                <label
+                                  className="flex min-w-[220px] flex-1 flex-col gap-1 text-[var(--bh-text-secondary)]"
+                                  style={{ fontSize: 'var(--bh-text-meta)' }}
+                                >
                                   <span>
                                     Operator Bearer Token (required in live API
                                     mode)
@@ -3140,7 +3282,7 @@ export function ReleaseTrain({
                                     onChange={(e) =>
                                       setOperatorTokenOverride(e.target.value)
                                     }
-                                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-[11px] text-[var(--bh-text-primary)]"
+                                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-1 text-xs text-[var(--bh-text-primary)]"
                                   />
                                 </label>
                               )}
@@ -3152,16 +3294,16 @@ export function ReleaseTrain({
                                   onClick={() =>
                                     void handleConfirmAndShip(release)
                                   }
-                                  className="inline-flex items-center gap-1.5 rounded border border-[rgba(43,179,163,0.55)] bg-[rgba(43,179,163,0.2)] px-3 py-1.5 text-[11px] font-semibold text-[#2bb3a3] hover:bg-[rgba(43,179,163,0.3)] disabled:opacity-50"
+                                  className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-3 py-1.5 text-xs font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
                                 >
-                                  <Check className="h-3.5 w-3.5" />
+                                  <Check className="h-3.5 w-3.5 shrink-0" />
                                   Authorize &amp; Ship
                                 </button>
                                 <button
                                   type="button"
                                   disabled={isMutating}
                                   onClick={() => setConfirmingReleaseId(null)}
-                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                                 >
                                   Cancel
                                 </button>

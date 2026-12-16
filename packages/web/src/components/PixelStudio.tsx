@@ -43,6 +43,7 @@ import {
 } from '../studio/iso-avatars.js';
 import { ISO_PROP_CATALOG } from '../studio/iso-props.js';
 import {
+  STUDIO_PALETTE,
   TIME_OF_DAY_PRESET_HOURS,
   type TimeOfDayPreset,
   drawPixelRect,
@@ -578,7 +579,14 @@ export function PixelStudio({
         pCtx.imageSmoothingEnabled = false;
         const ramp = getDepartmentRamp(inspectedActor.departmentId);
 
-        drawPixelRect(pCtx, 0, 0, PORTRAIT_WIDTH, PORTRAIT_HEIGHT, '#0b0e14');
+        drawPixelRect(
+          pCtx,
+          0,
+          0,
+          PORTRAIT_WIDTH,
+          PORTRAIT_HEIGHT,
+          STUDIO_PALETTE.shell.dark,
+        );
         drawPixelRect(
           pCtx,
           0,
@@ -919,11 +927,11 @@ export function PixelStudio({
       {editing && <CrewEditor actor={editing} close={() => setEditing(null)} />}
       {/* Studio HUD Controls Bar */}
       <div
-        className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-2 text-xs"
-        style={{ fontFamily: 'var(--bh-font-mono)' }}
+        className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-2"
+        style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5">
+          <div className="flex flex-wrap items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5">
             {LIGHTING_PRESET_BUTTONS.map((preset) => {
               const active =
                 lightingMode === 'manual' && Math.abs(manualHour - preset.hour) < 0.2;
@@ -938,8 +946,8 @@ export function PixelStudio({
                   }}
                   className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition-colors ${
                     active
-                      ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                      : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                      ? 'bg-[var(--bh-bg-elevated)] font-medium text-[var(--bh-text-primary)] ring-1 ring-[var(--bh-border-strong)]'
+                      : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
                   }`}
                 >
                   {renderPresetIcon(preset.id)}
@@ -954,8 +962,8 @@ export function PixelStudio({
               onClick={() => setLightingMode('live')}
               className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] transition-colors ${
                 lightingMode === 'live'
-                  ? 'bg-[rgba(43,179,163,0.18)] text-[#2bb3a3]'
-                  : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                  ? 'bg-[var(--bh-state-todo)] font-semibold text-[var(--bh-on-accent)]'
+                  : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
               }`}
             >
               <Clock className="h-3.5 w-3.5" />
@@ -964,7 +972,7 @@ export function PixelStudio({
           </div>
 
           <label className="flex items-center gap-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1">
-            <span className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+            <span className="uppercase tracking-wider text-[var(--bh-text-muted)]">
               Sky
             </span>
             <input
@@ -978,7 +986,7 @@ export function PixelStudio({
                 setLightingMode('manual');
                 setManualHour(Number(e.target.value));
               }}
-              className="h-1.5 w-28 cursor-pointer accent-[#2bb3a3]"
+              className="h-1.5 w-28 cursor-pointer accent-[var(--bh-state-todo)]"
             />
             <span className="w-11 text-right text-[11px] text-[var(--bh-text-primary)] tabular-nums">
               {formatHourClock(activeHour)}
@@ -990,7 +998,7 @@ export function PixelStudio({
           <div
             role="group"
             aria-label="Studio zoom and pan controls"
-            className="flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5"
+            className="flex flex-wrap items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5"
           >
             <ZoomIn className="ml-1.5 h-3.5 w-3.5 text-[var(--bh-text-muted)]" />
             <button
@@ -999,8 +1007,8 @@ export function PixelStudio({
               onClick={handleSelectFit}
               className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
                 zoomMode === 'fit'
-                  ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                  : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                  ? 'bg-[var(--bh-bg-elevated)] font-medium text-[var(--bh-text-primary)] ring-1 ring-[var(--bh-border-strong)]'
+                  : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
               }`}
             >
               <Maximize2 className="h-3 w-3" />
@@ -1020,8 +1028,8 @@ export function PixelStudio({
                   }}
                   className={`rounded px-2 py-1 text-[11px] tabular-nums transition-colors ${
                     active
-                      ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                      : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
+                      ? 'bg-[var(--bh-bg-elevated)] font-medium text-[var(--bh-text-primary)] ring-1 ring-[var(--bh-border-strong)]'
+                      : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
                   }`}
                 >
                   {String(level)}x
@@ -1033,11 +1041,11 @@ export function PixelStudio({
               aria-label="Zoom out"
               disabled={effectiveZoom <= MIN_MANUAL_ZOOM + 0.01}
               onClick={() => handleStepZoom(-0.25)}
-              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-40"
+              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-40"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <span className="min-w-[3.25rem] text-center text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
+            <span className="min-w-[3.25rem] text-center text-[var(--bh-text-secondary)] tabular-nums">
               {String(Math.round(effectiveZoom * 100))}%
             </span>
             <button
@@ -1045,7 +1053,7 @@ export function PixelStudio({
               aria-label="Zoom in"
               disabled={effectiveZoom >= MAX_MANUAL_ZOOM - 0.01}
               onClick={() => handleStepZoom(0.25)}
-              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-40"
+              className="rounded px-1.5 py-1 text-[11px] text-[var(--bh-text-muted)] transition-colors hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -1058,8 +1066,8 @@ export function PixelStudio({
             data-demo-crew={showDemoCrew ? 'true' : 'false'}
             className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors ${
               showDemoCrew
-                ? 'border-[rgba(43,179,163,0.5)] bg-[rgba(43,179,163,0.16)] text-[#2bb3a3]'
-                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                ? 'border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] font-semibold text-[var(--bh-on-accent)]'
+                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
             }`}
           >
             <Users className="h-3.5 w-3.5" />
@@ -1072,9 +1080,19 @@ export function PixelStudio({
             aria-pressed={isPaused}
             className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors ${
               isPaused
-                ? 'border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.14)] text-[#e0a63e]'
-                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                ? 'font-medium'
+                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
             }`}
+            style={
+              isPaused
+                ? {
+                    borderColor:
+                      'color-mix(in srgb, var(--bh-state-review) 50%, var(--bh-border-hairline))',
+                    backgroundColor: 'var(--bh-priority-p1-bg)',
+                    color: 'var(--bh-state-review)',
+                  }
+                : undefined
+            }
           >
             {isPaused ? (
               <>
@@ -1093,7 +1111,14 @@ export function PixelStudio({
             type="button"
             disabled={!inspectedActor}
             onClick={() => setEditing(inspectedActor)}
-            className="inline-flex items-center gap-1.5 rounded border border-[rgba(163,148,232,0.45)] bg-[rgba(163,148,232,0.14)] px-2.5 py-1 text-[11px] text-[#cac0f7] transition-colors hover:bg-[rgba(163,148,232,0.24)]"
+            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-45"
+            style={{
+              borderColor:
+                'color-mix(in srgb, var(--bh-dept-sound) 45%, var(--bh-border-hairline))',
+              backgroundColor:
+                'color-mix(in srgb, var(--bh-dept-sound) 14%, var(--bh-bg-surface))',
+              color: 'var(--bh-dept-sound)',
+            }}
           >
             <Pencil className="h-3.5 w-3.5" />
             Edit character
@@ -1105,7 +1130,13 @@ export function PixelStudio({
               disabled={retiringIdle}
               onClick={() => void handleRetireIdle()}
               title="Send all idle agents home (mark offline)"
-              className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-2.5 py-1 text-[11px] text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-45"
+              style={{
+                borderColor:
+                  'color-mix(in srgb, var(--bh-state-blocked) 48%, var(--bh-border-hairline))',
+                backgroundColor: 'var(--bh-priority-p0-bg)',
+                color: 'var(--bh-state-blocked)',
+              }}
             >
               <LogOut className="h-3.5 w-3.5" />
               {`Clear idle (${String(idleLiveCount)})`}
@@ -1116,7 +1147,7 @@ export function PixelStudio({
             <button
               type="button"
               onClick={onReturnToBoard}
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
             >
               <Layers className="h-3.5 w-3.5" />
               Ops Board
@@ -1127,12 +1158,12 @@ export function PixelStudio({
 
       {/* Main Studio Floor + Seat & Artifact Inspector Drawer */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <div className="flex min-h-0 flex-1 flex-col bg-[#060708]">
+        <div className="flex min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)]">
           <div
             ref={viewportRef}
             onMouseDown={handleViewportMouseDown}
             onDoubleClick={() => setPanOffset({ x: 0, y: 0 })}
-            className={`relative flex-1 min-h-0 overflow-hidden bg-[#060708] select-none ${
+            className={`relative flex-1 min-h-0 overflow-hidden bg-[var(--bh-bg-canvas)] select-none ${
               isPanning ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           >
@@ -1167,36 +1198,60 @@ export function PixelStudio({
             </div>
 
             <div
-              className="pointer-events-none absolute bottom-2 right-3 rounded border border-[var(--bh-border-hairline)] bg-[rgba(11,12,16,0.82)] px-2 py-0.5 text-[10px] text-[var(--bh-text-muted)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="pointer-events-none absolute bottom-2 right-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-[var(--bh-text-muted)] opacity-90"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               {zoomMode === 'fit' ? 'Fit' : `${String(Math.round(effectiveZoom * 100))}%`} · Scroll to zoom · Drag to pan · Dbl-click reset
             </div>
           </div>
 
-          <div aria-label="Crew roster" className="flex shrink-0 gap-1.5 overflow-x-auto border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2">
-            {actors.map(actor => (
-              <button key={actor.agentId} type="button" aria-pressed={inspectedActor?.agentId === actor.agentId}
+          <div
+            aria-label="Crew roster"
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2"
+          >
+            {actors.map((actor) => (
+              <button
+                key={actor.agentId}
+                type="button"
+                aria-pressed={inspectedActor?.agentId === actor.agentId}
                 onClick={() => setPinnedTarget({ type: 'agent', agentId: actor.agentId })}
                 title={`${actor.displayName} · ${resolveRoleLabel(actor.agentId, actor.role)}${actor.currentCard ? ` — ${actor.currentCard.title}` : ''}`}
-                className="flex min-w-28 flex-1 items-center gap-1 rounded-md border border-transparent p-1 text-left hover:bg-white/5 aria-pressed:border-teal-500/40 aria-pressed:bg-teal-500/10">
+                className="flex min-w-28 flex-1 items-center gap-1.5 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-1.5 text-left transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] aria-pressed:border-[var(--bh-border-active)] aria-pressed:bg-[var(--bh-bg-elevated)]"
+              >
                 <CrewPortrait avatar={actor.avatar} />
                 <span className="min-w-0">
-                  <span className="block truncate text-xs font-semibold">
-                    {actor.role === 'pm' && <Crown className="mr-1 inline h-3 w-3 text-[#ffd382]" aria-label="PM" />}
+                  <span className="block truncate text-xs font-semibold text-[var(--bh-text-primary)]">
+                    {actor.role === 'pm' && (
+                      <Crown
+                        className="mr-1 inline h-3 w-3"
+                        style={{ color: 'var(--bh-state-review)' }}
+                        aria-label="PM"
+                      />
+                    )}
                     {actor.displayName}
                   </span>
-                  <span className="block truncate text-[10px] text-[var(--bh-text-secondary)]">{activity[actor.state]}</span>
+                  <span
+                    className="block truncate text-[var(--bh-text-secondary)]"
+                    style={{ fontSize: 'var(--bh-text-meta)' }}
+                  >
+                    {activity[actor.state]}
+                  </span>
                 </span>
               </button>
             ))}
             {actors.length === 0 && (
-              <span className="text-[10px] text-[var(--bh-text-muted)]">
+              <span
+                className="text-[var(--bh-text-muted)]"
+                style={{ fontSize: 'var(--bh-text-meta)' }}
+              >
                 Office idle — waiting for active PM or subagents (toggle Demo Crew to preview)
               </span>
             )}
             {reducedMotion && (
-              <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--bh-text-muted)]">
+              <span
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2 py-0.5 text-[var(--bh-text-muted)]"
+                style={{ fontSize: 'var(--bh-text-meta)' }}
+              >
                 reduced-motion
               </span>
             )}
@@ -1209,8 +1264,8 @@ export function PixelStudio({
           className="flex w-full shrink-0 flex-col border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] lg:w-88 lg:border-l lg:border-t-0"
         >
           <div
-            className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5 text-[11px]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="flex items-center justify-between border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-2.5"
+            style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
           >
             <div className="flex items-center gap-2">
               <Sparkles className="h-3.5 w-3.5 text-[var(--bh-dept-art)]" />
@@ -1222,7 +1277,7 @@ export function PixelStudio({
               <button
                 type="button"
                 onClick={() => setPinnedTarget(null)}
-                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-0.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
               >
                 Pinned · Unpin
               </button>
@@ -1234,7 +1289,7 @@ export function PixelStudio({
               <>
                 {/* Live Zoomed Portrait + Identity */}
                 <div className="flex items-start gap-3.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
-                  <div className="shrink-0 overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[#0b0e14]">
+                  <div className="shrink-0 overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)]">
                     <canvas
                       ref={portraitCanvasRef}
                       width={PORTRAIT_WIDTH}
@@ -1257,7 +1312,8 @@ export function PixelStudio({
                         {inspectedActor.displayName}
                       </div>
                       <div
-                        className="truncate text-[11px] text-[var(--bh-text-secondary)]"
+                        className="truncate text-[var(--bh-text-secondary)]"
+                        style={{ fontSize: 'var(--bh-text-meta)' }}
                         title={inspectedActor.agentId}
                       >
                         {inspectedActor.displayName} · {resolveRoleLabel(inspectedActor.agentId, inspectedActor.role)}
@@ -1265,14 +1321,29 @@ export function PixelStudio({
                     </div>
 
                     <div className="text-xs text-[var(--bh-text-secondary)]">
-                      {inspectedActor.role === 'pm' && <Crown size={12} className="mr-1 inline text-[#ffd382]" />}
+                      {inspectedActor.role === 'pm' && (
+                        <Crown
+                          size={12}
+                          className="mr-1 inline"
+                          style={{ color: 'var(--bh-state-review)' }}
+                        />
+                      )}
                       {crewRole(inspectedActor)}{inspectedActor.harness && ' · ' + inspectedActor.harness}
                     </div>
-                    <div className="text-xs text-teal-300">{activity[inspectedActor.state]}</div>
+                    <div
+                      className="text-xs font-medium"
+                      style={{ color: 'var(--bh-state-todo)' }}
+                    >
+                      {activity[inspectedActor.state]}
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button type="button" onClick={() => setEditing(inspectedActor)}
-                        className="text-xs text-[var(--bh-text-secondary)] hover:underline">
-                        <Pencil size={11} className="mr-1 inline" />Customize
+                      <button
+                        type="button"
+                        onClick={() => setEditing(inspectedActor)}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2 py-0.5 text-xs text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+                      >
+                        <Pencil size={11} className="shrink-0" />
+                        Customize
                       </button>
                       {onRetireAgent && isRetirableIdleActor(inspectedActor) && (
                         <button
@@ -1280,8 +1351,14 @@ export function PixelStudio({
                           disabled={retiringAgentId === inspectedActor.agentId || retiringIdle}
                           onClick={() => void handleRetireInspectedAgent()}
                           title="Send this idle agent home (mark offline)"
-                          className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-2 py-0.5 text-[11px] text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-45"
-                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                          className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors hover:bg-[var(--bh-surface-hover)] disabled:opacity-45"
+                          style={{
+                            fontFamily: 'var(--bh-font-mono)',
+                            borderColor:
+                              'color-mix(in srgb, var(--bh-state-blocked) 48%, var(--bh-border-hairline))',
+                            backgroundColor: 'var(--bh-priority-p0-bg)',
+                            color: 'var(--bh-state-blocked)',
+                          }}
                         >
                           <LogOut className="h-3 w-3" />
                           {retiringAgentId === inspectedActor.agentId ? 'Sending…' : 'Send Home'}
@@ -1294,8 +1371,8 @@ export function PixelStudio({
                 {/* Active Card Title + Repo/Branch */}
                 <div className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3">
                   <div
-                    className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    className="flex items-center justify-between uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                   >
                     <span>Active Card</span>
                     {inspectedActor.currentCard && (
@@ -1307,7 +1384,7 @@ export function PixelStudio({
 
                   {inspectedActor.currentCard ? (
                     <>
-                      <div className="text-xs font-medium leading-snug text-[var(--bh-text-primary)]">
+                      <div className="text-xs font-medium leading-snug text-[var(--bh-text-primary)] [overflow-wrap:break-word]">
                         {inspectedActor.currentCard.title}
                       </div>
 
@@ -1333,7 +1410,7 @@ export function PixelStudio({
                               onSelectCardId(cardId);
                             }
                           }}
-                          className="mt-1 w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-text-muted)] hover:text-[var(--bh-text-primary)]"
+                          className="mt-1 w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
                           style={{ fontFamily: 'var(--bh-font-mono)' }}
                         >
                           Open Card Details
@@ -1357,7 +1434,10 @@ export function PixelStudio({
                   className="space-y-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3 text-xs"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
-                  <div className="text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                  <div
+                    className="uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    style={{ fontSize: 'var(--bh-text-meta)' }}
+                  >
                     Lease Countdown
                   </div>
                   {inspectedActor.activeLease && leaseCountdown ? (
@@ -1365,13 +1445,18 @@ export function PixelStudio({
                       <span
                         className="inline-flex items-center gap-1.5 font-medium tabular-nums"
                         style={{
-                          color: leaseCountdown.urgent ? '#e07a63' : '#2bb3a3',
+                          color: leaseCountdown.urgent
+                            ? 'var(--bh-state-blocked)'
+                            : 'var(--bh-state-todo)',
                         }}
                       >
                         <Clock className="h-3.5 w-3.5" />
                         {leaseCountdown.expired ? 'EXPIRED' : `TTL ${leaseCountdown.label}`}
                       </span>
-                      <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
+                      <span
+                        className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[var(--bh-text-secondary)] tabular-nums"
+                        style={{ fontSize: 'var(--bh-text-meta)' }}
+                      >
                         fence #{String(inspectedActor.activeLease.lease_token)}
                       </span>
                     </div>
@@ -1387,7 +1472,10 @@ export function PixelStudio({
                   className="space-y-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3 text-xs"
                   style={{ fontFamily: 'var(--bh-font-mono)' }}
                 >
-                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--bh-text-muted)]">
+                  <div
+                    className="flex items-center justify-between uppercase tracking-wider text-[var(--bh-text-muted)]"
+                    style={{ fontSize: 'var(--bh-text-meta)' }}
+                  >
                     <span className="inline-flex items-center gap-1.5">
                       <FileCode2 className="h-3.5 w-3.5" />
                       Newest Artifact
@@ -1405,7 +1493,7 @@ export function PixelStudio({
                         artifactUrl &&
                         !isPreviewMode &&
                         !brokenArtifactIds.has(newestArtifact.id) ? (
-                        <div className="overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[#060708]">
+                        <div className="overflow-hidden rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)]">
                           <img
                             src={artifactUrl}
                             alt={newestArtifact.label ?? newestArtifact.id}
@@ -1416,12 +1504,15 @@ export function PixelStudio({
                           />
                         </div>
                       ) : newestArtifact.mime_type.startsWith('image/') ? (
-                        <div className="flex flex-col items-center justify-center gap-1 rounded border border-dashed border-[var(--bh-border-hairline)] bg-[#0b0e14] px-3 py-4 text-center text-[11px] text-[var(--bh-text-secondary)]">
+                        <div className="flex flex-col items-center justify-center gap-1 rounded border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-3 py-4 text-center text-[11px] text-[var(--bh-text-secondary)]">
                           <ImageIcon className="h-5 w-5 text-[var(--bh-dept-art)]" />
-                          <span className="truncate max-w-full font-medium text-[var(--bh-text-primary)]">
+                          <span className="max-w-full truncate font-medium text-[var(--bh-text-primary)]">
                             {newestArtifact.label ?? newestArtifact.id}
                           </span>
-                          <span className="text-[10px] text-[var(--bh-text-muted)]">
+                          <span
+                            className="text-[var(--bh-text-muted)]"
+                            style={{ fontSize: 'var(--bh-text-meta)' }}
+                          >
                             {newestArtifact.mime_type} · {formatByteSize(newestArtifact.byte_size)}
                           </span>
                         </div>
@@ -1435,10 +1526,10 @@ export function PixelStudio({
                           <span>{newestArtifact.mime_type}</span>
                           <span>{formatByteSize(newestArtifact.byte_size)}</span>
                         </div>
-                        <div className="truncate text-[10px] text-[var(--bh-text-muted)]">
+                        <div className="truncate text-[var(--bh-text-muted)]" style={{ fontSize: 'var(--bh-text-meta)' }}>
                           sha256: {newestArtifact.sha256.slice(0, 12)}…
                         </div>
-                        <div className="truncate text-[10px] text-[var(--bh-text-muted)]">
+                        <div className="truncate text-[var(--bh-text-muted)]" style={{ fontSize: 'var(--bh-text-meta)' }}>
                           path: {newestArtifact.storage_path}
                         </div>
                       </div>
@@ -1464,7 +1555,12 @@ export function PixelStudio({
                 className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2 text-[11px] text-[var(--bh-text-muted)]"
                 style={{ fontFamily: 'var(--bh-font-mono)' }}
               >
-                <div className="text-[10px] uppercase tracking-wider">Station</div>
+                <div
+                  className="uppercase tracking-wider"
+                  style={{ fontSize: 'var(--bh-text-meta)' }}
+                >
+                  Station
+                </div>
                 <div className="mt-0.5 text-[var(--bh-text-secondary)]">
                   {landmarks.get(inspectedProp.id) ?? ISO_PROP_CATALOG[inspectedProp.propType].label}
                 </div>

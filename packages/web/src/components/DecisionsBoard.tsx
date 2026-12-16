@@ -106,22 +106,22 @@ const COLUMN_META: Readonly<
   proposed: {
     title: 'Proposed',
     subtitle: 'Awaiting manual approval',
-    accent: '#6fa8dc',
+    accent: 'var(--bh-state-doing)',
   },
   conflict: {
     title: 'Conflict',
     subtitle: 'Blocked by active contradiction',
-    accent: '#e07a63',
+    accent: 'var(--bh-state-blocked)',
   },
   active: {
     title: 'Active',
     subtitle: 'Compiled into AGENTS.md',
-    accent: '#2bb3a3',
+    accent: 'var(--bh-state-todo)',
   },
   drift: {
     title: 'Drift',
     subtitle: 'On-disk hash mismatch',
-    accent: '#e0a63e',
+    accent: 'var(--bh-state-review)',
   },
 };
 
@@ -235,6 +235,50 @@ export function formatRuleStatement(decision: Decision): string {
 
 function collapseInlineText(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\s+/g, ' ').trim();
+}
+
+function isContiguousCodeToken(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length >= 20 && !/\s/.test(trimmed);
+}
+
+function textsEffectivelyDuplicate(a: string, b: string): boolean {
+  const normA = collapseInlineText(a).toLowerCase();
+  const normB = collapseInlineText(b).toLowerCase();
+  if (normA.length === 0 || normB.length === 0) {
+    return false;
+  }
+  if (normA === normB) {
+    return true;
+  }
+  const stripTrailingEllipsis = (s: string) =>
+    s.endsWith('...')
+      ? s.slice(0, -3).trimEnd()
+      : s.endsWith('…')
+        ? s.slice(0, -1).trimEnd()
+        : null;
+  const prefixA = stripTrailingEllipsis(normA);
+  if (prefixA !== null && prefixA.length >= 24 && normB.startsWith(prefixA)) {
+    return true;
+  }
+  const prefixB = stripTrailingEllipsis(normB);
+  if (prefixB !== null && prefixB.length >= 24 && normA.startsWith(prefixB)) {
+    return true;
+  }
+  return false;
+}
+
+function formatRawRuleYaml(decision: Decision): string {
+  const lines = [
+    `scope: ${decision.scope}${decision.scope_target ? `:${decision.scope_target}` : ''}`,
+    `rule_kind: ${decision.rule_kind}`,
+    `rule_key: ${decision.rule_key}`,
+    `rule_value: ${JSON.stringify(decision.rule_value)}`,
+  ];
+  if (decision.source_hash) {
+    lines.push(`source_hash: ${decision.source_hash}`);
+  }
+  return lines.join('\n');
 }
 
 function compareStrings(a: string, b: string): number {
@@ -555,22 +599,22 @@ function getSeverityColors(severity: BudgetSeverity): {
 } {
   if (severity === 'exceeded') {
     return {
-      stroke: '#e07a63',
-      bg: 'rgba(224, 122, 99, 0.14)',
-      border: 'rgba(224, 122, 99, 0.45)',
+      stroke: 'var(--bh-state-blocked)',
+      bg: 'color-mix(in srgb, var(--bh-state-blocked) 14%, var(--bh-bg-surface))',
+      border: 'color-mix(in srgb, var(--bh-state-blocked) 48%, var(--bh-border-hairline))',
     };
   }
   if (severity === 'warning') {
     return {
-      stroke: '#e0a63e',
-      bg: 'rgba(224, 166, 62, 0.14)',
-      border: 'rgba(224, 166, 62, 0.45)',
+      stroke: 'var(--bh-state-review)',
+      bg: 'color-mix(in srgb, var(--bh-state-review) 14%, var(--bh-bg-surface))',
+      border: 'color-mix(in srgb, var(--bh-state-review) 48%, var(--bh-border-hairline))',
     };
   }
   return {
-    stroke: '#2bb3a3',
-    bg: 'rgba(43, 179, 163, 0.12)',
-    border: 'rgba(43, 179, 163, 0.35)',
+    stroke: 'var(--bh-state-todo)',
+    bg: 'color-mix(in srgb, var(--bh-state-todo) 12%, var(--bh-bg-surface))',
+    border: 'color-mix(in srgb, var(--bh-state-todo) 38%, var(--bh-border-hairline))',
   };
 }
 
@@ -933,144 +977,60 @@ export function DecisionsBoard({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
       <header className="border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h1
-                  className="text-sm font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
-                  style={{ fontFamily: 'var(--bh-font-display)' }}
-                >
-                  Decisions Governance
-                </h1>
-                <span
-                  className="rounded border px-1.5 py-0.5 text-[10px] uppercase"
-                  style={{
-                    fontFamily: 'var(--bh-font-mono)',
-                    borderColor:
-                      connectionState === 'live'
-                        ? 'rgba(43, 179, 163, 0.4)'
-                        : 'var(--bh-border-hairline)',
-                    backgroundColor:
-                      connectionState === 'live'
-                        ? 'rgba(43, 179, 163, 0.12)'
-                        : 'var(--bh-bg-elevated)',
-                    color:
-                      connectionState === 'live'
-                        ? '#2bb3a3'
-                        : 'var(--bh-text-muted)',
-                  }}
-                >
-                  {connectionState === 'live' ? 'LIVE API' : 'OFFLINE PREVIEW'}
-                </span>
-                {retiredCount > 0 && (
-                  <span
-                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] tabular-nums"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
-                  >
-                    {String(retiredCount)} retired
-                  </span>
-                )}
-              </div>
-              <p
-                className="mt-0.5 text-[11px] text-[var(--bh-text-muted)]"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                className="text-sm font-semibold uppercase tracking-wider text-[var(--bh-text-primary)]"
+                style={{ fontFamily: 'var(--bh-font-display)' }}
               >
-                Manual policy approval · conflict trapping · 32 KiB Codex budget
-              </p>
-            </div>
-
-            <div
-              className="flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5 text-[10px]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
-              role="group"
-              aria-label="Filter decisions by scope"
-            >
-              {(['all', 'global', 'repo', 'department', 'model'] as const).map(
-                (scope) => (
-                  <button
-                    key={scope}
-                    type="button"
-                    onClick={() => setScopeFilter(scope)}
-                    className={`rounded px-2 py-1 uppercase transition-colors ${
-                      scopeFilter === scope
-                        ? 'bg-[var(--bh-bg-elevated)] text-[var(--bh-text-primary)]'
-                        : 'text-[var(--bh-text-muted)] hover:text-[var(--bh-text-secondary)]'
-                    }`}
-                  >
-                    {scope}
-                  </button>
-                ),
+                Decisions Governance
+              </h1>
+              <span
+                className="rounded border px-1.5 py-0.5 uppercase"
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  fontSize: 'var(--bh-text-meta)',
+                  borderColor:
+                    connectionState === 'live'
+                      ? 'color-mix(in srgb, var(--bh-state-todo) 45%, var(--bh-border-hairline))'
+                      : 'var(--bh-border-hairline)',
+                  backgroundColor:
+                    connectionState === 'live'
+                      ? 'color-mix(in srgb, var(--bh-state-todo) 14%, var(--bh-bg-surface))'
+                      : 'var(--bh-bg-elevated)',
+                  color:
+                    connectionState === 'live'
+                      ? 'var(--bh-state-todo)'
+                      : 'var(--bh-text-muted)',
+                }}
+              >
+                {connectionState === 'live' ? 'LIVE API' : 'OFFLINE PREVIEW'}
+              </span>
+              {retiredCount > 0 && (
+                <span
+                  className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1.5 py-0.5 text-[var(--bh-text-muted)] tabular-nums"
+                  style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+                >
+                  {String(retiredCount)} retired
+                </span>
               )}
             </div>
+            <p
+              className="mt-0.5 text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+            >
+              Manual policy approval · conflict trapping · 32 KiB Codex budget
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div
-              className="min-w-[260px] rounded border px-3 py-2"
-              style={{
-                borderColor: severityColors.border,
-                backgroundColor: 'var(--bh-bg-canvas)',
-              }}
-              data-budget-severity={budgetMetrics.severity}
-            >
-              <div
-                className="flex items-center justify-between gap-3 text-[10px]"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
-              >
-                <span className="font-medium uppercase tracking-wider text-[var(--bh-text-secondary)]">
-                  Codex Budget
-                </span>
-                <span
-                  className="font-medium tabular-nums"
-                  style={{ color: severityColors.stroke }}
-                >
-                  {budgetMetrics.formattedUsed} / {budgetMetrics.formattedBudget} (
-                  {budgetMetrics.percentUsed.toFixed(1)}%)
-                </span>
-              </div>
-
-              <div
-                className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
-                role="progressbar"
-                aria-label="Codex AGENTS.md byte budget"
-                aria-valuemin={0}
-                aria-valuemax={budgetMetrics.budgetBytes}
-                aria-valuenow={budgetMetrics.bytesUsed}
-              >
-                <div
-                  className="h-full transition-all duration-300"
-                  style={{
-                    width: `${String(budgetMetrics.barPercent)}%`,
-                    backgroundColor: severityColors.stroke,
-                  }}
-                />
-              </div>
-
-              {budgetMetrics.severity !== 'nominal' && (
-                <div
-                  className="mt-1.5 flex items-center gap-1.5 text-[10px]"
-                  style={{
-                    fontFamily: 'var(--bh-font-mono)',
-                    color: severityColors.stroke,
-                  }}
-                >
-                  <AlertTriangle className="h-3 w-3 shrink-0" />
-                  <span>
-                    {budgetMetrics.severity === 'exceeded'
-                      ? 'Budget exceeded (>100%): AGENTS.md compile blocked'
-                      : 'Approaching 32 KiB cap (>85%): retire stale rules'}
-                  </span>
-                </div>
-              )}
-            </div>
-
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setDrawerOpen((prev) => !prev)}
               aria-expanded={drawerOpen}
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-2 text-[11px] font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-dept-core)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)]"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               <FileCode2 className="h-3.5 w-3.5 text-[var(--bh-dept-core)]" />
               <span>AGENTS.md Preview</span>
@@ -1086,14 +1046,104 @@ export function DecisionsBoard({
               onClick={() => void fetchDecisions()}
               disabled={loading}
               title="Refresh decisions"
-              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-2 text-[11px] text-[var(--bh-text-secondary)] transition-colors hover:text-[var(--bh-text-primary)] disabled:opacity-50"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-2.5 py-1.5 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)] disabled:opacity-50"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
               />
               <span>Sync</span>
             </button>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--bh-border-hairline)] pt-2.5">
+          <div
+            className="inline-flex flex-wrap items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-0.5"
+            style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+            role="group"
+            aria-label="Filter decisions by scope"
+          >
+            {(['all', 'global', 'repo', 'department', 'model'] as const).map(
+              (scope) => {
+                const isSelected = scopeFilter === scope;
+                return (
+                  <button
+                    key={scope}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setScopeFilter(scope)}
+                    className={`whitespace-nowrap rounded px-2.5 py-1 uppercase transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--bh-bg-elevated)] font-medium text-[var(--bh-text-primary)] ring-1 ring-[var(--bh-border-strong)]'
+                        : 'text-[var(--bh-text-muted)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-secondary)]'
+                    }`}
+                  >
+                    {scope}
+                  </button>
+                );
+              },
+            )}
+          </div>
+
+          <div
+            className="min-w-[260px] flex-1 sm:max-w-sm rounded border px-3 py-2"
+            style={{
+              borderColor: severityColors.border,
+              backgroundColor: 'var(--bh-bg-canvas)',
+            }}
+            data-budget-severity={budgetMetrics.severity}
+          >
+            <div
+              className="flex items-center justify-between gap-3"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
+            >
+              <span className="shrink-0 font-medium uppercase tracking-wider text-[var(--bh-text-secondary)]">
+                Codex Budget
+              </span>
+              <span
+                className="font-medium tabular-nums"
+                style={{ color: severityColors.stroke }}
+              >
+                {budgetMetrics.formattedUsed} / {budgetMetrics.formattedBudget} (
+                {budgetMetrics.percentUsed.toFixed(1)}%)
+              </span>
+            </div>
+
+            <div
+              className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bh-bg-elevated)]"
+              role="progressbar"
+              aria-label="Codex AGENTS.md byte budget"
+              aria-valuemin={0}
+              aria-valuemax={budgetMetrics.budgetBytes}
+              aria-valuenow={budgetMetrics.bytesUsed}
+            >
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${String(budgetMetrics.barPercent)}%`,
+                  backgroundColor: severityColors.stroke,
+                }}
+              />
+            </div>
+
+            {budgetMetrics.severity !== 'nominal' && (
+              <div
+                className="mt-1.5 flex items-center gap-1.5"
+                style={{
+                  fontFamily: 'var(--bh-font-mono)',
+                  fontSize: 'var(--bh-text-meta)',
+                  color: severityColors.stroke,
+                }}
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span>
+                  {budgetMetrics.severity === 'exceeded'
+                    ? 'Budget exceeded (>100%): AGENTS.md compile blocked'
+                    : 'Approaching 32 KiB cap (>85%): retire stale rules'}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1109,12 +1159,12 @@ export function DecisionsBoard({
             style={{
               borderColor:
                 pendingCounts.conflict > 0
-                  ? 'rgba(224, 82, 82, 0.55)'
-                  : 'rgba(224, 166, 62, 0.5)',
+                  ? 'color-mix(in srgb, var(--bh-priority-p0) 55%, var(--bh-border-hairline))'
+                  : 'color-mix(in srgb, var(--bh-priority-p1) 50%, var(--bh-border-hairline))',
               backgroundColor:
                 pendingCounts.conflict > 0
-                  ? 'rgba(224, 82, 82, 0.1)'
-                  : 'rgba(224, 166, 62, 0.1)',
+                  ? 'var(--bh-priority-p0-bg)'
+                  : 'var(--bh-priority-p1-bg)',
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1123,7 +1173,10 @@ export function DecisionsBoard({
                   className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide"
                   style={{
                     fontFamily: 'var(--bh-font-display)',
-                    color: pendingCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                    color:
+                      pendingCounts.conflict > 0
+                        ? 'var(--bh-priority-p0)'
+                        : 'var(--bh-priority-p1)',
                   }}
                 >
                   {pendingCounts.conflict > 0 ? (
@@ -1134,23 +1187,27 @@ export function DecisionsBoard({
                   Pre-Work Governance Gate
                 </span>
                 <span
-                  className="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tabular-nums"
+                  className="rounded border px-1.5 py-0.5 font-medium uppercase tabular-nums"
                   style={{
                     fontFamily: 'var(--bh-font-mono)',
+                    fontSize: 'var(--bh-text-meta)',
                     borderColor:
                       pendingCounts.conflict > 0
-                        ? 'rgba(224, 82, 82, 0.45)'
-                        : 'rgba(224, 166, 62, 0.45)',
+                        ? 'color-mix(in srgb, var(--bh-priority-p0) 45%, var(--bh-border-hairline))'
+                        : 'color-mix(in srgb, var(--bh-priority-p1) 45%, var(--bh-border-hairline))',
                     backgroundColor: 'var(--bh-bg-canvas)',
-                    color: pendingCounts.conflict > 0 ? '#e05252' : '#e0a63e',
+                    color:
+                      pendingCounts.conflict > 0
+                        ? 'var(--bh-priority-p0)'
+                        : 'var(--bh-priority-p1)',
                   }}
                 >
                   {String(pendingCounts.total)} awaiting resolution
                 </span>
                 {blockingGateDecisions.length > 0 && (
                   <span
-                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-primary)] tabular-nums"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[var(--bh-text-primary)] tabular-nums"
+                    style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
                   >
                     {String(blockingGateDecisions.length)} global/repo blocker
                     {blockingGateDecisions.length === 1 ? '' : 's'}
@@ -1159,8 +1216,14 @@ export function DecisionsBoard({
                 {newlyArrivedPendingCount > 0 && (
                   <span
                     data-sse-arrival-badge="true"
-                    className="inline-flex items-center gap-1 rounded border border-[rgba(111,168,220,0.55)] bg-[rgba(111,168,220,0.16)] px-1.5 py-0.5 text-[10px] font-medium text-[#6fa8dc] tabular-nums"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-medium tabular-nums"
+                    style={{
+                      fontFamily: 'var(--bh-font-mono)',
+                      fontSize: 'var(--bh-text-meta)',
+                      borderColor: 'color-mix(in srgb, var(--bh-state-doing) 55%, var(--bh-border-hairline))',
+                      backgroundColor: 'color-mix(in srgb, var(--bh-state-doing) 16%, var(--bh-bg-surface))',
+                      color: 'var(--bh-state-doing)',
+                    }}
                   >
                     +{String(newlyArrivedPendingCount)} live SSE update
                   </span>
@@ -1168,16 +1231,16 @@ export function DecisionsBoard({
               </div>
 
               <div
-                className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--bh-text-secondary)] tabular-nums"
-                style={{ fontFamily: 'var(--bh-font-mono)' }}
+                className="flex flex-wrap items-center gap-2 text-[var(--bh-text-secondary)] tabular-nums"
+                style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
               >
                 {pendingCounts.conflict > 0 && (
-                  <span className="text-[#e05252]">
+                  <span style={{ color: 'var(--bh-priority-p0)' }}>
                     {String(pendingCounts.conflict)} conflict
                   </span>
                 )}
                 {pendingCounts.proposed > 0 && (
-                  <span className="text-[#e0a63e]">
+                  <span style={{ color: 'var(--bh-priority-p1)' }}>
                     {String(pendingCounts.proposed)} proposed
                   </span>
                 )}
@@ -1185,8 +1248,8 @@ export function DecisionsBoard({
             </div>
 
             <p
-              className="mt-1 text-[11px] text-[var(--bh-text-secondary)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="mt-1 text-[var(--bh-text-secondary)]"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               Unresolved <code className="text-[var(--bh-text-primary)]">global</code>{' '}
               or matching-<code className="text-[var(--bh-text-primary)]">repo</code>{' '}
@@ -1200,8 +1263,13 @@ export function DecisionsBoard({
         {actionError && (
           <div
             role="alert"
-            className="mt-3 flex items-center justify-between gap-2 rounded border border-[rgba(224,122,99,0.5)] bg-[rgba(224,122,99,0.12)] px-3 py-2 text-xs text-[#e07a63]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="mt-3 flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+            style={{
+              fontFamily: 'var(--bh-font-mono)',
+              borderColor: 'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p0-bg)',
+              color: 'var(--bh-state-blocked)',
+            }}
           >
             <div className="flex items-center gap-2">
               <AlertOctagon className="h-3.5 w-3.5 shrink-0" />
@@ -1210,7 +1278,8 @@ export function DecisionsBoard({
             <button
               type="button"
               onClick={() => setActionError(null)}
-              className="text-[10px] uppercase underline hover:opacity-80"
+              className="uppercase underline hover:opacity-80"
+              style={{ fontSize: 'var(--bh-text-meta)' }}
             >
               Dismiss
             </button>
@@ -1223,8 +1292,8 @@ export function DecisionsBoard({
             className="mt-3 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] p-3"
           >
             <div
-              className="mb-2 flex items-center justify-between gap-2 text-[10px] text-[var(--bh-text-muted)]"
-              style={{ fontFamily: 'var(--bh-font-mono)' }}
+              className="mb-2 flex items-center justify-between gap-2 text-[var(--bh-text-muted)]"
+              style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
             >
               <span className="uppercase tracking-wider text-[var(--bh-text-secondary)]">
                 Compiled AGENTS.md Preview ({String(columns.active.length)} active rules)
@@ -1234,7 +1303,7 @@ export function DecisionsBoard({
               </span>
             </div>
             <pre
-              className="max-h-56 overflow-auto rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 text-[11px] leading-relaxed text-[var(--bh-text-secondary)]"
+              className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 text-xs leading-relaxed text-[var(--bh-text-secondary)] [overflow-wrap:anywhere]"
               style={{ fontFamily: 'var(--bh-font-mono)' }}
             >
               {compiledPreview.markdown}
@@ -1364,15 +1433,70 @@ function DecisionCard({
   onApprove: () => void;
   onRetire: () => void;
 }) {
+  const [ruleExpanded, setRuleExpanded] = useState(false);
+
   const stale = isDecisionStale(decision, nowMs);
   const isConflict = decision.status === 'conflict';
   const isDrift = decision.rule_kind === 'policy_drift';
   const isApproved = decision.status === 'active';
 
+  const trimmedRuleValue = decision.rule_value.trim();
+  const trimmedRationale = decision.rationale.trim();
+  const valueDuplicatesTitle = textsEffectivelyDuplicate(
+    trimmedRuleValue,
+    decision.title,
+  );
+  const valueDuplicatesRationale = textsEffectivelyDuplicate(
+    trimmedRuleValue,
+    trimmedRationale,
+  );
+  const rationaleDuplicatesTitle = textsEffectivelyDuplicate(
+    trimmedRationale,
+    decision.title,
+  );
+  const valueIsCodeToken = isContiguousCodeToken(trimmedRuleValue);
+  const isVerboseOrHashValue =
+    trimmedRuleValue.length > 48 ||
+    trimmedRuleValue.includes('\n') ||
+    valueIsCodeToken;
+  const showInlineRuleValue =
+    trimmedRuleValue.length > 0 &&
+    !valueDuplicatesTitle &&
+    !valueDuplicatesRationale &&
+    !isVerboseOrHashValue;
+  const showInlineRationale =
+    trimmedRationale.length > 0 && !rationaleDuplicatesTitle;
+  const rawYamlPayload = formatRawRuleYaml(decision);
+
   const departmentProp =
     decision.scope === 'department' && decision.scope_target
       ? decision.scope_target
       : 'core';
+
+  const actorAccentColor =
+    decision.proposed_by_actor_type === 'agent'
+      ? 'var(--bh-state-doing)'
+      : decision.proposed_by_actor_type === 'user'
+        ? 'var(--bh-state-todo)'
+        : 'var(--bh-state-review)';
+
+  const cardBorderStyle = isNewlyArrived
+    ? {
+        borderColor: 'var(--bh-border-active)',
+        boxShadow:
+          '0 0 0 1px color-mix(in srgb, var(--bh-border-active) 50%, transparent)',
+      }
+    : isConflict
+      ? {
+          borderColor:
+            'color-mix(in srgb, var(--bh-state-blocked) 50%, var(--bh-border-hairline))',
+        }
+      : isDrift
+        ? {
+            borderColor:
+              'color-mix(in srgb, var(--bh-state-review) 50%, var(--bh-border-hairline))',
+          }
+        : undefined;
 
   return (
     <article
@@ -1380,15 +1504,8 @@ function DecisionCard({
       data-decision-id={decision.id}
       data-decision-status={decision.status}
       data-newly-arrived={isNewlyArrived ? 'true' : undefined}
-      className={`rounded border bg-[var(--bh-bg-elevated)] transition-all duration-300 ${
-        isNewlyArrived
-          ? 'border-[#6fa8dc] ring-1 ring-[rgba(111,168,220,0.45)]'
-          : isConflict
-            ? 'border-[rgba(224,122,99,0.5)]'
-            : isDrift
-              ? 'border-[rgba(224,166,62,0.45)]'
-              : 'border-[var(--bh-border-hairline)]'
-      }`}
+      className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] transition-all duration-300"
+      style={cardBorderStyle}
     >
       <DitherTransition
         trigger={isApproved ? 'decision_approved' : null}
@@ -1404,42 +1521,41 @@ function DecisionCard({
         className="rounded p-3"
       >
         <div
-          className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]"
-          style={{ fontFamily: 'var(--bh-font-mono)' }}
+          className="flex flex-wrap items-center justify-between gap-1.5"
+          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
         >
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="font-medium text-[var(--bh-text-secondary)]">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="font-medium text-[var(--bh-text-secondary)] [overflow-wrap:anywhere]">
               {decision.id}
             </span>
             <span className="text-[var(--bh-text-muted)] tabular-nums">
               v{String(decision.version)}
             </span>
-            <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[9px] uppercase text-[var(--bh-text-secondary)]">
+            <span className="rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--bh-text-secondary)]">
               {decision.scope}
               {decision.scope_target ? `:${decision.scope_target}` : ''}
             </span>
             {isNewlyArrived && (
-              <span className="rounded border border-[rgba(111,168,220,0.5)] bg-[rgba(111,168,220,0.16)] px-1 py-0.5 text-[9px] font-semibold uppercase text-[#6fa8dc]">
+              <span
+                className="rounded border px-1 py-0.5 text-[10px] font-semibold uppercase"
+                style={{
+                  borderColor:
+                    'color-mix(in srgb, var(--bh-state-doing) 50%, var(--bh-border-hairline))',
+                  backgroundColor:
+                    'color-mix(in srgb, var(--bh-state-doing) 16%, var(--bh-bg-surface))',
+                  color: 'var(--bh-state-doing)',
+                }}
+              >
                 New
               </span>
             )}
           </div>
 
           <span
-            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] uppercase"
+            className="inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] uppercase"
             style={{
-              borderColor:
-                decision.proposed_by_actor_type === 'agent'
-                  ? 'rgba(111, 168, 220, 0.4)'
-                  : decision.proposed_by_actor_type === 'user'
-                    ? 'rgba(43, 179, 163, 0.4)'
-                    : 'rgba(224, 166, 62, 0.4)',
-              color:
-                decision.proposed_by_actor_type === 'agent'
-                  ? '#6fa8dc'
-                  : decision.proposed_by_actor_type === 'user'
-                    ? '#2bb3a3'
-                    : '#e0a63e',
+              borderColor: `color-mix(in srgb, ${actorAccentColor} 45%, var(--bh-border-hairline))`,
+              color: actorAccentColor,
               backgroundColor: 'var(--bh-bg-canvas)',
             }}
             title={`Proposed by ${decision.proposed_by_actor_type}: ${decision.proposed_by_actor_id}`}
@@ -1453,49 +1569,101 @@ function DecisionCard({
           </span>
         </div>
 
-        <h3 className="mt-2 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)]">
+        <h3 className="mt-2 min-w-0 text-[13px] font-medium leading-snug text-[var(--bh-text-primary)] [overflow-wrap:break-word]">
           {decision.title}
         </h3>
 
         <div
-          className="mt-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1.5 text-[10px]"
-          style={{ fontFamily: 'var(--bh-font-mono)' }}
+          className="mt-2 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2.5 py-1.5"
+          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
         >
-          <div className="flex flex-wrap items-center gap-1 text-[var(--bh-text-secondary)]">
-            <span className="text-[#6fa8dc]">{decision.rule_kind}</span>
-            <span className="text-[var(--bh-text-primary)]">{decision.rule_key}</span>
-            <span className="text-[var(--bh-text-muted)]">=</span>
-            <span className="break-all text-[#2bb3a3]">{decision.rule_value}</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[var(--bh-text-secondary)]">
+              <span
+                className="font-medium"
+                style={{ color: 'var(--bh-state-doing)' }}
+              >
+                {decision.rule_kind}
+              </span>
+              <span
+                className={`text-[var(--bh-text-primary)] ${
+                  isContiguousCodeToken(decision.rule_key)
+                    ? '[overflow-wrap:anywhere]'
+                    : '[overflow-wrap:break-word]'
+                }`}
+              >
+                {decision.rule_key}
+              </span>
+              {showInlineRuleValue && (
+                <>
+                  <span className="text-[var(--bh-text-muted)]">=</span>
+                  <span
+                    className="font-medium [overflow-wrap:break-word]"
+                    style={{ color: 'var(--bh-state-todo)' }}
+                  >
+                    {trimmedRuleValue}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setRuleExpanded((prev) => !prev)}
+              aria-expanded={ruleExpanded}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--bh-text-muted)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]"
+            >
+              {ruleExpanded ? (
+                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>{ruleExpanded ? 'Hide rule' : 'Raw rule'}</span>
+            </button>
           </div>
-          <div className="mt-1 truncate text-[9px] text-[var(--bh-text-muted)]">
-            {formatRuleStatement(decision)}
-          </div>
+
+          {ruleExpanded && (
+            <div className="mt-2 space-y-1.5 border-t border-[var(--bh-border-hairline)] pt-2">
+              <div className="text-[11px] leading-relaxed text-[var(--bh-text-muted)] [overflow-wrap:break-word]">
+                {formatRuleStatement(decision)}
+              </div>
+              <pre
+                className={`max-h-36 overflow-auto whitespace-pre-wrap rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-2 text-[11px] leading-relaxed text-[var(--bh-text-secondary)] ${
+                  valueIsCodeToken
+                    ? '[overflow-wrap:anywhere]'
+                    : '[overflow-wrap:break-word]'
+                }`}
+              >
+                {rawYamlPayload}
+              </pre>
+            </div>
+          )}
         </div>
 
-        {decision.rationale.trim().length > 0 && (
-          <div className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--bh-text-secondary)]">
+        {showInlineRationale && (
+          <div className="mt-2 min-w-0 text-xs leading-relaxed text-[var(--bh-text-secondary)] [overflow-wrap:break-word]">
             <MarkdownView content={decision.rationale} compact />
           </div>
         )}
 
         {(stale || decision.review_after !== null) && (
           <div
-            className="mt-2 flex items-center justify-between gap-2 text-[10px]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="mt-2 flex items-center justify-between gap-2"
+            style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
           >
             <span
               className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums"
               style={{
                 borderColor: stale
-                  ? 'rgba(224, 166, 62, 0.5)'
+                  ? 'color-mix(in srgb, var(--bh-state-review) 50%, var(--bh-border-hairline))'
                   : 'var(--bh-border-hairline)',
                 backgroundColor: stale
-                  ? 'rgba(224, 166, 62, 0.14)'
+                  ? 'var(--bh-priority-p1-bg)'
                   : 'var(--bh-bg-canvas)',
-                color: stale ? '#e0a63e' : 'var(--bh-text-muted)',
+                color: stale ? 'var(--bh-state-review)' : 'var(--bh-text-muted)',
               }}
             >
-              <Clock className="h-2.5 w-2.5" />
+              <Clock className="h-2.5 w-2.5 shrink-0" />
               {stale
                 ? `STALE · review_after ${formatShortDate(decision.review_after)}`
                 : `review ${formatShortDate(decision.review_after)}`}
@@ -1505,24 +1673,42 @@ function DecisionCard({
 
         {isConflict && (
           <div
-            className="mt-2.5 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] p-2 text-[10px] text-[#e07a63]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="mt-2.5 rounded border p-2"
+            style={{
+              fontFamily: 'var(--bh-font-mono)',
+              fontSize: 'var(--bh-text-meta)',
+              borderColor:
+                'color-mix(in srgb, var(--bh-state-blocked) 48%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p0-bg)',
+              color: 'var(--bh-state-blocked)',
+            }}
           >
-            <div className="flex items-center justify-between gap-2 font-semibold uppercase">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold uppercase">
               <span className="inline-flex items-center gap-1">
-                <ShieldAlert className="h-3 w-3" />
+                <ShieldAlert className="h-3 w-3 shrink-0" />
                 Blocking Conflict
               </span>
-              <span className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.45)] px-1 py-0.5 text-[9px]">
-                <Lock className="h-2.5 w-2.5" />
+              <span
+                className="inline-flex items-center gap-1 rounded border px-1 py-0.5 text-[10px]"
+                style={{
+                  borderColor:
+                    'color-mix(in srgb, var(--bh-state-blocked) 48%, var(--bh-border-hairline))',
+                }}
+              >
+                <Lock className="h-2.5 w-2.5 shrink-0" />
                 Approval Locked
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-[var(--bh-text-primary)]">
-              <GitCompare className="h-3 w-3 shrink-0 text-[#e07a63]" />
-              <span>
+            <div className="mt-1 flex items-start gap-1.5 text-[var(--bh-text-primary)] [overflow-wrap:break-word]">
+              <GitCompare
+                className="mt-0.5 h-3 w-3 shrink-0"
+                style={{ color: 'var(--bh-state-blocked)' }}
+              />
+              <span className="min-w-0">
                 Conflicts with:{' '}
-                <strong>{decision.conflicts_with_id ?? 'active rule'}</strong>
+                <strong className="[overflow-wrap:anywhere]">
+                  {decision.conflicts_with_id ?? 'active rule'}
+                </strong>
                 {conflictingDecision ? ` (${conflictingDecision.title})` : ''}
               </span>
             </div>
@@ -1531,19 +1717,26 @@ function DecisionCard({
 
         {isDrift && (
           <div
-            className="mt-2.5 rounded border border-[rgba(224,166,62,0.45)] bg-[rgba(224,166,62,0.12)] p-2 text-[10px] text-[#e0a63e]"
-            style={{ fontFamily: 'var(--bh-font-mono)' }}
+            className="mt-2.5 rounded border p-2"
+            style={{
+              fontFamily: 'var(--bh-font-mono)',
+              fontSize: 'var(--bh-text-meta)',
+              borderColor:
+                'color-mix(in srgb, var(--bh-state-review) 48%, var(--bh-border-hairline))',
+              backgroundColor: 'var(--bh-priority-p1-bg)',
+              color: 'var(--bh-state-review)',
+            }}
           >
-            <div className="flex items-center justify-between gap-2 font-semibold uppercase">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold uppercase">
               <span className="inline-flex items-center gap-1">
-                <FileWarning className="h-3 w-3" />
+                <FileWarning className="h-3 w-3 shrink-0" />
                 On-Disk Hash Mismatch
               </span>
-              <span>{decision.rule_key}</span>
+              <span className="[overflow-wrap:anywhere]">{decision.rule_key}</span>
             </div>
             <div className="mt-1 text-[var(--bh-text-secondary)]">
               Disk SHA-256:{' '}
-              <code className="text-[var(--bh-text-primary)]">
+              <code className="text-[var(--bh-text-primary)] [overflow-wrap:anywhere]">
                 {truncateHash(decision.source_hash ?? decision.rule_value)}
               </code>
             </div>
@@ -1551,13 +1744,35 @@ function DecisionCard({
         )}
 
         <footer
-          className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--bh-border-hairline)] pt-2.5 text-[10px]"
-          style={{ fontFamily: 'var(--bh-font-mono)' }}
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--bh-border-hairline)] pt-2.5"
+          style={{ fontFamily: 'var(--bh-font-mono)', fontSize: 'var(--bh-text-meta)' }}
         >
-          <span className="truncate text-[var(--bh-text-muted)]">
-            {isApproved && decision.approved_by
-              ? `approved by ${decision.approved_by}`
-              : `by ${decision.proposed_by_actor_id}`}
+          <span className="min-w-0 flex-1 leading-snug text-[var(--bh-text-muted)] [overflow-wrap:break-word]">
+            {isApproved && decision.approved_by ? (
+              <>
+                approved by{' '}
+                <span className="font-medium text-[var(--bh-text-secondary)]">
+                  {decision.approved_by}
+                </span>
+                {decision.approved_at && (
+                  <span className="tabular-nums">
+                    {' '}
+                    · {formatShortDate(decision.approved_at)}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                by{' '}
+                <span className="text-[var(--bh-text-secondary)]">
+                  {decision.proposed_by_actor_id}
+                </span>
+                <span className="tabular-nums">
+                  {' '}
+                  · {formatShortDate(decision.created_at)}
+                </span>
+              </>
+            )}
           </span>
 
           {(lane === 'proposed' || lane === 'drift') &&
@@ -1566,44 +1781,56 @@ function DecisionCard({
                 type="button"
                 disabled={isMutating}
                 onClick={onApprove}
-                className="inline-flex items-center gap-1 rounded border border-[rgba(43,179,163,0.45)] bg-[rgba(43,179,163,0.14)] px-2.5 py-1 font-medium text-[#2bb3a3] transition-colors hover:bg-[rgba(43,179,163,0.22)] disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                <Check className="h-3 w-3" />
+                <Check className="h-3 w-3 shrink-0" />
                 {isMutating ? 'Approving…' : 'Approve'}
               </button>
             )}
 
           {isConflict && (
-            <div className="flex flex-col items-end gap-1">
+            <div className="flex shrink-0 flex-col items-end gap-1">
               <button
                 type="button"
                 disabled
                 aria-disabled="true"
                 title={`Blocked until conflict with ${decision.conflicts_with_id ?? 'active rule'} is resolved`}
-                className="inline-flex cursor-not-allowed items-center gap-1 rounded border border-[rgba(224,122,99,0.4)] bg-[rgba(224,122,99,0.08)] px-2.5 py-1 font-medium text-[#e07a63] opacity-65"
+                className="inline-flex cursor-not-allowed items-center gap-1 rounded border px-2.5 py-1 font-medium opacity-75"
+                style={{
+                  borderColor:
+                    'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
+                  backgroundColor: 'var(--bh-priority-p0-bg)',
+                  color: 'var(--bh-state-blocked)',
+                }}
               >
-                <Lock className="h-3 w-3" />
+                <Lock className="h-3 w-3 shrink-0" />
                 Approve Blocked
               </button>
-              <span className="text-[9px] text-[#e07a63]">
+              <span
+                className="text-[10px]"
+                style={{ color: 'var(--bh-state-blocked)' }}
+              >
                 Resolve {decision.conflicts_with_id ?? 'conflict'} first
               </span>
             </div>
           )}
 
           {isApproved && (
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[#2bb3a3]">
-                <ShieldCheck className="h-3 w-3" />
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                className="inline-flex items-center gap-1"
+                style={{ color: 'var(--bh-state-todo)' }}
+              >
+                <ShieldCheck className="h-3 w-3 shrink-0" />
                 Active
               </span>
               <button
                 type="button"
                 disabled={isMutating}
                 onClick={onRetire}
-                className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[#e07a63] hover:text-[#e07a63] disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-state-blocked)] disabled:opacity-50"
               >
-                <Trash2 className="h-3 w-3" />
+                <Trash2 className="h-3 w-3 shrink-0" />
                 {isMutating ? 'Retiring…' : 'Retire'}
               </button>
             </div>
