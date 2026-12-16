@@ -1,6 +1,6 @@
 {
   "name": "bureauhaus",
-  "version": "0.15.0-dev",
+  "version": "0.16.0-dev",
   "private": true,
   "description": "Local-first, passive, pull-based control plane for multi-vendor coding agents.",
   "license": "Apache-2.0",

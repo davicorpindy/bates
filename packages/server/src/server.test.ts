@@ -1761,6 +1761,212 @@ describe('@bureauhaus/server', () => {
 
       await sqliteStore.close();
     });
+
+    it('supports GET /api/agents?include_offline, POST /api/agents/:id/offline, POST /api/agents/retire-idle, and background idle sweeps', async () => {
+      const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bureauhaus-agents-http-'));
+      tempDirs.push(artifactsDir);
+      let currentTime = new Date('2026-12-16T14:00:00.000Z');
+      const sqliteStore = new SqliteStore(':memory:', {
+        now: () => currentTime,
+        subagentIdleTtlSeconds: 600,
+      });
+      const srv = createBureauhausServer({
+        store: sqliteStore,
+        artifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        keepaliveIntervalMs: 50,
+        walPollIntervalMs: 0,
+        leaseSweepIntervalMs: 0,
+      });
+      servers.push(srv);
+      const addr = await srv.start();
+      const baseUrl = addr.url;
+      const token = srv.getToken();
+
+      const userActor: ActorContext = { actor_type: 'user', actor_id: 'operator-1' };
+      await sqliteStore.createCard(
+        { id: 'c_agent_active', title: 'Active card', column: 'ready' },
+        userActor,
+      );
+      await sqliteStore.claimCard(
+        { card_id: 'c_agent_active', agent_id: 'agent-working', session_id: 'sess_w' },
+        { actor_type: 'agent', actor_id: 'agent-working', session_id: 'sess_w' },
+      );
+      await sqliteStore.upsertAgent(
+        {
+          id: 'agent-idle-1',
+          display_name: 'Idle One',
+          avatar_seed: 'agent-idle-1',
+          status: 'idle',
+          role: 'subagent',
+          last_seen_at: '2026-12-16T13:59:00.000Z',
+        },
+        userActor,
+      );
+      await sqliteStore.upsertAgent(
+        {
+          id: 'agent-idle-2',
+          display_name: 'Idle Two',
+          avatar_seed: 'agent-idle-2',
+          status: 'idle',
+          role: 'subagent',
+          last_seen_at: '2026-12-16T13:59:30.000Z',
+        },
+        userActor,
+      );
+
+      // Auth guards on mutating agent retirement routes
+      const unauthSingle = await fetch(`${baseUrl}/api/agents/agent-idle-1/offline`, {
+        method: 'POST',
+      });
+      expect(unauthSingle.status).toBe(401);
+
+      const unauthBulk = await fetch(`${baseUrl}/api/agents/retire-idle`, {
+        method: 'POST',
+      });
+      expect(unauthBulk.status).toBe(401);
+
+      // 409 when trying to retire active/leased agent, 404 when missing
+      const conflictRes = await fetch(`${baseUrl}/api/agents/agent-working/offline`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(conflictRes.status).toBe(409);
+
+      const notFoundRes = await fetch(`${baseUrl}/api/agents/does-not-exist/offline`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(notFoundRes.status).toBe(404);
+
+      const seqBefore = await sqliteStore.getLatestEventSeq();
+      const abort = new AbortController();
+      const sseRes = await fetch(
+        `${baseUrl}/api/events?since_seq=${String(seqBefore)}`,
+        { signal: abort.signal },
+      );
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      // Retire single idle agent via POST /api/agents/:id/offline
+      const retireOneRes = await fetch(`${baseUrl}/api/agents/agent-idle-1/offline`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(retireOneRes.status).toBe(200);
+      const retiredOne = (await retireOneRes.json()) as {
+        agent: AgentIdentity;
+        event: EventRecord | null;
+      };
+      expect(retiredOne.agent.id).toBe('agent-idle-1');
+      expect(retiredOne.agent.status).toBe('offline');
+      expect(retiredOne.event?.event_type).toBe(EVENT_TYPES.AGENT_OFFLINE);
+
+      // Default GET /api/agents omits offline agents; include_offline=1 / true includes them
+      const defaultAgentsRes = await fetch(`${baseUrl}/api/agents`);
+      expect(defaultAgentsRes.status).toBe(200);
+      const defaultAgentsBody = (await defaultAgentsRes.json()) as { agents: AgentIdentity[] };
+      expect(defaultAgentsBody.agents.map((a) => a.id)).toEqual([
+        'agent-working',
+        'agent-idle-2',
+      ]);
+
+      const withOffline1 = await fetch(`${baseUrl}/api/agents?include_offline=1`);
+      expect(withOffline1.status).toBe(200);
+      const withOffline1Body = (await withOffline1.json()) as { agents: AgentIdentity[] };
+      expect(withOffline1Body.agents.map((a) => a.id)).toContain('agent-idle-1');
+
+      const withOfflineTrue = await fetch(`${baseUrl}/api/agents?include_offline=true`);
+      expect(withOfflineTrue.status).toBe(200);
+      const withOfflineTrueBody = (await withOfflineTrue.json()) as { agents: AgentIdentity[] };
+      expect(withOfflineTrueBody.agents.map((a) => a.id)).toContain('agent-idle-1');
+
+      // Retire remaining idle agents via POST /api/agents/retire-idle
+      const retireIdleRes = await fetch(`${baseUrl}/api/agents/retire-idle`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(retireIdleRes.status).toBe(200);
+      const retiredIdleBody = (await retireIdleRes.json()) as {
+        retired_agent_ids: string[];
+        events: EventRecord[];
+      };
+      expect(retiredIdleBody.retired_agent_ids).toEqual(['agent-idle-2']);
+      expect(retiredIdleBody.events).toHaveLength(1);
+      expect(retiredIdleBody.events[0]?.event_type).toBe(EVENT_TYPES.AGENT_OFFLINE);
+
+      // Verify SSE delivered both agent.offline events
+      let sseBuf = '';
+      let frames: SseFrame[] = [];
+      const deadline = Date.now() + 3000;
+      while (
+        Date.now() < deadline &&
+        frames.filter((f) => f.event === EVENT_TYPES.AGENT_OFFLINE).length < 2
+      ) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        sseBuf += decoder.decode(value, { stream: true });
+        frames = parseSseFrames(sseBuf);
+      }
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+
+      const offlineFrames = frames.filter((f) => f.event === EVENT_TYPES.AGENT_OFFLINE);
+      expect(offlineFrames.length).toBeGreaterThanOrEqual(2);
+      expect(sseBuf).toContain('"entity_id":"agent-idle-1"');
+      expect(sseBuf).toContain('"entity_id":"agent-idle-2"');
+
+      // Background sweeper automatically calls sweepIdleAgents and broadcasts agent.offline
+      const sweepArtifactsDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'bureauhaus-agents-sweep-'),
+      );
+      tempDirs.push(sweepArtifactsDir);
+      const sweepStore = new SqliteStore(':memory:', {
+        now: () => currentTime,
+        subagentIdleTtlSeconds: 60,
+      });
+      await sweepStore.upsertAgent(
+        {
+          id: 'bg-stale-agent',
+          display_name: 'BG Stale',
+          avatar_seed: 'bg-stale-agent',
+          status: 'idle',
+          role: 'subagent',
+          last_seen_at: '2026-12-16T13:50:00.000Z',
+        },
+        userActor,
+      );
+      const sweepSrv = createBureauhausServer({
+        store: sweepStore,
+        artifactsDir: sweepArtifactsDir,
+        host: '127.0.0.1',
+        port: 0,
+        keepaliveIntervalMs: 50,
+        walPollIntervalMs: 0,
+        leaseSweepIntervalMs: 25,
+      });
+      servers.push(sweepSrv);
+      const sweepAddr = await sweepSrv.start();
+
+      const bgDeadline = Date.now() + 3000;
+      while (Date.now() < bgDeadline) {
+        const agent = await sweepStore.getAgent('bg-stale-agent');
+        if (agent?.status === 'offline') {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect((await sweepStore.getAgent('bg-stale-agent'))?.status).toBe('offline');
+      const bgAgentsRes = await fetch(`${sweepAddr.url}/api/agents`);
+      expect(((await bgAgentsRes.json()) as { agents: AgentIdentity[] }).agents).toEqual([]);
+
+      await sweepStore.close();
+      await sqliteStore.close();
+    });
   });
 
   describe('Artifact store', () => {

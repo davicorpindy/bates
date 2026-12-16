@@ -135,6 +135,7 @@ export interface StudioActorState {
   readonly loungeDwellTicksRemaining: number;
   readonly loungeCycleIndex: number;
   readonly isDefaultCrew: boolean;
+  readonly departing: boolean;
 }
 
 export type StudioHitTarget =
@@ -157,6 +158,8 @@ export interface StudioCompositorOptions {
   readonly paintBackdrop?: boolean | undefined;
 }
 
+export const MAX_VISIBLE_STUDIO_ACTORS = 18;
+
 export interface StudioSimulationOptions {
   readonly layout?: IsoStudioSceneLayout | IsoStudioLayout | undefined;
   readonly props?: readonly StudioPropPlacement[] | undefined;
@@ -164,6 +167,7 @@ export interface StudioSimulationOptions {
   readonly loungeDwellTicks?: number | undefined;
   readonly celebrateDurationTicks?: number | undefined;
   readonly showDemoCrew?: boolean | undefined;
+  readonly maxVisibleActors?: number | undefined;
 }
 
 interface MutableActorRecord {
@@ -193,6 +197,8 @@ interface MutableActorRecord {
   loungeDwellTicksRemaining: number;
   loungeCycleIndex: number;
   isDefaultCrew: boolean;
+  departing: boolean;
+  departTicksRemaining: number;
   workTick: number;
 }
 
@@ -206,6 +212,9 @@ interface ScreenBox {
 const DEFAULT_WALK_TILES_PER_TICK = 0.08;
 const DEFAULT_LOUNGE_DWELL_TICKS = 140;
 const DEFAULT_CELEBRATE_TICKS = 75;
+const DEFAULT_DEPART_FALLBACK_TICKS = 60;
+const DEPART_FADE_TICKS = 15;
+const DEPART_DOOR_FADE_TILES = 2;
 
 const LOUNGE_TARGET_PRIORITY_TYPES = [
   'refrigerator',
@@ -369,7 +378,10 @@ function readJsonStringField(obj: Record<string, unknown> | null, key: string): 
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function snapshotSummaryToIdentity(summary: BoardSnapshotAgentSummary): AgentIdentity {
+function snapshotSummaryToIdentity(
+  summary: BoardSnapshotAgentSummary,
+  fallbackLastSeenAt: string,
+): AgentIdentity {
   return {
     id: summary.id,
     display_name: summary.display_name,
@@ -380,10 +392,63 @@ function snapshotSummaryToIdentity(summary: BoardSnapshotAgentSummary): AgentIde
     status: summary.status,
     current_card_id: summary.current_card_id,
     latest_artifact_id: null,
-    last_seen_at: new Date().toISOString(),
+    last_seen_at: fallbackLastSeenAt,
     ...(summary.role !== undefined ? { role: summary.role } : {}),
     ...(summary.harness !== undefined ? { harness: summary.harness } : {}),
   };
+}
+
+function compareIsoTimestampDesc(a: string, b: string): number {
+  const timeA = Date.parse(a);
+  const timeB = Date.parse(b);
+  if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeA !== timeB) {
+    return timeB - timeA;
+  }
+  if (a === b) {
+    return 0;
+  }
+  return b < a ? -1 : 1;
+}
+
+function getActorRenderAlpha(
+  actor: Pick<MutableActorRecord, 'departing' | 'departTicksRemaining' | 'path' | 'pathProgress'>,
+): number {
+  if (!actor.departing) {
+    return 1;
+  }
+  const tickFade =
+    actor.departTicksRemaining < DEPART_FADE_TICKS
+      ? Math.max(0.08, Math.min(1, actor.departTicksRemaining / DEPART_FADE_TICKS))
+      : 1;
+  const remainingTiles =
+    actor.path.length === 0 ? 0 : Math.max(0, actor.path.length - actor.pathProgress);
+  const doorFade =
+    remainingTiles < DEPART_DOOR_FADE_TILES
+      ? Math.max(0.08, Math.min(1, remainingTiles / DEPART_DOOR_FADE_TILES))
+      : 1;
+  return Math.min(tickFade, doorFade);
+}
+
+function withIsoAlpha(ctx: IsoCanvasContext, alpha: number, draw: () => void): void {
+  if (alpha >= 1) {
+    draw();
+    return;
+  }
+  const hasSaveRestore = typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  const prevAlpha = ctx.globalAlpha;
+  const baseAlpha = typeof prevAlpha === 'number' && Number.isFinite(prevAlpha) ? prevAlpha : 1;
+  if (hasSaveRestore) {
+    ctx.save?.();
+  }
+  ctx.globalAlpha = baseAlpha * alpha;
+  try {
+    draw();
+  } finally {
+    if (hasSaveRestore) {
+      ctx.restore?.();
+    }
+    ctx.globalAlpha = typeof prevAlpha === 'number' ? prevAlpha : 1;
+  }
 }
 
 function getRoomDoorSpawnTile(
@@ -580,6 +645,7 @@ export class StudioSimulation {
   private readonly walkTilesPerTick: number;
   private readonly loungeDwellTicks: number;
   private readonly celebrateDurationTicks: number;
+  private readonly maxVisibleActors: number;
 
   private readonly propsById = new Map<string, StudioPropPlacement>();
   private readonly loungeTargetProps: StudioPropPlacement[] = [];
@@ -628,6 +694,10 @@ export class StudioSimulation {
       options.celebrateDurationTicks !== undefined && options.celebrateDurationTicks > 0
         ? Math.round(options.celebrateDurationTicks)
         : DEFAULT_CELEBRATE_TICKS;
+    this.maxVisibleActors =
+      options.maxVisibleActors !== undefined && Number.isFinite(options.maxVisibleActors)
+        ? Math.max(0, Math.floor(options.maxVisibleActors))
+        : MAX_VISIBLE_STUDIO_ACTORS;
 
     for (const prop of this.layout.props) {
       this.propsById.set(prop.id, prop);
@@ -726,11 +796,14 @@ export class StudioSimulation {
       loungeDwellTicksRemaining: actor.loungeDwellTicksRemaining,
       loungeCycleIndex: actor.loungeCycleIndex,
       isDefaultCrew: actor.isDefaultCrew,
+      departing: actor.departing,
     };
   }
 
   getActors(): StudioActorState[] {
-    return Array.from(this.actors.values()).map((actor) => this.toActorState(actor));
+    return Array.from(this.actors.values())
+      .filter((actor) => !actor.departing)
+      .map((actor) => this.toActorState(actor));
   }
 
   getActor(agentId: string): StudioActorState | null {
@@ -743,7 +816,7 @@ export class StudioSimulation {
 
   getActorForProp(propId: string): StudioActorState | null {
     for (const actor of this.actors.values()) {
-      if (actor.seatId === propId || actor.targetPropId === propId) {
+      if (!actor.departing && (actor.seatId === propId || actor.targetPropId === propId)) {
         return this.getActor(actor.agentId);
       }
     }
@@ -754,6 +827,7 @@ export class StudioSimulation {
     const open = new Set<string>();
     for (const actor of this.actors.values()) {
       if (
+        !actor.departing &&
         actor.status === 'idle' &&
         actor.celebrateTicksRemaining === 0 &&
         actor.path.length === 0 &&
@@ -784,6 +858,7 @@ export class StudioSimulation {
     }
     for (const actor of this.actors.values()) {
       if (
+        !actor.departing &&
         actor.path.length === 0 &&
         actor.targetPropId !== null &&
         (actor.state === 'type' || actor.state === 'read' || actor.state === 'celebrate')
@@ -796,7 +871,7 @@ export class StudioSimulation {
 
   triggerCelebrate(agentId: string, durationTicks: number = this.celebrateDurationTicks): boolean {
     const actor = this.actors.get(agentId);
-    if (!actor) {
+    if (!actor || actor.departing) {
       return false;
     }
     actor.celebrateTicksRemaining = Math.max(1, Math.round(durationTicks));
@@ -864,6 +939,7 @@ export class StudioSimulation {
     }
 
     const providedAgents = input.agents ?? [];
+    const fallbackLastSeenAt = new Date().toISOString();
     const mergedIdentities = new Map<string, AgentIdentity>();
     for (const agent of providedAgents) {
       mergedIdentities.set(agent.id, agent);
@@ -871,7 +947,7 @@ export class StudioSimulation {
     for (const summary of input.snapshot.active_agents) {
       const existing = mergedIdentities.get(summary.id);
       if (!existing) {
-        mergedIdentities.set(summary.id, snapshotSummaryToIdentity(summary));
+        mergedIdentities.set(summary.id, snapshotSummaryToIdentity(summary, fallbackLastSeenAt));
       } else {
         mergedIdentities.set(summary.id, {
           ...existing,
@@ -884,8 +960,12 @@ export class StudioSimulation {
       }
     }
 
+    const eligibleIdentities = Array.from(mergedIdentities.values()).filter(
+      (identity) => identity.status !== 'offline',
+    );
+
     const isInitialSync = !this.hasLiveSync;
-    const useDefaultCrew = mergedIdentities.size === 0 && this.showDemoCrew;
+    const useDefaultCrew = eligibleIdentities.length === 0 && this.showDemoCrew;
     const previousCardByAgent = new Map<string, string | null>();
     for (const [id, actor] of this.actors.entries()) {
       previousCardByAgent.set(id, actor.currentCard?.id ?? null);
@@ -921,32 +1001,8 @@ export class StudioSimulation {
           hasAssignedSeat: true,
         });
       }
-    } else if (mergedIdentities.size > 0) {
-      const identities = Array.from(mergedIdentities.values());
-      const assignedCrewNames = assignCrewNames(identities.map((identity) => identity.id));
-      // Explicit workstation reservations survive roster changes, regardless of role.
-      const reserved = new Map<string, string>();
-      for (const identity of identities) {
-        const seat = identity.seat_id;
-        if (seat && this.propsById.get(seat)?.propType === 'workstation_dual' && !claimedSeatIds.has(seat)) {
-          claimedSeatIds.add(seat);
-          reserved.set(identity.id, seat);
-        }
-      }
-      for (const identity of identities) {
-        const seat = this.actors.get(identity.id)?.seatId;
-        if (seat && !reserved.has(identity.id) && !claimedSeatIds.has(seat)) {
-          claimedSeatIds.add(seat);
-          reserved.set(identity.id, seat);
-        }
-      }
-      for (const identity of identities) {
-        activeIds.add(identity.id);
-        const dept = normalizeDepartmentId(identity.department_id);
-        const seatId = reserved.get(identity.id) ?? this.allocateSeatId(claimedSeatIds, seatOccupancy);
-        claimedSeatIds.add(seatId);
-        seatOccupancy.set(seatId, (seatOccupancy.get(seatId) ?? 0) + 1);
-
+    } else if (eligibleIdentities.length > 0) {
+      const candidates = eligibleIdentities.map((identity) => {
         const lease =
           activeLeasesByAgent.get(identity.id) ??
           (identity.current_card_id ? activeLeasesByCard.get(identity.current_card_id) : undefined) ??
@@ -984,6 +1040,70 @@ export class StudioSimulation {
           effectiveStatus = 'working';
         }
 
+        const hasActiveCurrentCard =
+          card !== null
+            ? card.column === 'in_progress' || card.column === 'blocked' || card.column === 'review'
+            : identity.current_card_id !== null;
+
+        const priorityTier =
+          effectiveStatus === 'working' ||
+          effectiveStatus === 'blocked' ||
+          lease !== null ||
+          hasActiveCurrentCard
+            ? 0
+            : identity.role === 'pm'
+              ? 1
+              : 2;
+
+        return {
+          identity,
+          lease,
+          card,
+          latestArtifact,
+          effectiveStatus,
+          priorityTier,
+        };
+      });
+
+      const rankedCandidates = [...candidates].sort((a, b) => {
+        if (a.priorityTier !== b.priorityTier) {
+          return a.priorityTier - b.priorityTier;
+        }
+        const tsDiff = compareIsoTimestampDesc(a.identity.last_seen_at, b.identity.last_seen_at);
+        if (tsDiff !== 0) {
+          return tsDiff;
+        }
+        return a.identity.id < b.identity.id ? -1 : a.identity.id > b.identity.id ? 1 : 0;
+      });
+
+      const visibleIds = new Set(
+        rankedCandidates.slice(0, this.maxVisibleActors).map((entry) => entry.identity.id),
+      );
+      const visibleCandidates = candidates.filter((entry) => visibleIds.has(entry.identity.id));
+      const assignedCrewNames = assignCrewNames(visibleCandidates.map((entry) => entry.identity.id));
+      // Explicit workstation reservations survive roster changes, regardless of role.
+      const reserved = new Map<string, string>();
+      for (const { identity } of visibleCandidates) {
+        const seat = identity.seat_id;
+        if (seat && this.propsById.get(seat)?.propType === 'workstation_dual' && !claimedSeatIds.has(seat)) {
+          claimedSeatIds.add(seat);
+          reserved.set(identity.id, seat);
+        }
+      }
+      for (const { identity } of visibleCandidates) {
+        const seat = this.actors.get(identity.id)?.seatId;
+        if (seat && !reserved.has(identity.id) && !claimedSeatIds.has(seat)) {
+          claimedSeatIds.add(seat);
+          reserved.set(identity.id, seat);
+        }
+      }
+      for (const { identity, lease, card, latestArtifact, effectiveStatus } of visibleCandidates) {
+        activeIds.add(identity.id);
+        const dept = normalizeDepartmentId(identity.department_id);
+        const seatId = reserved.get(identity.id) ?? this.allocateSeatId(claimedSeatIds, seatOccupancy);
+        claimedSeatIds.add(seatId);
+        seatOccupancy.set(seatId, (seatOccupancy.get(seatId) ?? 0) + 1);
+
         const avatar =
           this.avatarOverrides.get(identity.id) ?? resolveAgentAvatarConfig(identity);
 
@@ -1012,8 +1132,19 @@ export class StudioSimulation {
     }
 
     for (const existingId of Array.from(this.actors.keys())) {
-      if (!activeIds.has(existingId)) {
+      if (activeIds.has(existingId)) {
+        continue;
+      }
+      const existing = this.actors.get(existingId);
+      if (!existing) {
+        continue;
+      }
+      if (isInitialSync || existing.isDefaultCrew) {
         this.actors.delete(existingId);
+        continue;
+      }
+      if (!existing.departing) {
+        this.beginActorDeparture(existing);
       }
     }
 
@@ -1042,6 +1173,9 @@ export class StudioSimulation {
         readJsonStringField(afterObj, 'agent_id');
 
       for (const actor of this.actors.values()) {
+        if (actor.departing) {
+          continue;
+        }
         const matchesActor =
           event.actor_id === actor.agentId ||
           payloadAgentId === actor.agentId ||
@@ -1143,6 +1277,8 @@ export class StudioSimulation {
         loungeDwellTicksRemaining: 0,
         loungeCycleIndex: actorIndex,
         isDefaultCrew: params.isDefaultCrew,
+        departing: false,
+        departTicksRemaining: 0,
         workTick: actorIndex * 37,
       };
       created.depthKey = this.computeActorDepthKey(created);
@@ -1184,6 +1320,7 @@ export class StudioSimulation {
       return;
     }
 
+    const wasDeparting = existing.departing;
     const seatChanged = existing.seatId !== params.seatId;
     const statusChanged = existing.status !== params.status;
 
@@ -1198,10 +1335,43 @@ export class StudioSimulation {
     existing.isDefaultCrew = params.isDefaultCrew;
     existing.role = params.role;
     existing.harness = params.harness;
+    existing.departing = false;
+    existing.departTicksRemaining = 0;
 
-    if (seatChanged || statusChanged) {
+    if (wasDeparting || seatChanged || statusChanged) {
       this.reconcileActorGoal(existing);
     }
+  }
+
+  private beginActorDeparture(actor: MutableActorRecord): void {
+    actor.departing = true;
+    actor.seated = false;
+    actor.zOffsetPx = 0;
+    actor.celebrateTicksRemaining = 0;
+    actor.loungeDwellTicksRemaining = 0;
+    actor.departTicksRemaining = DEFAULT_DEPART_FALLBACK_TICKS;
+    actor.targetPropId = null;
+    actor.pathProgress = 0;
+    actor.tileX = actor.dockTile.x;
+    actor.tileY = actor.dockTile.y;
+
+    const seatProp = this.propsById.get(actor.seatId);
+    const roomId = seatProp?.roomId ?? 'studio';
+    const doorTile = getRoomDoorSpawnTile(this.layout, this.grid, roomId);
+    const fullPath = doorTile ? findGridPath(this.grid, actor.dockTile, doorTile) : [];
+
+    if (fullPath.length > 1) {
+      actor.path = fullPath.slice(1);
+      actor.state = 'walk';
+      const nextStep = actor.path[0];
+      if (nextStep) {
+        actor.direction = computeDirection(actor.dockTile, nextStep, actor.direction);
+      }
+    } else {
+      actor.path = [];
+      actor.state = 'walk';
+    }
+    actor.depthKey = this.computeActorDepthKey(actor);
   }
 
   private reconcileActorGoal(actor: MutableActorRecord): void {
@@ -1360,14 +1530,76 @@ export class StudioSimulation {
     const stepCount = Number.isFinite(ticks) && ticks >= 1 ? Math.floor(ticks) : 1;
     for (let i = 0; i < stepCount; i += 1) {
       this.frameTick += 1;
-      for (const actor of this.actors.values()) {
+      for (const actor of Array.from(this.actors.values())) {
         this.stepActorSingleTick(actor);
       }
     }
   }
 
+  private advanceActorAlongPath(actor: MutableActorRecord): boolean {
+    actor.state = 'walk';
+    actor.seated = false;
+    actor.zOffsetPx = 0;
+    let remainingMove = this.walkTilesPerTick;
+
+    while (remainingMove > 0 && actor.path.length > 0) {
+      const nextTile = actor.path[0];
+      if (!nextTile) {
+        actor.path.shift();
+        break;
+      }
+      const available = 1 - actor.pathProgress;
+      if (remainingMove >= available) {
+        remainingMove -= available;
+        actor.dockTile = nextTile;
+        actor.tileX = nextTile.x;
+        actor.tileY = nextTile.y;
+        actor.path.shift();
+        actor.pathProgress = 0;
+
+        if (actor.path.length > 0) {
+          const upcoming = actor.path[0];
+          if (upcoming) {
+            actor.direction = computeDirection(actor.dockTile, upcoming, actor.direction);
+          }
+          actor.depthKey = this.computeActorDepthKey(actor);
+        }
+      } else {
+        actor.pathProgress += remainingMove;
+        remainingMove = 0;
+        const interp = interpolateActorPosition(
+          actor.dockTile,
+          nextTile,
+          actor.pathProgress,
+          this.layout.tileH,
+          this.lastTransform.scale,
+          actor.direction,
+        );
+        actor.tileX = interp.tileX;
+        actor.tileY = interp.tileY;
+        actor.direction = interp.direction;
+        actor.depthKey = this.computeActorDepthKey(actor);
+      }
+    }
+
+    return actor.path.length === 0;
+  }
+
   private stepActorSingleTick(actor: MutableActorRecord): void {
     actor.workTick += 1;
+
+    if (actor.departing) {
+      actor.departTicksRemaining -= 1;
+      actor.seated = false;
+      actor.zOffsetPx = 0;
+      if (actor.path.length > 0) {
+        this.advanceActorAlongPath(actor);
+      }
+      if (actor.path.length === 0 || actor.departTicksRemaining <= 0) {
+        this.actors.delete(actor.agentId);
+      }
+      return;
+    }
 
     if (actor.celebrateTicksRemaining > 0) {
       actor.celebrateTicksRemaining -= 1;
@@ -1392,57 +1624,15 @@ export class StudioSimulation {
     }
 
     if (actor.path.length > 0) {
-      actor.state = 'walk';
-      actor.seated = false;
-      actor.zOffsetPx = 0;
-      let remainingMove = this.walkTilesPerTick;
-
-      while (remainingMove > 0 && actor.path.length > 0) {
-        const nextTile = actor.path[0];
-        if (!nextTile) {
-          actor.path.shift();
-          break;
-        }
-        const available = 1 - actor.pathProgress;
-        if (remainingMove >= available) {
-          remainingMove -= available;
-          actor.dockTile = nextTile;
-          actor.tileX = nextTile.x;
-          actor.tileY = nextTile.y;
-          actor.path.shift();
-          actor.pathProgress = 0;
-
-          if (actor.path.length === 0) {
-            const targetProp = actor.targetPropId
-              ? this.propsById.get(actor.targetPropId)
-              : undefined;
-            if (targetProp) {
-              this.applyArrivalAtProp(actor, targetProp, nextTile);
-            } else {
-              actor.state = actor.status === 'working' ? 'type' : 'idle';
-              actor.depthKey = this.computeActorDepthKey(actor);
-            }
-          } else {
-            const upcoming = actor.path[0];
-            if (upcoming) {
-              actor.direction = computeDirection(actor.dockTile, upcoming, actor.direction);
-            }
-            actor.depthKey = this.computeActorDepthKey(actor);
-          }
+      const arrived = this.advanceActorAlongPath(actor);
+      if (arrived) {
+        const targetProp = actor.targetPropId
+          ? this.propsById.get(actor.targetPropId)
+          : undefined;
+        if (targetProp) {
+          this.applyArrivalAtProp(actor, targetProp, actor.dockTile);
         } else {
-          actor.pathProgress += remainingMove;
-          remainingMove = 0;
-          const interp = interpolateActorPosition(
-            actor.dockTile,
-            nextTile,
-            actor.pathProgress,
-            this.layout.tileH,
-            this.lastTransform.scale,
-            actor.direction,
-          );
-          actor.tileX = interp.tileX;
-          actor.tileY = interp.tileY;
-          actor.direction = interp.direction;
+          actor.state = actor.status === 'working' ? 'type' : 'idle';
           actor.depthKey = this.computeActorDepthKey(actor);
         }
       }
@@ -1526,13 +1716,15 @@ export class StudioSimulation {
         originY,
       );
       const celebrateHop = actor.state === 'celebrate' && Math.floor(this.frameTick / 6) % 4 >= 1;
-      renderIsoAvatarShadow(isoCtx, floorShadowPt.sx, floorShadowPt.sy, scale, {
-        bounds,
-        airborne: celebrateHop,
+      withIsoAlpha(isoCtx, getActorRenderAlpha(actor), () => {
+        renderIsoAvatarShadow(isoCtx, floorShadowPt.sx, floorShadowPt.sy, scale, {
+          bounds,
+          airborne: celebrateHop,
+        });
       });
 
-      const isSelected = options.selectedAgentId === actor.agentId;
-      const isHovered = options.hoveredAgentId === actor.agentId;
+      const isSelected = !actor.departing && options.selectedAgentId === actor.agentId;
+      const isHovered = !actor.departing && options.hoveredAgentId === actor.agentId;
       if (isSelected || isHovered) {
         const deptRamp = getDepartmentRamp(actor.departmentId);
         const reticleTop = gridToIso(
@@ -1626,7 +1818,7 @@ export class StudioSimulation {
 
     const companionOwnerByDesk = new Map<string, MutableActorRecord>();
     for (const actor of this.actors.values()) {
-      if (actor.avatar.quirk !== 'none' && !companionOwnerByDesk.has(actor.seatId)) {
+      if (!actor.departing && actor.avatar.quirk !== 'none' && !companionOwnerByDesk.has(actor.seatId)) {
         companionOwnerByDesk.set(actor.seatId, actor);
       }
     }
@@ -1746,26 +1938,31 @@ export class StudioSimulation {
         actor.state !== 'celebrate' &&
         actor.state !== 'blocked';
 
-      renderIsoAvatarFrame(
-        isoCtx,
-        foot.sx,
-        foot.sy,
-        actor.avatar,
-        actor.state,
-        isoDir,
-        this.frameTick,
-        scale,
-        {
-          bounds,
-          drawShadow: false,
-          monitorGlowColor: deptRamp.base,
-          seated: isSeated,
-        },
-      );
+      withIsoAlpha(isoCtx, getActorRenderAlpha(actor), () => {
+        renderIsoAvatarFrame(
+          isoCtx,
+          foot.sx,
+          foot.sy,
+          actor.avatar,
+          actor.state,
+          isoDir,
+          this.frameTick,
+          scale,
+          {
+            bounds,
+            drawShadow: false,
+            monitorGlowColor: deptRamp.base,
+            seated: isSeated,
+          },
+        );
+      });
     }
 
     // Pass 4: Nameplates above the scene
     for (const actor of this.actors.values()) {
+      if (actor.departing) {
+        continue;
+      }
       const isSelected = options.selectedAgentId === actor.agentId;
       const isHovered = options.hoveredAgentId === actor.agentId;
       if (!options.showNameplates && !isSelected && !isHovered) {
@@ -1897,6 +2094,7 @@ export class StudioSimulation {
 
     // 1. Front-most avatar sprite bounds win (so seated/standing crew are always pickable)
     const actorsByFront = Array.from(this.actors.values())
+      .filter((actor) => !actor.departing)
       .map((actor) => ({
         actor,
         depthKey: this.computeActorDepthKey(actor),

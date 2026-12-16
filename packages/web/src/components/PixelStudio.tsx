@@ -16,6 +16,7 @@ import {
   GitBranch,
   Image as ImageIcon,
   Layers,
+  LogOut,
   Maximize2,
   Minus,
   Moon,
@@ -83,6 +84,8 @@ export interface PixelStudioProps {
   initialHour?: number | undefined;
   onSelectCardId?: ((cardId: string) => void) | undefined;
   onReturnToBoard?: (() => void) | undefined;
+  onRetireAgent?: ((agentId: string) => Promise<void>) | undefined;
+  onRetireIdleAgents?: (() => Promise<void>) | undefined;
 }
 
 const EMPTY_SNAPSHOT: BoardSnapshotOutput = {
@@ -186,6 +189,15 @@ function crewRole(actor: StudioActorState): string {
   return actor.role === 'pm' ? 'Project lead' : actor.role === 'subagent' ? 'Subagent' : 'Agent';
 }
 
+function isRetirableIdleActor(actor: StudioActorState): boolean {
+  return (
+    !actor.isDefaultCrew &&
+    actor.status === 'idle' &&
+    !actor.currentCard &&
+    !actor.activeLease
+  );
+}
+
 export function PixelStudio({
   snapshot = EMPTY_SNAPSHOT,
   agents,
@@ -202,6 +214,8 @@ export function PixelStudio({
   initialHour,
   onSelectCardId,
   onReturnToBoard,
+  onRetireAgent,
+  onRetireIdleAgents,
 }: PixelStudioProps) {
   const viewKey = resolveStudioViewKey(projectId, { isPreviewMode });
   const savedView = getStudioViewState(viewKey);
@@ -273,6 +287,8 @@ export function PixelStudio({
   const [brokenArtifactIds, setBrokenArtifactIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [retiringAgentId, setRetiringAgentId] = useState<string | null>(null);
+  const [retiringIdle, setRetiringIdle] = useState<boolean>(false);
   const prevViewKeyRef = useRef<string>(viewKey);
 
   // Restore saved view preferences if projectId/preview changes without unmount, and persist changes.
@@ -468,6 +484,11 @@ export function PixelStudio({
     void renderVersion;
     return simulation.getActors();
   }, [simulation, renderVersion]);
+
+  const idleLiveCount = useMemo(
+    () => actors.filter(isRetirableIdleActor).length,
+    [actors],
+  );
 
   const inspectedActor = useMemo<StudioActorState | null>(() => {
     if (activeTarget?.type === 'agent') {
@@ -818,6 +839,49 @@ export function PixelStudio({
     [effectiveZoom],
   );
 
+  const handleRetireInspectedAgent = useCallback(async () => {
+    if (
+      !onRetireAgent ||
+      !inspectedActor ||
+      !isRetirableIdleActor(inspectedActor) ||
+      retiringAgentId !== null ||
+      retiringIdle
+    ) {
+      return;
+    }
+    const targetAgentId = inspectedActor.agentId;
+    setRetiringAgentId(targetAgentId);
+    try {
+      await onRetireAgent(targetAgentId);
+      setPinnedTarget(null);
+    } catch {
+      // Caller reports error state
+    } finally {
+      setRetiringAgentId((prev) => (prev === targetAgentId ? null : prev));
+    }
+  }, [inspectedActor, onRetireAgent, retiringAgentId, retiringIdle]);
+
+  const handleRetireIdle = useCallback(async () => {
+    if (!onRetireIdleAgents || idleLiveCount === 0 || retiringIdle) {
+      return;
+    }
+    setRetiringIdle(true);
+    try {
+      await onRetireIdleAgents();
+      setPinnedTarget((prev) => {
+        if (prev?.type !== 'agent') {
+          return prev;
+        }
+        const pinnedActor = actors.find((a) => a.agentId === prev.agentId);
+        return pinnedActor && isRetirableIdleActor(pinnedActor) ? null : prev;
+      });
+    } catch {
+      // Caller reports error state
+    } finally {
+      setRetiringIdle(false);
+    }
+  }, [actors, idleLiveCount, onRetireIdleAgents, retiringIdle]);
+
   const inspectedCardFull = useMemo(() => {
     if (!inspectedActor?.currentCard) {
       return null;
@@ -1035,6 +1099,19 @@ export function PixelStudio({
             Edit character
           </button>
 
+          {idleLiveCount > 0 && onRetireIdleAgents && (
+            <button
+              type="button"
+              disabled={retiringIdle}
+              onClick={() => void handleRetireIdle()}
+              title="Send all idle agents home (mark offline)"
+              className="inline-flex items-center gap-1.5 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-2.5 py-1 text-[11px] text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-45"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {`Clear idle (${String(idleLiveCount)})`}
+            </button>
+          )}
+
           {onReturnToBoard && (
             <button
               type="button"
@@ -1192,10 +1269,25 @@ export function PixelStudio({
                       {crewRole(inspectedActor)}{inspectedActor.harness && ' · ' + inspectedActor.harness}
                     </div>
                     <div className="text-xs text-teal-300">{activity[inspectedActor.state]}</div>
-                    <button type="button" onClick={() => setEditing(inspectedActor)}
-                      className="text-xs text-[var(--bh-text-secondary)] hover:underline">
-                      <Pencil size={11} className="mr-1 inline" />Customize
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => setEditing(inspectedActor)}
+                        className="text-xs text-[var(--bh-text-secondary)] hover:underline">
+                        <Pencil size={11} className="mr-1 inline" />Customize
+                      </button>
+                      {onRetireAgent && isRetirableIdleActor(inspectedActor) && (
+                        <button
+                          type="button"
+                          disabled={retiringAgentId === inspectedActor.agentId || retiringIdle}
+                          onClick={() => void handleRetireInspectedAgent()}
+                          title="Send this idle agent home (mark offline)"
+                          className="inline-flex items-center gap-1 rounded border border-[rgba(224,122,99,0.45)] bg-[rgba(224,122,99,0.12)] px-2 py-0.5 text-[11px] text-[#e07a63] transition-colors hover:bg-[rgba(224,122,99,0.22)] disabled:opacity-45"
+                          style={{ fontFamily: 'var(--bh-font-mono)' }}
+                        >
+                          <LogOut className="h-3 w-3" />
+                          {retiringAgentId === inspectedActor.agentId ? 'Sending…' : 'Send Home'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 

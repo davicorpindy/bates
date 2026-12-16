@@ -38,6 +38,7 @@ import {
 } from './pathfinding.js';
 import { PROP_CATALOG } from './props-catalog.js';
 import {
+  MAX_VISIBLE_STUDIO_ACTORS,
   StudioSimulation,
   createDefaultIsoStudioSceneLayout,
   formatAgentNameplateLabel,
@@ -1243,5 +1244,448 @@ describe('StudioSimulation 4-pass 2:1 isometric Painter Sort renderer & hit-test
     sim.step(30);
     expect(sim.getActor('late-joiner')?.seated).toBe(true);
     expect(['type', 'read']).toContain(sim.getActor('late-joiner')?.state);
+  });
+
+  it('excludes offline agents from sync and triggers doorway walkout when live agents go offline', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 0.5 });
+    const makeIdentity = (
+      id: string,
+      status: AgentIdentity['status'],
+      seatId: string | null = null,
+    ): AgentIdentity => ({
+      id,
+      display_name: id,
+      department_id: 'core',
+      seat_id: seatId,
+      avatar_seed: id,
+      avatar_config_json: '{}',
+      status,
+      current_card_id: null,
+      latest_artifact_id: null,
+      last_seen_at: '2026-12-16T00:00:00.000Z',
+    });
+
+    // Offline identities in either agents or snapshot.active_agents are excluded before allocation
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [
+          {
+            id: 'offline-snap',
+            display_name: 'Offline Snap',
+            department_id: 'core',
+            status: 'offline',
+            current_card_id: null,
+          },
+          {
+            id: 'online-worker',
+            display_name: 'Online Worker',
+            department_id: 'core',
+            status: 'working',
+            current_card_id: null,
+          },
+        ],
+      },
+      agents: [
+        makeIdentity('offline-agents', 'offline', 'desk-1'),
+        makeIdentity('online-worker', 'working', null),
+      ],
+    });
+
+    expect(sim.getActors().map((a) => a.agentId)).toEqual(['online-worker']);
+    expect(sim.getActor('offline-snap')).toBeNull();
+    expect(sim.getActor('offline-agents')).toBeNull();
+    // Offline agent did not reserve desk-1, so online-worker claimed it
+    expect(sim.getActor('online-worker')?.seatId).toBe('desk-1');
+
+    // Now transition online-worker to offline via agents + snapshot
+    sim.step(1);
+    sim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [],
+      },
+      agents: [makeIdentity('online-worker', 'offline', 'desk-1')],
+    });
+
+    // Excluded immediately from crew list, prop ownership, and hit-testing
+    expect(sim.getActors()).toHaveLength(0);
+    expect(sim.getActorForProp('desk-1')).toBeNull();
+
+    const departing = sim.getActor('online-worker')!;
+    expect(departing.departing).toBe(true);
+    expect(departing.seated).toBe(false);
+    expect(departing.zOffsetPx).toBe(0);
+    expect(departing.state).toBe('walk');
+    expect(departing.path.length).toBeGreaterThan(0);
+
+    const metrics = sim.getMetrics({ scale: 1 });
+    const foot = gridToIso(
+      (departing.tileX + 0.5) * metrics.scale,
+      (departing.tileY + 0.5) * metrics.scale,
+      0,
+      metrics.originX,
+      metrics.originY,
+    );
+    const hit = sim.hitTestAtPoint(foot.sx, foot.sy - Math.round(ISO_AVATAR_HEIGHT / 2), { scale: 1 });
+    expect(hit?.type).not.toBe('agent');
+  });
+
+  it('ranks working/blocked/leased/active-card and pm agents above older idle agents up to maxVisibleActors', () => {
+    expect(MAX_VISIBLE_STUDIO_ACTORS).toBe(18);
+
+    const defaultCapSim = new StudioSimulation();
+    const twentyTwoAgents: AgentIdentity[] = Array.from({ length: 22 }, (_, idx) => ({
+      id: `agent-${String(idx).padStart(2, '0')}`,
+      display_name: `Agent ${idx}`,
+      department_id: 'core',
+      seat_id: null,
+      avatar_seed: `agent-${idx}`,
+      avatar_config_json: '{}',
+      status: 'idle',
+      current_card_id: null,
+      latest_artifact_id: null,
+      last_seen_at: `2026-12-16T00:${String(idx).padStart(2, '0')}:00.000Z`,
+      role: 'subagent',
+    }));
+    defaultCapSim.sync({
+      snapshot: { ...createEmptySnapshot(), active_agents: [] },
+      agents: twentyTwoAgents,
+    });
+    expect(defaultCapSim.getActors()).toHaveLength(MAX_VISIBLE_STUDIO_ACTORS);
+
+    // Custom cap test verifying exact priority tiers:
+    // (1) working / blocked / active lease / current_card_id (in_progress|blocked|review)
+    // (2) role === 'pm'
+    // (3) remaining idle sorted by last_seen_at desc (fallback id asc)
+    const rankedSim = new StudioSimulation({ maxVisibleActors: 6 });
+    const cards: BoardSnapshotOutput['cards'] = [
+      {
+        id: 'c_review',
+        title: 'In review',
+        column: 'review',
+        priority: 'P1',
+        rank: '000001',
+        department: 'qa',
+        repo: null,
+        target_release: null,
+        semver_bump: 'patch',
+        version: 1,
+        blocked_by: [],
+        active_lease_agent_id: null,
+      },
+      {
+        id: 'c_done',
+        title: 'Already done',
+        column: 'done',
+        priority: 'P2',
+        rank: '000002',
+        department: 'core',
+        repo: null,
+        target_release: null,
+        semver_bump: 'patch',
+        version: 1,
+        blocked_by: [],
+        active_lease_agent_id: null,
+      },
+      {
+        id: 'c_leased',
+        title: 'Leased card',
+        column: 'in_progress',
+        priority: 'P0',
+        rank: '000003',
+        department: 'core',
+        repo: null,
+        target_release: null,
+        semver_bump: 'patch',
+        version: 1,
+        blocked_by: [],
+        active_lease_agent_id: 'idle-with-lease',
+      },
+    ];
+    const activeLease: Lease = {
+      id: 'lease_active_1',
+      card_id: 'c_leased',
+      agent_id: 'idle-with-lease',
+      session_id: 'sess-lease',
+      lease_token: 1,
+      lease_expires_at: '2026-12-16T05:00:00.000Z',
+      last_heartbeat_at: '2026-12-16T00:00:00.000Z',
+      latest_artifact_id: null,
+      status: 'active',
+      created_at: '2026-12-16T00:00:00.000Z',
+    };
+    const pool: AgentIdentity[] = [
+      {
+        id: 'idle-oldest',
+        display_name: 'Oldest Idle',
+        department_id: 'art',
+        seat_id: null,
+        avatar_seed: 'idle-oldest',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T01:00:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'idle-with-done-card',
+        display_name: 'Idle Done Card',
+        department_id: 'art',
+        seat_id: null,
+        avatar_seed: 'idle-with-done-card',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: 'c_done',
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T02:00:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'idle-newest',
+        display_name: 'Newest Idle',
+        department_id: 'sound',
+        seat_id: null,
+        avatar_seed: 'idle-newest',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T09:00:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'pm-idle',
+        display_name: 'Idle PM',
+        department_id: 'release',
+        seat_id: null,
+        avatar_seed: 'pm-idle',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T00:30:00.000Z',
+        role: 'pm',
+      },
+      {
+        id: 'worker-sub',
+        display_name: 'Working Sub',
+        department_id: 'core',
+        seat_id: null,
+        avatar_seed: 'worker-sub',
+        avatar_config_json: '{}',
+        status: 'working',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T00:10:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'blocked-sub',
+        display_name: 'Blocked Sub',
+        department_id: 'qa',
+        seat_id: null,
+        avatar_seed: 'blocked-sub',
+        avatar_config_json: '{}',
+        status: 'blocked',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T00:15:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'idle-with-review-card',
+        display_name: 'Review Sub',
+        department_id: 'qa',
+        seat_id: null,
+        avatar_seed: 'idle-with-review-card',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: 'c_review',
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T00:05:00.000Z',
+        role: 'subagent',
+      },
+      {
+        id: 'idle-with-lease',
+        display_name: 'Leased Sub',
+        department_id: 'core',
+        seat_id: null,
+        avatar_seed: 'idle-with-lease',
+        avatar_config_json: '{}',
+        status: 'idle',
+        current_card_id: null,
+        latest_artifact_id: null,
+        last_seen_at: '2026-12-16T00:01:00.000Z',
+        role: 'subagent',
+      },
+    ];
+
+    rankedSim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        cards,
+      },
+      agents: pool,
+      leases: [activeLease],
+    });
+
+    const visibleIds = new Set(rankedSim.getActors().map((a) => a.agentId));
+    expect(visibleIds.size).toBe(6);
+    expect(visibleIds.has('worker-sub')).toBe(true);
+    expect(visibleIds.has('blocked-sub')).toBe(true);
+    expect(visibleIds.has('idle-with-review-card')).toBe(true);
+    expect(visibleIds.has('idle-with-lease')).toBe(true);
+    expect(visibleIds.has('pm-idle')).toBe(true);
+    expect(visibleIds.has('idle-newest')).toBe(true);
+    expect(visibleIds.has('idle-oldest')).toBe(false);
+    expect(visibleIds.has('idle-with-done-card')).toBe(false);
+
+    // Zero cap safely produces empty roster
+    const zeroSim = new StudioSimulation({ maxVisibleActors: 0 });
+    zeroSim.sync({ snapshot: createEmptySnapshot(), agents: pool });
+    expect(zeroSim.getActors()).toHaveLength(0);
+  });
+
+  it('walks departing actors toward the doorway with alpha fade and despawns within bounded 60 ticks', () => {
+    // Slow default stroll speed (~0.08 tiles/tick) exercises the 60-tick bounded fallback
+    const slowSim = new StudioSimulation();
+    const worker: AgentIdentity = {
+      id: 'walkout-slow',
+      display_name: 'Slow Walker',
+      department_id: 'core',
+      seat_id: 'desk-1',
+      avatar_seed: 'walkout-slow',
+      avatar_config_json: '{}',
+      status: 'working',
+      current_card_id: 't_slow',
+      latest_artifact_id: null,
+      last_seen_at: '2026-12-16T00:00:00.000Z',
+    };
+
+    slowSim.sync({
+      snapshot: {
+        ...createEmptySnapshot(),
+        active_agents: [
+          {
+            id: worker.id,
+            display_name: worker.display_name,
+            department_id: worker.department_id,
+            status: worker.status,
+            current_card_id: worker.current_card_id,
+          },
+        ],
+      },
+      agents: [worker],
+    });
+    expect(slowSim.getActor('walkout-slow')?.seated).toBe(true);
+
+    // Trigger departure
+    slowSim.sync({
+      snapshot: createEmptySnapshot(),
+      agents: [{ ...worker, status: 'offline', current_card_id: null }],
+    });
+
+    const atStart = slowSim.getActor('walkout-slow')!;
+    expect(atStart.departing).toBe(true);
+    expect(atStart.path.length).toBeGreaterThan(4);
+    const doorGoal = atStart.path[atStart.path.length - 1]!;
+    const startDist = Math.hypot(doorGoal.x - atStart.tileX, doorGoal.y - atStart.tileY);
+
+    // Repeated syncs while departing must not reset departure countdown
+    slowSim.step(20);
+    slowSim.sync({
+      snapshot: createEmptySnapshot(),
+      agents: [{ ...worker, status: 'offline', current_card_id: null }],
+    });
+
+    const midWalk = slowSim.getActor('walkout-slow')!;
+    expect(midWalk.departing).toBe(true);
+    expect(midWalk.state).toBe('walk');
+    const midDist = Math.hypot(doorGoal.x - midWalk.tileX, doorGoal.y - midWalk.tileY);
+    expect(midDist).toBeLessThan(startDist);
+
+    // Advance into fade window (departTicksRemaining < 15) and verify reduced globalAlpha during render
+    slowSim.step(30); // total 50 ticks -> 10 remaining
+    expect(slowSim.getActor('walkout-slow')).not.toBeNull();
+    const metrics = slowSim.getMetrics({ scale: 1 });
+    const audited = createAuditedIsoCanvas(metrics.canvasWidth, metrics.canvasHeight);
+    const observedAlphas: number[] = [];
+    const alphaSpyCtx: IsoCanvasContext = Object.create(audited.ctx);
+    alphaSpyCtx.fillRect = (x, y, w, h) => {
+      observedAlphas.push(alphaSpyCtx.globalAlpha ?? 1);
+      audited.ctx.fillRect(x, y, w, h);
+    };
+    slowSim.render(alphaSpyCtx, { scale: 1, hourOfDay: 13, showNameplates: true });
+    audited.assertAllInBounds();
+    expect(observedAlphas.some((alpha) => alpha > 0 && alpha < 0.9)).toBe(true);
+    expect(alphaSpyCtx.globalAlpha).toBe(1);
+
+    // Complete remaining ticks <= 60 total -> despawned
+    slowSim.step(10);
+    expect(slowSim.getActor('walkout-slow')).toBeNull();
+
+    // Fast walk speed despawns immediately upon reaching the doorway before 60 ticks
+    const fastSim = new StudioSimulation({ walkTilesPerTick: 1 });
+    fastSim.sync({
+      snapshot: createEmptySnapshot(),
+      agents: [worker],
+    });
+    fastSim.sync({
+      snapshot: createEmptySnapshot(),
+      agents: [{ ...worker, status: 'offline', current_card_id: null }],
+    });
+    const fastStart = fastSim.getActor('walkout-slow')!;
+    const stepsToDoor = fastStart.path.length;
+    expect(stepsToDoor).toBeLessThan(60);
+    fastSim.step(stepsToDoor - 1);
+    expect(fastSim.getActor('walkout-slow')?.departing).toBe(true);
+    fastSim.step(1);
+    expect(fastSim.getActor('walkout-slow')).toBeNull();
+  });
+
+  it('cancels departure smoothly when a departing agent returns to activeIds', () => {
+    const sim = new StudioSimulation({ walkTilesPerTick: 0.5 });
+    const returningAgent: AgentIdentity = {
+      id: 'boomerang-dev',
+      display_name: 'Boomerang Dev',
+      department_id: 'core',
+      seat_id: 'desk-2',
+      avatar_seed: 'boomerang-dev',
+      avatar_config_json: '{}',
+      status: 'working',
+      current_card_id: 't_boom',
+      latest_artifact_id: null,
+      last_seen_at: '2026-12-16T00:00:00.000Z',
+    };
+
+    sim.sync({ snapshot: createEmptySnapshot(), agents: [returningAgent] });
+    expect(sim.getActor('boomerang-dev')?.seated).toBe(true);
+
+    // Go offline and walk partway toward the doorway
+    sim.sync({
+      snapshot: createEmptySnapshot(),
+      agents: [{ ...returningAgent, status: 'offline', current_card_id: null }],
+    });
+    sim.step(4);
+    const midDeparture = sim.getActor('boomerang-dev')!;
+    expect(midDeparture.departing).toBe(true);
+    expect(sim.getActors()).toHaveLength(0);
+
+    // Return online before despawning
+    sim.sync({ snapshot: createEmptySnapshot(), agents: [returningAgent] });
+    const resumed = sim.getActor('boomerang-dev')!;
+    expect(resumed.departing).toBe(false);
+    expect(sim.getActors().map((a) => a.agentId)).toEqual(['boomerang-dev']);
+    expect(resumed.state).toBe('walk');
+
+    // Walks back to desk-2 and sits down cleanly (never despawns at 60 ticks)
+    sim.step(60);
+    const settled = sim.getActor('boomerang-dev')!;
+    expect(settled).not.toBeNull();
+    expect(settled.departing).toBe(false);
+    expect(settled.seated).toBe(true);
+    expect(['type', 'read']).toContain(settled.state);
   });
 });

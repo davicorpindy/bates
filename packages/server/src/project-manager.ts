@@ -1541,6 +1541,18 @@ export class ProjectStoreManager {
               ctx.sseHub.broadcast(event);
             }
           }
+          if (typeof ctx.store.sweepIdleAgents === 'function') {
+            const idleSwept = await ctx.store.sweepIdleAgents();
+            if (this.closed || !this.isContextOpen(ctx)) {
+              continue;
+            }
+            if (idleSwept.events.length > 0) {
+              const sorted = [...idleSwept.events].sort((a, b) => a.seq - b.seq);
+              for (const event of sorted) {
+                ctx.sseHub.broadcast(event);
+              }
+            }
+          }
         } catch {
           // Keep sweeper resilient across transient SQLite busy errors or shutdown races
         }

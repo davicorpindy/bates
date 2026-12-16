@@ -202,6 +202,8 @@ export interface StoreDependencies {
   receipt_verifier?: ReceiptVerifier | undefined;
   policy_evaluator?: PolicyEvaluator | undefined;
   now?: (() => Date) | undefined;
+  subagentIdleTtlSeconds?: number | undefined;
+  pmIdleTtlSeconds?: number | undefined;
 }
 
 // ============================================================================
@@ -337,6 +339,30 @@ export interface SweepExpiredLeasesResult {
   expired_lease_ids: string[];
   requeued_card_ids: string[];
   dead_lettered_card_ids: string[];
+  events: EventRecord[];
+}
+
+export interface ListAgentsOptions {
+  includeOffline?: boolean | undefined;
+}
+
+export interface SweepIdleAgentsOptions {
+  subagentIdleTtlSeconds?: number | undefined;
+  pmIdleTtlSeconds?: number | undefined;
+}
+
+export interface SweepIdleAgentsResult {
+  retired_agent_ids: string[];
+  events: EventRecord[];
+}
+
+export interface RetireAgentResult {
+  agent: AgentIdentity;
+  event: EventRecord | null;
+}
+
+export interface RetireIdleAgentsResult {
+  retired_agent_ids: string[];
   events: EventRecord[];
 }
 
@@ -595,7 +621,14 @@ export interface Store {
   listDepartments(): Promise<Department[]>;
   upsertAgent(input: UpsertAgentInput, actor?: ActorContext): Promise<AgentIdentity>;
   getAgent(id: string): Promise<AgentIdentity | null>;
-  listAgents(departmentId?: string): Promise<AgentIdentity[]>;
+  listAgents(departmentId?: string, options?: ListAgentsOptions): Promise<AgentIdentity[]>;
+  sweepIdleAgents?(
+    now?: string,
+    actor?: ActorContext,
+    options?: SweepIdleAgentsOptions,
+  ): Promise<SweepIdleAgentsResult>;
+  retireAgent?(agentId: string, actor?: ActorContext): Promise<RetireAgentResult>;
+  retireIdleAgents?(actor?: ActorContext): Promise<RetireIdleAgentsResult>;
 
   // Export Hash Tracking (3-way drift detection)
   getExportHash(relPath: string): Promise<ExportHashRecord | null>;

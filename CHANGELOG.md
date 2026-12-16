@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.0-dev]
+
+- **Auto Idle-to-Offline Agent Retirement (`core`, `server`)**: Added automatic idle agent retirement (`600s` subagent / `1800s` PM TTLs) with lazy sweep + 30 s server sweeper, `agent.offline` SSE events, active-only `/api/agents` default (`?include_offline=1` opt-in), and manual `retireAgent` / `retireIdleAgents` endpoints (`POST /api/agents/:id/offline`, `POST /api/agents/retire-idle`).
+- **Studio Offline Filtering, Render Cap & Walk-Out Departure (`web/studio`)**: Filtered offline agents from Studio, added `MAX_VISIBLE_STUDIO_ACTORS = 18` render cap prioritizing active/PM crew, and added smooth doorway walk-out departure animation for retired actors.
+- **Manual Studio Retirement Controls (`web`)**: Added **Send Home** button in the Studio agent inspector and **Clear idle (N)** toolbar button with live `agent.offline` SSE refresh.
+
 ## [0.15.0-dev]
 
 - **Persistent Per-Project Studio Simulation (`t_100`)**: Added a persistent per-project Studio simulation registry (`simulation-registry`) so agents do not re-spawn on tab switches, existing crew spawn seated at their desks, remount catch-up ticks are capped, and camera/view state persists across navigation.
