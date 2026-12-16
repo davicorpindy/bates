@@ -7,7 +7,14 @@ import { isBatesError } from './errors.js';
 import { applyMigrations, MIGRATIONS } from './migrations.js';
 import { signClientAttestation } from './receipt-attestation.js';
 import { GitReceiptVerifier } from './receipt-verifier.js';
-import { EVENT_TYPES } from './schemas.js';
+import {
+  EVENT_TYPES,
+  columnToKanvasState,
+  computeDerivedBlocked,
+  formatDisplayId,
+  kanvasStateToColumn,
+  normalizeCardColumn,
+} from './schemas.js';
 import { SqliteStore } from './sqlite-store.js';
 import type { PolicyEvaluator, ReceiptVerifier } from './store.js';
 import type { ActorContext, ReceiptSubmission } from './types.js';
@@ -842,6 +849,7 @@ describe('SqliteStore', () => {
         '003_agent_role_harness',
         '004_timing_summary_gate',
         '005_receipt_verification_tiers',
+        '006_bates_kanvas_workflow',
       ]);
 
       const card = await store.getCard('c_legacy');
@@ -3047,6 +3055,384 @@ describe('SqliteStore', () => {
       } else {
         process.env.BATES_PM_IDLE_TTL_SECONDS = prevPmEnv;
       }
+    }
+  });
+
+  it('27. Kanvas groups, deterministic <PREFIX>-<NN> display_id allocation, prefix rename, and state mapping helpers', async () => {
+    expect(columnToKanvasState('backlog')).toBe('proposed');
+    expect(columnToKanvasState('ready')).toBe('todo');
+    expect(columnToKanvasState('ready', true)).toBe('blocked');
+    expect(columnToKanvasState('in_progress')).toBe('doing');
+    expect(columnToKanvasState('review')).toBe('review');
+    expect(columnToKanvasState('done')).toBe('done');
+    expect(kanvasStateToColumn('proposed')).toBe('backlog');
+    expect(kanvasStateToColumn('todo')).toBe('ready');
+    expect(kanvasStateToColumn('doing')).toBe('in_progress');
+    expect(normalizeCardColumn('doing')).toBe('in_progress');
+    expect(normalizeCardColumn('unknown')).toBeNull();
+    expect(formatDisplayId('sm', 1)).toBe('SM-01');
+    expect(formatDisplayId('l0c', 105)).toBe('L0C-105');
+    expect(computeDerivedBlocked('ready', [])).toBe(false);
+    expect(computeDerivedBlocked('ready', ['c_1'])).toBe(true);
+    expect(computeDerivedBlocked('blocked', [])).toBe(true);
+
+    const store = new SqliteStore(':memory:');
+    try {
+      const { group: g1 } = await store.createGroup(
+        { id: 'grp_sm', name: 'State Machine', prefix: 'sm', color: '#2bb3a3' },
+        USER_ACTOR,
+      );
+      expect(g1.prefix).toBe('SM');
+      expect(g1.next_seq).toBe(1);
+
+      await expect(
+        store.createGroup({ name: 'Dup', prefix: 'SM' }, USER_ACTOR),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', statusCode: 400 });
+
+      const c1 = await store.createCard(
+        { id: 'c_sm_1', title: 'First', group_id: g1.id, column: 'ready' },
+        USER_ACTOR,
+      );
+      const c2 = await store.createCard(
+        { id: 'c_sm_2', title: 'Second', group: 'sm', state: 'todo' },
+        USER_ACTOR,
+      );
+      expect(c1.card.display_seq).toBe(1);
+      expect(c1.card.display_id).toBe('SM-01');
+      expect(c2.card.display_seq).toBe(2);
+      expect(c2.card.display_id).toBe('SM-02');
+      expect(c2.card.column).toBe('ready');
+
+      const reloadedGroup = await store.getGroup('sm');
+      expect(reloadedGroup?.next_seq).toBe(3);
+
+      const { group: renamed } = await store.updateGroup(
+        { id: g1.id, prefix: 'st', name: 'State Engine' },
+        USER_ACTOR,
+      );
+      expect(renamed.prefix).toBe('ST');
+      expect((await store.getCardOrThrow('c_sm_1')).display_id).toBe('ST-01');
+      expect((await store.getCardOrThrow('c_sm_2')).display_id).toBe('ST-02');
+      expect((await store.listGroups()).map((g) => g.name)).toEqual(['State Engine']);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('28. proposals (batchPropose, approveProposal, approveAllProposals, withdrawProposal) and updateCard draft-sandbox guard', async () => {
+    const store = new SqliteStore(':memory:');
+    const agent = agentActor('planner_1');
+    try {
+      const batch = await store.batchPropose(
+        {
+          groups: [{ id: 'grp_ev', name: 'Eval', prefix: 'EV' }],
+          tasks: [
+            {
+              id: 'c_prop_1',
+              title: 'Draft task 1',
+              description: 'Initial agent draft',
+              group_id: 'grp_ev',
+              yolo_mode: 'yolo',
+            },
+            {
+              id: 'c_prop_2',
+              title: 'Draft task 2',
+              description: 'Second agent draft',
+              group_id: 'grp_ev',
+              depends_on: ['c_prop_1'],
+            },
+            {
+              id: 'c_prop_3',
+              title: 'Draft task 3',
+              description: 'Will be withdrawn',
+              group_id: 'grp_ev',
+            },
+          ],
+        },
+        agent,
+      );
+      expect(batch.groups).toHaveLength(1);
+      expect(batch.cards.map((c) => c.display_id)).toEqual(['EV-01', 'EV-02', 'EV-03']);
+      expect(batch.cards.every((c) => c.column === 'backlog')).toBe(true);
+
+      // While in backlog (proposed), agent MAY edit title, description, manual_order
+      const draftEdited = await store.updateCard(
+        {
+          id: 'c_prop_1',
+          expected_version: 1,
+          title: 'Draft task 1 (refined)',
+          description: 'Refined in backlog sandbox',
+          manual_order: 2,
+        },
+        agent,
+      );
+      expect(draftEdited.card.title).toBe('Draft task 1 (refined)');
+      expect(draftEdited.card.manual_order).toBe(2);
+
+      // Agent cannot approve proposals; user approves c_prop_1
+      await expect(
+        store.approveProposal({ card_id: 'c_prop_1' }, agent),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      const approved = await store.approveProposal(
+        { card_id: 'c_prop_1' },
+        USER_ACTOR,
+      );
+      expect(approved.card.column).toBe('ready');
+
+      // Once approved (ready/in_progress/review/done), agent CANNOT destructively edit title or description
+      await expect(
+        store.updateCard(
+          {
+            id: 'c_prop_1',
+            expected_version: approved.card.version,
+            title: 'Sneaky rewrite',
+          },
+          agent,
+        ),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      await expect(
+        store.updateCard(
+          {
+            id: 'c_prop_1',
+            expected_version: approved.card.version,
+            description: 'Sneaky description rewrite',
+          },
+          agent,
+        ),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      // Agent CAN still update non-destructive metadata fields cleanly
+      const metaUpdate = await store.updateCard(
+        {
+          id: 'c_prop_1',
+          expected_version: approved.card.version,
+          pr_url: 'https://example.test/pr/1',
+        },
+        agent,
+      );
+      expect(metaUpdate.card.pr_url).toBe('https://example.test/pr/1');
+
+      // Unapproved proposal c_prop_3 can be withdrawn; approved c_prop_1 cannot
+      await expect(
+        store.withdrawProposal({ card_id: 'c_prop_1' }, agent),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+      const withdrawn = await store.withdrawProposal({ card_id: 'c_prop_3' }, agent);
+      expect(withdrawn.withdrawn).toBe(true);
+      expect(await store.getCard('c_prop_3')).toBeNull();
+
+      // approveAllProposals moves remaining backlog cards in group to ready
+      const batchApprove = await store.approveAllProposals(
+        { group_id: 'grp_ev' },
+        USER_ACTOR,
+      );
+      expect(batchApprove.count).toBe(1);
+      expect(batchApprove.cards[0]?.id).toBe('c_prop_2');
+      expect(batchApprove.cards[0]?.column).toBe('ready');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('29. started_by ownership, takeover guard, askHuman interrupt lifecycle, and task_notes CRUD without overwriting description', async () => {
+    let nowMs = Date.parse('2026-12-16T12:00:00.000Z');
+    const store = new SqliteStore(':memory:', { now: () => new Date(nowMs) });
+    const agent = agentActor('core-engineer', 'sess_kanvas');
+    try {
+      await store.createCard(
+        {
+          id: 'c_human_owned',
+          title: 'Human started task',
+          description: 'Original spec',
+          column: 'in_progress',
+        },
+        USER_ACTOR,
+      );
+      const humanOwned = await store.getCardOrThrow('c_human_owned');
+      expect(humanOwned.started_by).toBe('human');
+
+      // Agent cannot silently claim a human-started in_progress task without takeover: true
+      await expect(
+        store.claimCard(
+          { card_id: 'c_human_owned', agent_id: 'core-engineer', session_id: 'sess_kanvas' },
+          agent,
+        ),
+      ).rejects.toMatchObject({ code: 'ALREADY_CLAIMED', statusCode: 409 });
+
+      const takeoverClaim = await store.claimCard(
+        {
+          card_id: 'c_human_owned',
+          agent_id: 'core-engineer',
+          session_id: 'sess_kanvas',
+          takeover: true,
+        },
+        agent,
+      );
+      expect(takeoverClaim.column).toBe('in_progress');
+      expect((await store.getCardOrThrow('c_human_owned')).started_by).toBe('core-engineer');
+
+      // askHuman sets waiting_for_human, question_text, asked_at, asked_by, creates question note, and switches work segment
+      nowMs += 10_000;
+      const asked = await store.askHuman(
+        {
+          card_id: 'c_human_owned',
+          question: 'Should we keep legacy fallback?',
+          lease_token: takeoverClaim.lease_token,
+        },
+        agent,
+      );
+      expect(asked.card.waiting_for_human).toBe(true);
+      expect(asked.card.question_text).toBe('Should we keep legacy fallback?');
+      expect(asked.card.asked_by).toBe('core-engineer');
+      expect(asked.card.asked_at).toBe('2026-12-16T12:00:10.000Z');
+      expect(asked.note.kind).toBe('question');
+
+      // Subsequent non-question task_note clears waiting_for_human & question_text
+      nowMs += 5_000;
+      const reply = await store.createTaskNote(
+        {
+          card_id: 'c_human_owned',
+          kind: 'note',
+          body: 'Yes, keep legacy fallback.',
+        },
+        USER_ACTOR,
+      );
+      expect(reply.card.waiting_for_human).toBe(false);
+      expect(reply.card.question_text).toBeNull();
+      expect(reply.note.edited_at).toBeNull();
+
+      // Agent cannot edit/delete human-authored note; user can edit & delete notes
+      await expect(
+        store.updateTaskNote({ id: reply.note.id, body: 'Tampered' }, agent),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+      await expect(
+        store.deleteTaskNote(reply.note.id, agent),
+      ).rejects.toMatchObject({ code: 'POLICY_DENIED', statusCode: 403 });
+
+      nowMs += 2_000;
+      const editedNote = await store.updateTaskNote(
+        { id: reply.note.id, body: 'Yes, keep legacy fallback for v1.' },
+        USER_ACTOR,
+      );
+      expect(editedNote.note.edited_at).toBe('2026-12-16T12:00:17.000Z');
+      expect(editedNote.note.body).toBe('Yes, keep legacy fallback for v1.');
+
+      // requestReview + reviewCard(deny) + completeCard create structured notes and NEVER overwrite card.description
+      await store.requestReview(
+        {
+          card_id: 'c_human_owned',
+          agent_id: 'core-engineer',
+          session_id: 'sess_kanvas',
+          lease_token: takeoverClaim.lease_token,
+          summary: 'First pass complete',
+        },
+        agent,
+      );
+      const denied = await store.reviewCard(
+        {
+          card_id: 'c_human_owned',
+          decision: 'deny',
+          note: 'Add edge-case test',
+        },
+        USER_ACTOR,
+      );
+      expect(denied.card.description).toBe('Original spec');
+
+      await store.completeCard(
+        {
+          card_id: 'c_human_owned',
+          agent_id: 'core-engineer',
+          session_id: 'sess_kanvas',
+          lease_token: takeoverClaim.lease_token,
+          ack_card_version: denied.card.version,
+          last_seen_seq: denied.event_seq,
+          summary: 'Final verified summary',
+          receipt: validReceipt(),
+        },
+        agent,
+      );
+      const doneCard = await store.getCardOrThrow('c_human_owned');
+      expect(doneCard.description).toBe('Original spec');
+      expect(doneCard.completion_summary).toBe('Final verified summary');
+
+      const notes = await store.listTaskNotes('c_human_owned');
+      expect(notes.map((n) => n.kind)).toEqual([
+        'question',
+        'note',
+        'summary',
+        'change_request',
+        'summary',
+      ]);
+
+      const deleted = await store.deleteTaskNote(editedNote.note.id, USER_ACTOR);
+      expect(deleted.deleted).toBe(true);
+      expect(await store.listTaskNotes('c_human_owned')).toHaveLength(4);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('30. computes derived_blocked from dependencies, supports reorderGroupCards manual_order, and surfaces Kanvas fields in board_snapshot', async () => {
+    const store = new SqliteStore(':memory:');
+    try {
+      const { group } = await store.createGroup(
+        { id: 'grp_ord', name: 'Ordering', prefix: 'OR' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        { id: 'c_up', title: 'Upstream', group_id: group.id, column: 'ready' },
+        USER_ACTOR,
+      );
+      await store.createCard(
+        {
+          id: 'c_down',
+          title: 'Downstream',
+          group_id: group.id,
+          column: 'ready',
+          depends_on: ['c_up'],
+          yolo_mode: 'yolo_before',
+        },
+        USER_ACTOR,
+      );
+
+      expect((await store.getCardOrThrow('c_up')).derived_blocked).toBe(false);
+      expect((await store.getCardOrThrow('c_down')).derived_blocked).toBe(true);
+
+      const snapBefore = await store.getBoardSnapshot();
+      const downSummaryBefore = snapBefore.cards.find((c) => c.id === 'c_down');
+      expect(downSummaryBefore?.derived_blocked).toBe(true);
+      expect(downSummaryBefore?.display_id).toBe('OR-02');
+      expect(downSummaryBefore?.group_id).toBe(group.id);
+      expect(downSummaryBefore?.yolo_mode).toBe('yolo_before');
+
+      const reordered = await store.reorderGroupCards(
+        { group_id: group.id, card_ids: ['c_down', 'c_up'] },
+        USER_ACTOR,
+      );
+      expect(reordered.cards.map((c) => [c.id, c.manual_order])).toEqual([
+        ['c_down', 0],
+        ['c_up', 1],
+      ]);
+
+      // Completing upstream unblocks downstream's derived_blocked
+      const claimUp = await store.claimCard(
+        { card_id: 'c_up', agent_id: 'worker_1', session_id: 'sess_1' },
+        agentActor('worker_1', 'sess_1'),
+      );
+      await store.completeCard(
+        {
+          card_id: 'c_up',
+          agent_id: 'worker_1',
+          session_id: 'sess_1',
+          lease_token: claimUp.lease_token,
+          receipt: validReceipt(),
+        },
+        agentActor('worker_1', 'sess_1'),
+      );
+      expect((await store.getCardOrThrow('c_down')).derived_blocked).toBe(false);
+    } finally {
+      await store.close();
     }
   });
 });

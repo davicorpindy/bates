@@ -347,6 +347,56 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_receipts_card_id ON receipts(card_id, created_at);
     `,
   },
+  {
+    id: '006_bates_kanvas_workflow',
+    description:
+      'Add groups, deterministic display IDs, Kanvas ask interrupt columns, started_by, manual_order, yolo_mode, and task_notes',
+    sql: `
+      CREATE TABLE IF NOT EXISTS groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        prefix TEXT NOT NULL UNIQUE CHECK (length(prefix) >= 1 AND length(prefix) <= 6),
+        color TEXT,
+        position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+        next_seq INTEGER NOT NULL DEFAULT 1 CHECK (next_seq >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_groups_position ON groups(position, id);
+
+      ALTER TABLE cards ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE SET NULL;
+      ALTER TABLE cards ADD COLUMN display_seq INTEGER CHECK (display_seq IS NULL OR display_seq >= 1);
+      ALTER TABLE cards ADD COLUMN display_id TEXT;
+      ALTER TABLE cards ADD COLUMN waiting_for_human INTEGER NOT NULL DEFAULT 0 CHECK (waiting_for_human IN (0, 1));
+      ALTER TABLE cards ADD COLUMN question_text TEXT;
+      ALTER TABLE cards ADD COLUMN asked_at TEXT;
+      ALTER TABLE cards ADD COLUMN asked_by TEXT;
+      ALTER TABLE cards ADD COLUMN started_by TEXT;
+      ALTER TABLE cards ADD COLUMN manual_order INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE cards ADD COLUMN yolo_mode TEXT NOT NULL DEFAULT 'off' CHECK (yolo_mode IN ('off', 'yolo', 'yolo_before'));
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_display_id ON cards(display_id) WHERE display_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_cards_group_seq ON cards(group_id, display_seq);
+      CREATE INDEX IF NOT EXISTS idx_cards_waiting_human ON cards(waiting_for_human, "column");
+      CREATE INDEX IF NOT EXISTS idx_cards_manual_order ON cards(manual_order, id);
+
+      CREATE TABLE IF NOT EXISTS task_notes (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        author_type TEXT NOT NULL CHECK (author_type IN ('user', 'agent', 'system')),
+        author_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note', 'question', 'change_request', 'plan', 'summary', 'system')),
+        body TEXT NOT NULL,
+        attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        edited_at TEXT
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_task_notes_card_created ON task_notes(card_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_task_notes_kind ON task_notes(card_id, kind);
+    `,
+  },
 ];
 
 export interface ApplyMigrationsOptions {

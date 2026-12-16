@@ -28,6 +28,7 @@ import type {
   ExportHashRecord,
   GetPolicyInput,
   GetPolicyOutput,
+  Group,
   HeartbeatInput,
   HeartbeatOutput,
   IdempotencyRecord,
@@ -50,9 +51,13 @@ import type {
   RequestReviewOutput,
   ReviewVerdict,
   SemverBump,
+  TaskNote,
+  TaskNoteKind,
   VerificationMode,
   WorkMetricsFilter,
   WorkMetricsOutput,
+  WorkflowState,
+  YoloMode,
 } from './types.js';
 
 // ============================================================================
@@ -222,6 +227,7 @@ export interface CreateCardInput {
   title: string;
   description?: string | undefined;
   column?: CardColumn | undefined;
+  state?: WorkflowState | undefined;
   priority?: Priority | undefined;
   rank?: string | undefined;
   department?: string | null | undefined;
@@ -236,6 +242,13 @@ export interface CreateCardInput {
   requires_approval?: boolean | undefined;
   metadata_json?: string | undefined;
   depends_on?: string[] | undefined;
+  group_id?: string | null | undefined;
+  group?: string | undefined;
+  display_seq?: number | undefined;
+  display_id?: string | undefined;
+  started_by?: string | null | undefined;
+  manual_order?: number | undefined;
+  yolo_mode?: YoloMode | undefined;
   idempotency_key?: string | undefined;
 }
 
@@ -247,11 +260,14 @@ export interface CreateCardResult {
 
 export interface ListCardsFilter {
   column?: CardColumn | undefined;
+  state?: WorkflowState | undefined;
   columns?: ReadonlyArray<CardColumn> | undefined;
   department?: string | undefined;
   repo?: string | undefined;
   target_release?: string | undefined;
   priority?: Priority | undefined;
+  group_id?: string | null | undefined;
+  waiting_for_human?: boolean | undefined;
   limit?: number | undefined;
 }
 
@@ -265,6 +281,7 @@ export interface UpdateCardInput {
   title?: string | undefined;
   description?: string | undefined;
   column?: CardColumn | undefined;
+  state?: WorkflowState | undefined;
   priority?: Priority | undefined;
   rank?: string | undefined;
   department?: string | null | undefined;
@@ -278,7 +295,120 @@ export interface UpdateCardInput {
   tags?: string[] | undefined;
   requires_approval?: boolean | undefined;
   metadata_json?: string | undefined;
+  group_id?: string | null | undefined;
+  started_by?: string | null | undefined;
+  manual_order?: number | undefined;
+  yolo_mode?: YoloMode | undefined;
   idempotency_key?: string | undefined;
+}
+
+export interface CreateGroupInput {
+  id?: string | undefined;
+  name: string;
+  prefix: string;
+  color?: string | null | undefined;
+  position?: number | undefined;
+  next_seq?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface UpdateGroupInput {
+  id: string;
+  name?: string | undefined;
+  prefix?: string | undefined;
+  color?: string | null | undefined;
+  position?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface ReorderGroupCardsInput {
+  group_id: string | null;
+  card_ids: string[];
+  idempotency_key?: string | undefined;
+}
+
+export type ProposeTaskInput = Omit<CreateCardInput, 'column' | 'state'>;
+
+export interface BatchProposeInput {
+  groups?: CreateGroupInput[] | undefined;
+  tasks: ProposeTaskInput[];
+  idempotency_key?: string | undefined;
+}
+
+export interface BatchProposeResult {
+  groups: Group[];
+  cards: Card[];
+  events: EventRecord[];
+}
+
+export interface ApproveProposalInput {
+  card_id: string;
+  expected_version?: number | undefined;
+  clear_requires_approval?: boolean | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface ApproveAllProposalsInput {
+  group_id?: string | undefined;
+  clear_requires_approval?: boolean | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface WithdrawProposalInput {
+  card_id: string;
+  expected_version?: number | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface AskHumanInput {
+  card_id: string;
+  question: string;
+  asked_by?: string | undefined;
+  expected_version?: number | undefined;
+  lease_token?: number | undefined;
+  attachment_ids?: string[] | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface AskHumanResult {
+  card: Card;
+  note: TaskNote;
+  event: EventRecord;
+}
+
+export interface CreateTaskNoteInput {
+  id?: string | undefined;
+  card_id: string;
+  kind?: TaskNoteKind | undefined;
+  body: string;
+  attachment_ids?: string[] | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface CreateTaskNoteResult {
+  note: TaskNote;
+  card: Card;
+  event: EventRecord;
+}
+
+export interface UpdateTaskNoteInput {
+  id: string;
+  body: string;
+  kind?: TaskNoteKind | undefined;
+  attachment_ids?: string[] | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface UpdateTaskNoteResult {
+  note: TaskNote;
+  event: EventRecord;
+}
+
+export interface DeleteTaskNoteResult {
+  deleted: true;
+  id: string;
+  card_id: string;
+  event: EventRecord;
 }
 
 export interface UpdateCardResult {
@@ -635,4 +765,57 @@ export interface Store {
   listExportHashes(): Promise<ExportHashRecord[]>;
   setExportHash(record: ExportHashRecord): Promise<void>;
   deleteExportHash(relPath: string): Promise<void>;
+
+  // Kanvas Groups, Proposals, Ask Interrupts, and Structured Task Notes (Migration 006)
+  createGroup?(
+    input: CreateGroupInput,
+    actor: ActorContext,
+  ): Promise<{ group: Group; event: EventRecord }>;
+  getGroup?(idOrPrefix: string): Promise<Group | null>;
+  listGroups?(): Promise<Group[]>;
+  updateGroup?(
+    input: UpdateGroupInput,
+    actor: ActorContext,
+  ): Promise<{ group: Group; event: EventRecord }>;
+  reorderGroupCards?(
+    input: ReorderGroupCardsInput,
+    actor: ActorContext,
+  ): Promise<{ cards: Card[]; event: EventRecord }>;
+  proposeTask?(
+    input: ProposeTaskInput,
+    actor: ActorContext,
+  ): Promise<CreateCardResult>;
+  batchPropose?(
+    input: BatchProposeInput,
+    actor: ActorContext,
+  ): Promise<BatchProposeResult>;
+  approveProposal?(
+    input: ApproveProposalInput,
+    actor: ActorContext,
+  ): Promise<UpdateCardResult>;
+  approveAllProposals?(
+    input: ApproveAllProposalsInput | undefined,
+    actor: ActorContext,
+  ): Promise<{ cards: Card[]; count: number; events: EventRecord[] }>;
+  withdrawProposal?(
+    input: WithdrawProposalInput,
+    actor: ActorContext,
+  ): Promise<{ withdrawn: true; card_id: string; event: EventRecord }>;
+  askHuman?(
+    input: AskHumanInput,
+    actor: ActorContext,
+  ): Promise<AskHumanResult>;
+  createTaskNote?(
+    input: CreateTaskNoteInput,
+    actor: ActorContext,
+  ): Promise<CreateTaskNoteResult>;
+  updateTaskNote?(
+    input: UpdateTaskNoteInput,
+    actor: ActorContext,
+  ): Promise<UpdateTaskNoteResult>;
+  deleteTaskNote?(
+    id: string,
+    actor: ActorContext,
+  ): Promise<DeleteTaskNoteResult>;
+  listTaskNotes?(cardId: string, kind?: TaskNoteKind): Promise<TaskNote[]>;
 }
