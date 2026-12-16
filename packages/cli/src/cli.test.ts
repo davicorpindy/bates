@@ -586,7 +586,7 @@ describe('@bureauhaus/cli', () => {
     expect(verRes.code).toBe(0);
     expect(verRes.stdout[0]).toBe(BUREAUHAUS_CLI_VERSION);
     expect(verRes.stdout[0]).toBe(resolveInstalledVersion());
-    expect(verRes.stdout[0]).toBe('0.15.0-dev');
+    expect(verRes.stdout[0]).toBe('0.16.0-dev');
 
     const missingOut = await execCli(['export'], workDir);
     expect(missingOut.code).toBe(1);
@@ -841,9 +841,9 @@ describe('@bureauhaus/cli', () => {
       cachePath,
       JSON.stringify({
         current_version: BUREAUHAUS_CLI_VERSION,
-        latest_version: '0.15.0-rc.1',
+        latest_version: '0.16.0-rc.1',
         update_available: true,
-        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.15.0-rc.1',
+        release_url: 'https://github.com/davicorpindy/bureauhaus/releases/tag/v0.16.0-rc.1',
         checked_at: new Date().toISOString(),
       }),
       'utf8',
@@ -873,7 +873,7 @@ describe('@bureauhaus/cli', () => {
       expect(parsed.exitCode).toBe(0);
       expect(parsed.updated).toBe(false);
       expect(parsed.check.current_version).toBe(BUREAUHAUS_CLI_VERSION);
-      expect(parsed.check.latest_version).toBe('0.15.0-rc.1');
+      expect(parsed.check.latest_version).toBe('0.16.0-rc.1');
       expect(parsed.check.update_available).toBe(true);
       expect(parsed.check.source).toBe('cache');
     } finally {
@@ -910,7 +910,7 @@ describe('@bureauhaus/cli', () => {
       const addr = await server.start();
       const healthRes = await fetch(`${addr.url}/api/health`);
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.15.0-dev' });
+      expect(await healthRes.json()).toMatchObject({ ok: true, version: '0.16.0-dev' });
 
       const sseRes = await fetch(`${addr.url}/api/events`, {
         headers: { Authorization: 'Bearer sse-update-token' },
