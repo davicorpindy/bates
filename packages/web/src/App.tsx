@@ -55,6 +55,8 @@ import {
   hasServerOrUiMismatch,
   latestAgentProgress,
   patchCardWithOcc,
+  retireAgent,
+  retireIdleAgents,
   submitCardReview,
   subscribeToBoardEvents,
   switchProjectOnServer,
@@ -792,6 +794,7 @@ export function App() {
           setReleasesRefreshSeq((seq) => seq + 1);
         }
         if (
+          event.event_type === 'agent.offline' ||
           event.event_type === 'card.review_approved' ||
           event.event_type === 'card.review_denied'
         ) {
@@ -1468,6 +1471,93 @@ export function App() {
     ],
   );
 
+  const handleRetireAgent = useCallback(
+    async (agentId: string) => {
+      if (connectionMode === 'preview') {
+        return;
+      }
+      try {
+        await executeWithAuthRecovery(
+          (token) =>
+            retireAgent(
+              { baseUrl: apiBaseUrl, token, projectId: activeProjectId },
+              agentId,
+            ),
+          {
+            authPromptNotice:
+              'Enter your Bureauhaus Bearer token to send agents home.',
+          },
+        );
+        await loadBoard(activeProjectId, { silent: true });
+        showToast('info', `Sent ${agentId} home`);
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : `Failed to send ${agentId} home`,
+          );
+        }
+        throw err;
+      }
+    },
+    [
+      activeProjectId,
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      loadBoard,
+      showToast,
+    ],
+  );
+
+  const handleRetireIdleAgents = useCallback(async () => {
+    if (connectionMode === 'preview') {
+      return;
+    }
+    try {
+      const res = await executeWithAuthRecovery(
+        (token) =>
+          retireIdleAgents({
+            baseUrl: apiBaseUrl,
+            token,
+            projectId: activeProjectId,
+          }),
+        {
+          authPromptNotice:
+            'Enter your Bureauhaus Bearer token to clear idle agents.',
+        },
+      );
+      await loadBoard(activeProjectId, { silent: true });
+      const count =
+        typeof res.retired_count === 'number'
+          ? res.retired_count
+          : Array.isArray(res.retired_agent_ids)
+            ? res.retired_agent_ids.length
+            : null;
+      showToast(
+        'info',
+        count !== null
+          ? `Cleared ${String(count)} idle ${count === 1 ? 'agent' : 'agents'}`
+          : 'Cleared idle agents',
+      );
+    } catch (err) {
+      if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Failed to clear idle agents',
+        );
+      }
+      throw err;
+    }
+  }, [
+    activeProjectId,
+    apiBaseUrl,
+    connectionMode,
+    executeWithAuthRecovery,
+    loadBoard,
+    showToast,
+  ]);
+
   const pendingDecisions = useMemo(
     () => boardState.snapshot.pending_decisions ?? [],
     [boardState.snapshot.pending_decisions],
@@ -1978,6 +2068,12 @@ export function App() {
             nowMs={nowMs}
             onSelectCardId={handleSelectCardId}
             onReturnToBoard={() => setActiveView('board')}
+            onRetireAgent={
+              connectionMode === 'preview' ? undefined : handleRetireAgent
+            }
+            onRetireIdleAgents={
+              connectionMode === 'preview' ? undefined : handleRetireIdleAgents
+            }
           />
         ) : activeView === 'decisions' ? (
           <DecisionsBoard
