@@ -10,6 +10,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -72,6 +73,9 @@ export interface GraphContextMenuState {
 }
 
 export interface GraphViewProps {
+  workspaceKey?: string;
+  allCards?: ReadonlyArray<BoardCardView>;
+  onChangeGroup?: (card: BoardCardView, groupId: string | null) => Promise<void>;
   cards: ReadonlyArray<BoardCardView>;
   groups: ReadonlyArray<Group>;
   dependencies: ReadonlyArray<CardDependency>;
@@ -208,9 +212,9 @@ function stateLabelForCard(card: BoardCardView): string {
     case 'backlog':
       return 'Proposed';
     case 'ready':
-      return 'To do';
+      return 'Ready';
     case 'in_progress':
-      return 'Doing';
+      return 'In progress';
     case 'review':
       return 'Review';
     case 'done':
@@ -234,7 +238,7 @@ function cardSurfaceClasses(
     (state !== 'done' && state !== 'proposed' && (card.derived_blocked || card.blocked_by.length > 0));
 
   const classes = [
-    'group absolute select-none rounded-md border text-left transition-all duration-150',
+    'group absolute select-none rounded-lg border text-left shadow-sm transition-[opacity,box-shadow,border-color] duration-150 hover:shadow-md',
     'bg-[var(--bh-bg-surface)] text-[var(--bh-text-primary)]',
   ];
 
@@ -268,7 +272,32 @@ function cardSurfaceClasses(
   return classes.join(' ');
 }
 
+function readGraphView(key: string | null) {
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as {
+      laneOrder?: string[];
+      orientation: GraphOrientation;
+      manualMode: boolean;
+      levelGap: number;
+      showDone: boolean;
+      camera: { k: number; x: number; y: number };
+    } | null;
+    if (!saved || !['horizontal', 'vertical'].includes(saved.orientation)
+      || typeof saved.manualMode !== 'boolean' || typeof saved.showDone !== 'boolean'
+      || !Number.isFinite(saved.levelGap) || saved.levelGap < MIN_LEVEL_GAP || saved.levelGap > MAX_LEVEL_GAP
+      || !saved.camera || ![saved.camera.k, saved.camera.x, saved.camera.y].every(Number.isFinite)
+      || saved.camera.k < MIN_ZOOM || saved.camera.k > MAX_ZOOM) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
 export function GraphView({
+  workspaceKey,
+  allCards,
+  onChangeGroup,
   cards,
   groups,
   dependencies,
@@ -287,10 +316,13 @@ export function GraphView({
   onWithdrawOrDelete,
   onCreateTaskInGroup,
 }: GraphViewProps) {
-  const [orientation, setOrientation] = useState<GraphOrientation>('horizontal');
-  const [manualMode, setManualMode] = useState<boolean>(false);
-  const [levelGap, setLevelGap] = useState<number>(DEFAULT_LEVEL_GAP);
-  const [showDone, setShowDone] = useState<boolean>(true);
+  // App keys GraphView by workspace so preferences and camera never cross projects.
+  const storageKey = workspaceKey ? 'bates.graph.v1.' + workspaceKey : null;
+  const [saved] = useState(() => readGraphView(storageKey));
+  const [orientation, setOrientation] = useState<GraphOrientation>(saved?.orientation ?? 'horizontal');
+  const [manualMode, setManualMode] = useState<boolean>(saved?.manualMode ?? false);
+  const [levelGap, setLevelGap] = useState<number>(saved?.levelGap ?? DEFAULT_LEVEL_GAP);
+  const [showDone, setShowDone] = useState<boolean>(saved?.showDone ?? true);
   const [expandedDoneGroups, setExpandedDoneGroups] = useState<Set<string>>(() => new Set());
   const [groupFilter, setGroupFilter] = useState<string | null | 'all'>('all');
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
@@ -304,6 +336,8 @@ export function GraphView({
   const [contextMenu, setContextMenu] = useState<GraphContextMenuState | null>(null);
   const [dragConnect, setDragConnect] = useState<{
     fromId: string;
+    incoming: boolean;
+    pointerId: number;
     startPoint: Point;
     cursorPoint: Point;
     hoverTargetId: string | null;
@@ -320,11 +354,18 @@ export function GraphView({
   } | null>(null);
   const initialFramedRef = useRef<boolean>(false);
 
-  const { tasks, graphGroups, cardById } = useMemo(
+  const [laneOrder, setLaneOrder] = useState<string[]>(() =>
+    Array.isArray(saved?.laneOrder) && saved.laneOrder.every(id => typeof id === 'string') ? saved.laneOrder : []);
+  const { tasks, graphGroups: originalGroups, cardById } = useMemo(
     () => buildGraphLayoutInput(cards, groups, dependencies),
     [cards, groups, dependencies],
   );
 
+  const graphGroups = useMemo(() => {
+    if (!manualMode || !laneOrder.length) return originalGroups;
+    const order = new Map(laneOrder.map((id, i) => [id, i]));
+    return [...originalGroups].sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  }, [originalGroups, laneOrder, manualMode]);
   const focusedTaskId = hoveredCardId ?? selectedCardId;
 
   const normalizedGroupFilter = useMemo(() => {
@@ -398,22 +439,66 @@ export function GraphView({
     [applyCamera, cards, layout],
   );
 
-  useEffect(() => {
-    if (initialFramedRef.current || tasks.length === 0) return;
+  const frameKey = JSON.stringify([orientation, groupFilter, showDone]);
+  const framedOrientation = useRef(frameKey);
+  useLayoutEffect(() => {
+    const changed = framedOrientation.current !== frameKey;
+    if ((initialFramedRef.current && !changed) || tasks.length === 0) return;
     const el = viewportRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    initialFramedRef.current = true;
-    const tiers = buildActionableTiers(cards);
-    const view = readableView(
-      { left: 20, top: 20, right: rect.width - 20, bottom: rect.height - 20 },
-      layout,
-      tiers,
-      0.65,
-    );
-    applyCamera(view, false);
-  }, [applyCamera, cards, layout, tasks.length]);
+    const frame = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const prior = !initialFramedRef.current ? saved?.camera : undefined;
+      initialFramedRef.current = true;
+      framedOrientation.current = frameKey;
+      // Ignore obsolete positions that would open on a blank canvas.
+      if (prior) {
+        const { k, x, y } = prior;
+        for (const point of layout.pos.values()) {
+          const centerX = x + (point.x + GRAPH_CONSTANTS.CW / 2) * k;
+          const centerY = y + (point.y + GRAPH_CONSTANTS.CH / 2) * k;
+          if (centerX > 0 && centerX < rect.width && centerY > 0 && centerY < rect.height) {
+            applyCamera(prior, false);
+            return true;
+          }
+        }
+      }
+      applyCamera(readableView(
+        { left: 20, top: 20, right: rect.width - 20, bottom: rect.height - 20 },
+        layout, buildActionableTiers(cards), 0.65,
+      ), false);
+      return true;
+    };
+    if (frame() || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (frame()) observer.disconnect();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [applyCamera, cards, layout, tasks.length, frameKey, saved]);
+
+  const flushCamera = useRef<(() => void) | null>(null);
+  useEffect(() => () => flushCamera.current?.(), []);
+  useEffect(() => {
+    if (!storageKey || !initialFramedRef.current || groupFilter !== 'all') return;
+    const save = () => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({
+          camera, orientation, manualMode, levelGap, showDone, laneOrder,
+        }));
+      } catch {
+        // Storage may be unavailable in private browsing.
+      }
+    };
+    flushCamera.current = save;
+    const timer = window.setTimeout(save, 180);
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', save);
+    };
+  }, [storageKey, camera, orientation, manualMode, levelGap, showDone, groupFilter, laneOrder]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -529,8 +614,36 @@ export function GraphView({
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
+  // Traverse once per drag, including links hidden by filters or collapsed lanes.
+  const anchor = dragConnect?.fromId;
+  const incomingPort = dragConnect?.incoming;
+  const forbidden = useMemo(() => {
+    const reasons = new Map<string, string>();
+    if (!anchor) return reasons;
+    const links = new Map<string, Set<string>>();
+    const add = (task: string, prerequisite: string) => {
+      const [a, b] = incomingPort ? [task, prerequisite] : [prerequisite, task];
+      if (a === anchor) reasons.set(b, 'Already connected');
+      const next = links.get(b) ?? new Set<string>();
+      next.add(a);
+      links.set(b, next);
+    };
+    for (const dep of dependencies) add(dep.card_id, dep.depends_on_id);
+    for (const task of cards) for (const id of task.blocked_by) add(task.id, id);
+    const seen = new Set([anchor]);
+    for (const id of seen) {
+      for (const next of links.get(id) ?? []) {
+        seen.add(next);
+        reasons.set(next, 'Would create a dependency cycle');
+      }
+    }
+    reasons.set(anchor, 'A task cannot depend on itself');
+    return reasons;
+  }, [anchor, incomingPort, cards, dependencies]);
+
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragConnect) {
+      if (dragConnect.pointerId !== e.pointerId) return;
       const cursorPoint = toGraphCoords(e.clientX, e.clientY);
       const targetEl = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest(
         '[data-graph-card-id]',
@@ -560,11 +673,14 @@ export function GraphView({
 
   const handleViewportPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragConnect) {
-      const fromId = dragConnect.fromId;
-      const targetId = dragConnect.hoverTargetId;
+      if (dragConnect.pointerId !== e.pointerId) return;
+      const { fromId, incoming } = dragConnect;
+      const targetId = document.elementFromPoint(e.clientX, e.clientY)
+        ?.closest<HTMLElement>('[data-graph-card-id]')?.dataset.graphCardId;
       setDragConnect(null);
-      if (targetId && targetId !== fromId) {
-        void onAddDependency(targetId, fromId);
+      if (targetId && !forbidden.has(targetId)) {
+        if (incoming) void onAddDependency(fromId, targetId);
+        else void onAddDependency(targetId, fromId);
       }
       return;
     }
@@ -587,9 +703,9 @@ export function GraphView({
     });
   };
 
-  const handleManualShift = (card: BoardCardView, delta: -1 | 1) => {
+  const handleManualShift = (card: BoardCardView, delta: -1 | 1 | string) => {
     const gid = card.group_id ?? null;
-    const laneCards = cards
+    const laneCards = (allCards ?? cards)
       .filter((c) => c.column !== 'archived' && (c.group_id ?? null) === gid)
       .sort(
         (a, b) =>
@@ -599,7 +715,7 @@ export function GraphView({
       );
     const idx = laneCards.findIndex((c) => c.id === card.id);
     if (idx < 0) return;
-    const nextIdx = idx + delta;
+    const nextIdx = typeof delta === 'string' ? laneCards.findIndex(c => c.id === delta) : idx + delta;
     if (nextIdx < 0 || nextIdx >= laneCards.length) return;
     const reordered = [...laneCards];
     const [moved] = reordered.splice(idx, 1);
@@ -609,6 +725,32 @@ export function GraphView({
       gid,
       reordered.map((c) => c.id),
     );
+  };
+
+  const dragItem = useRef<{ kind: 'lane' | 'card'; id: string } | null>(null);
+  const dropItem = (groupId: string | null, target?: string) => {
+    const item = dragItem.current;
+    dragItem.current = null;
+    if (!item || !manualMode) return;
+    if (item.kind === 'lane') {
+      if (!groupId || groupId === item.id) return;
+      const ids = graphGroups.map(g => g.id);
+      const from = ids.indexOf(item.id);
+      const to = ids.indexOf(groupId);
+      if (from < 0 || to < 0) return;
+      ids.splice(from, 1);
+      ids.splice(to, 0, item.id);
+      setLaneOrder(ids);
+      return;
+    }
+    const source = cardById.get(item.id);
+    if (!source) return;
+    if ((source.group_id ?? null) !== groupId) {
+      void onChangeGroup?.(source, groupId);
+    } else if (target && target !== item.id) {
+      const axis = layout.vertical ? 'y' : 'x';
+      if (layout.pos.get(item.id)?.[axis] === layout.pos.get(target)?.[axis]) handleManualShift(source, target);
+    }
   };
 
   const yoloActiveCount = useMemo(
@@ -634,10 +776,10 @@ export function GraphView({
     >
       {/* Graph toolbar */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-[11px]"
-        style={{ fontFamily: 'var(--bh-font-mono)' }}
+        className="flex items-center justify-between gap-3 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-3 py-2 text-xs"
+        data-graph-toolbar="true"
       >
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
           <button
             type="button"
             onClick={() => setGroupFilter('all')}
@@ -690,7 +832,7 @@ export function GraphView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           {yoloActiveCount > 0 && (
             <span
               data-testid="yolo-chip"
@@ -701,81 +843,99 @@ export function GraphView({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() =>
-              setOrientation((o) => (o === 'horizontal' ? 'vertical' : 'horizontal'))
-            }
-            aria-label="Toggle graph orientation"
-            title="Toggle Horizontal / Vertical orientation (L)"
-            className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+          <details
+            className="relative z-30"
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              event.stopPropagation();
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }}
           >
-            {isVertical ? <Rows3 className="h-3.5 w-3.5" /> : <Columns3 className="h-3.5 w-3.5" />}
-            {isVertical ? 'Vertical' : 'Horizontal'}
-            <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-              L
-            </kbd>
-          </button>
+            <summary className="cursor-pointer rounded-md border border-[var(--bh-border-hairline)] px-3 py-1.5 font-medium hover:bg-[var(--bh-bg-elevated)]">
+              Display
+            </summary>
+            <div className="absolute right-0 top-full mt-2 grid w-56 gap-2 rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-3 shadow-xl [&>button]:justify-start [&>button]:py-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setOrientation((o) => (o === 'horizontal' ? 'vertical' : 'horizontal'))
+                }
+                aria-label="Toggle graph orientation"
+                title="Toggle Horizontal / Vertical orientation (L)"
+                className="inline-flex items-center gap-1.5 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] hover:border-[var(--bh-dept-core)] hover:text-[var(--bh-text-primary)]"
+              >
+                {isVertical ? <Rows3 className="h-3.5 w-3.5" /> : <Columns3 className="h-3.5 w-3.5" />}
+                {isVertical ? 'Vertical' : 'Horizontal'}
+                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                  L
+                </kbd>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setManualMode((m) => !m)}
-            aria-pressed={manualMode}
-            title="Toggle Auto vs Manual lane ordering (M)"
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
-              manualMode
-                ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.14)] text-[var(--bh-dept-qa)]'
-                : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-            }`}
-          >
-            <Hand className="h-3.5 w-3.5" />
-            {manualMode ? 'Manual' : 'Auto'}
-            <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-              M
-            </kbd>
-          </button>
+              <button
+                type="button"
+                onClick={() => setManualMode((m) => !m)}
+                aria-pressed={manualMode}
+                title="Toggle Auto vs Manual lane ordering (M)"
+                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
+                  manualMode
+                    ? 'border-[var(--bh-dept-qa)] bg-[rgba(224,166,62,0.14)] text-[var(--bh-dept-qa)]'
+                    : 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                }`}
+              >
+                <Hand className="h-3.5 w-3.5" />
+                {manualMode ? 'Manual' : 'Auto'}
+                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                  M
+                </kbd>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowDone((s) => !s)}
-            aria-pressed={showDone}
-            title="Show or hide Done tasks (H)"
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
-              showDone
-                ? 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
-                : 'border-[var(--bh-dept-sound)] bg-[rgba(163,148,232,0.14)] text-[var(--bh-dept-sound)]'
-            }`}
-          >
-            {showDone ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            Done ({String(doneCount)})
-            <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
-              H
-            </kbd>
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowDone((s) => !s)}
+                aria-pressed={showDone}
+                title="Show or hide Done tasks (H)"
+                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 transition-colors ${
+                  showDone
+                    ? 'border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]'
+                    : 'border-[var(--bh-dept-sound)] bg-[rgba(163,148,232,0.14)] text-[var(--bh-dept-sound)]'
+                }`}
+              >
+                {showDone ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                Done ({String(doneCount)})
+                <kbd className="rounded border border-[var(--bh-border-hairline)] px-1 text-[9px] text-[var(--bh-text-muted)]">
+                  H
+                </kbd>
+              </button>
 
-          <div className="inline-flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)]">
-            <button
-              type="button"
-              onClick={() => setLevelGap((g) => clamp(g - 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
-              title="Tighten depth gap ([)"
-              aria-label="Tighten depth spacing"
-              className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-            >
-              <Minus className="h-3 w-3" />
-            </button>
-            <span className="px-1.5 text-[10px] text-[var(--bh-text-muted)] tabular-nums">
-              gap {String(levelGap)}
-            </span>
-            <button
-              type="button"
-              onClick={() => setLevelGap((g) => clamp(g + 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
-              title="Widen depth gap (])"
-              aria-label="Widen depth spacing"
-              className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-          </div>
+              <div className="inline-flex items-center rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)]">
+                <button
+                  type="button"
+                  onClick={() => setLevelGap((g) => clamp(g - 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
+                  title="Tighten depth gap ([)"
+                  aria-label="Tighten depth spacing"
+                  className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <span className="px-1.5 text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                  gap {String(levelGap)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLevelGap((g) => clamp(g + 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
+                  title="Widen depth gap (])"
+                  aria-label="Widen depth spacing"
+                  className="px-1.5 py-1 text-[var(--bh-text-secondary)] hover:text-[var(--bh-text-primary)]"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -786,6 +946,7 @@ export function GraphView({
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
         onPointerUp={handleViewportPointerUp}
+        onPointerCancel={() => { setDragConnect(null); panStateRef.current = null; }}
         onContextMenu={(e: ReactMouseEvent<HTMLDivElement>) => {
           const target = e.target as HTMLElement;
           if (target.closest('[data-graph-interactive="true"]')) return;
@@ -800,15 +961,25 @@ export function GraphView({
           });
         }}
         className="relative min-h-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
+        style={{
+          backgroundImage: 'radial-gradient(circle, color-mix(in srgb, var(--bh-text-muted) 18%, transparent) 1px, transparent 1px)',
+          backgroundSize: '22px 22px',
+        }}
       >
-        {tasks.length === 0 ? (
+        {dragConnect && (
+          <div role="status" className="pointer-events-none absolute left-1/2 top-3 z-50 -translate-x-1/2 rounded-md bg-[var(--bh-bg-surface)] px-3 py-2 text-xs shadow">
+            {forbidden.get(dragConnect.hoverTargetId ?? '') ??
+              (dragConnect.incoming ? 'Choose a prerequisite' : 'Choose a task this blocks')}
+          </div>
+        )}
+        {layout.pos.size === 0 && layout.stubs.length === 0 ? (
           <div className="flex h-full items-center justify-center p-8 text-center">
             <div className="max-w-sm space-y-2 rounded-md border border-dashed border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] p-6">
               <p className="text-sm font-medium text-[var(--bh-text-primary)]">
-                No tasks in graph yet
+                No tasks to display
               </p>
               <p className="text-xs text-[var(--bh-text-secondary)]">
-                Create a card or propose a dependency chain to visualize swimlanes, critical paths, and YOLO targets.
+                Check your filters or create a task to get started.
               </p>
             </div>
           </div>
@@ -825,22 +996,34 @@ export function GraphView({
           >
             {/* Swimlane tracks */}
             {layout.lanes.map((lane: PlacedLane) => {
-              const laneColor = lane.color === UNGROUPED_COLOR ? 'var(--faint)' : lane.color;
+              const laneColor = lane.color === UNGROUPED_COLOR ? 'var(--bh-text-muted)' : lane.color;
               return (
                 <div
                   key={lane.id ?? '__ungrouped__'}
                   data-lane-id={lane.id ?? ''}
+                  onDragOver={e => { if (dragItem.current) e.preventDefault(); }}
+                  onDrop={e => { e.preventDefault(); dropItem(lane.id); }}
                   style={{
                     left: lane.left,
                     top: lane.top,
                     width: Math.max(220, lane.width),
                     height: Math.max(120, lane.height),
+                    borderColor: `color-mix(in srgb, ${laneColor} 32%, var(--bh-border-hairline))`,
+                    backgroundColor: `color-mix(in srgb, ${laneColor} 4%, transparent)`,
                   }}
                   className="absolute rounded-lg border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]/55"
                 >
                   <div
+                    draggable={manualMode && lane.id !== null}
+                    data-graph-interactive={manualMode ? 'true' : undefined}
+                    onDragStart={e => {
+                      if (!manualMode || !lane.id) return;
+                      dragItem.current = { kind: 'lane', id: lane.id };
+                      e.dataTransfer.setData('text/plain', lane.id);
+                    }}
+                    onDragEnd={() => { dragItem.current = null; }}
                     className="flex items-center justify-between gap-2 border-b border-[var(--bh-border-hairline)]/60 px-3 py-1.5 text-[11px]"
-                    style={{ fontFamily: 'var(--bh-font-mono)' }}
+                    style={{ backgroundColor: `color-mix(in srgb, ${laneColor} 8%, transparent)` }}
                   >
                     <div className="flex items-center gap-2 truncate">
                       <span
@@ -851,7 +1034,10 @@ export function GraphView({
                         {lane.name}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[10px] text-[var(--bh-text-muted)] tabular-nums">
+                    <span className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--bh-text-secondary)] tabular-nums">
+                      <span aria-hidden="true" className="h-1 w-10 overflow-hidden rounded-full bg-[var(--bh-border-hairline)]">
+                        <span className="block h-full rounded-full" style={{ backgroundColor: laneColor, width: `${100 * lane.done / Math.max(1, lane.total)}%` }} />
+                      </span>
                       {String(lane.done)}/{String(lane.total)} done
                     </span>
                   </div>
@@ -935,7 +1121,7 @@ export function GraphView({
                       d={d}
                       fill="none"
                       stroke={strokeColor}
-                      strokeWidth={edge.yolo ? 3 : hoveredEdgeKey === key ? 2.5 : 1.75}
+                      strokeWidth={edge.yolo ? 3 : hoveredEdgeKey === key || edge.focused ? 2.5 : 1.75}
                       strokeDasharray={edge.implied ? '5 4' : undefined}
                       markerEnd={markerId}
                       className={`${isLive && !edge.implied ? 'bh-edge-live' : ''} ${edge.yolo ? 'bh-edge-yolo' : ''}`}
@@ -947,6 +1133,10 @@ export function GraphView({
                       stroke="transparent"
                       strokeWidth={14}
                       className="pointer-events-auto cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setContextMenu({ x: e.clientX, y: e.clientY, kind: 'edge', edge });
+                      }}
                       onMouseEnter={() => setHoveredEdgeKey(key)}
                       onMouseLeave={() => setHoveredEdgeKey((prev) => (prev === key ? null : prev))}
                       onContextMenu={(e) => {
@@ -968,8 +1158,8 @@ export function GraphView({
                 <path
                   d={curvePath([
                     edgeCurve(
-                      dragConnect.startPoint,
-                      dragConnect.cursorPoint,
+                      dragConnect.incoming ? dragConnect.cursorPoint : dragConnect.startPoint,
+                      dragConnect.incoming ? dragConnect.startPoint : dragConnect.cursorPoint,
                       isVertical,
                       36,
                       0,
@@ -1037,11 +1227,26 @@ export function GraphView({
                   ? 'Human'
                   : agentDisplay ?? card.started_by;
 
+              const accent = card.waiting_for_human ? 'var(--bh-state-ask)'
+                : card.column === 'blocked' || (card.column === 'ready' && card.derived_blocked) ? 'var(--bh-state-blocked)'
+                : card.column === 'ready' ? '#34b487'
+                : card.column === 'in_progress' ? '#6fa8dc'
+                : card.column === 'review' ? '#dba342'
+                : 'var(--bh-text-muted)';
               return (
                 <div
                   key={card.id}
                   data-graph-interactive="true"
                   data-graph-card-id={card.id}
+                  draggable={manualMode && !dragConnect}
+                  onDragStart={e => {
+                    if (!manualMode || dragConnect) { e.preventDefault(); return; }
+                    dragItem.current = { kind: 'card', id: card.id };
+                    e.dataTransfer.setData('text/plain', card.id);
+                  }}
+                  onDragEnd={() => { dragItem.current = null; }}
+                  onDragOver={e => { if (dragItem.current) e.preventDefault(); }}
+                  onDrop={e => { e.preventDefault(); dropItem(card.group_id ?? null, card.id); }}
                   role="button"
                   tabIndex={0}
                   aria-label={`${card.display_id ?? card.id}: ${card.title}`}
@@ -1078,6 +1283,7 @@ export function GraphView({
                     top: coord.y,
                     width: GRAPH_CONSTANTS.CW,
                     height: GRAPH_CONSTANTS.CH,
+                    borderInlineStart: `3px solid ${accent}`,
                   }}
                   className={`${cardSurfaceClasses(
                     card,
@@ -1086,7 +1292,7 @@ export function GraphView({
                     isYoloCovered,
                     isStopBefore,
                     !isInFocus,
-                  )} ${isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 flex flex-col justify-between`}
+                  )} ${isDropTarget && forbidden.has(card.id) ? 'ring-2 ring-red-500' : isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 flex flex-col justify-between`}
                 >
                   <div
                     className="flex items-center justify-between gap-1.5 text-[10px]"
@@ -1122,7 +1328,7 @@ export function GraphView({
                     </div>
                   </div>
 
-                  <p className="line-clamp-2 text-[12px] font-medium leading-snug text-[var(--bh-text-primary)]">
+                  <p className="line-clamp-2 text-[13px] font-semibold leading-tight text-[var(--bh-text-primary)]">
                     {card.title}
                   </p>
 
@@ -1186,17 +1392,25 @@ export function GraphView({
                     </div>
                   </div>
 
-                  {/* Output dependency drag-to-connect port handle */}
+                  {[false, true].map((incoming) => (
                   <button
                     type="button"
                     data-graph-interactive="true"
-                    aria-label={`Connect dependency from ${card.display_id ?? card.id}`}
-                    title="Drag onto a downstream task to add dependency"
+                    key={incoming ? 'in' : 'out'}
+                    aria-label={`Connect dependency ${incoming ? 'to' : 'from'} ${card.display_id ?? card.id}`}
+                    title={incoming ? 'Drag to a prerequisite' : 'Drag to a task this blocks'}
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      const startPoint = outPort(coord, isVertical);
+                      if (e.button !== 0 || !e.isPrimary) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      const output = outPort(coord, isVertical);
+                      const startPoint = incoming
+                        ? { x: isVertical ? output.x : coord.x, y: isVertical ? coord.y : output.y }
+                        : output;
                       setDragConnect({
                         fromId: card.id,
+                        incoming,
+                        pointerId: e.pointerId,
                         startPoint,
                         cursorPoint: startPoint,
                         hoverTargetId: null,
@@ -1205,11 +1419,12 @@ export function GraphView({
                     onClick={(e) => e.stopPropagation()}
                     style={
                       isVertical
-                        ? { bottom: -6, left: '50%', transform: 'translateX(-50%)' }
-                        : { right: -6, top: '50%', transform: 'translateY(-50%)' }
+                        ? { [incoming ? 'top' : 'bottom']: -6, left: '50%', transform: 'translateX(-50%)' }
+                        : { [incoming ? 'left' : 'right']: -6, top: '50%', transform: 'translateY(-50%)' }
                     }
-                    className="bh-port-handle absolute h-3 w-3 rounded-full border border-[var(--bh-dept-core)] bg-[var(--bh-bg-surface)] opacity-0 transition-opacity group-hover:opacity-100 hover:scale-125 hover:bg-[var(--bh-dept-core)]"
+                    className="bh-port-handle touch-none absolute h-3 w-3 rounded-full border border-[var(--bh-dept-core)] bg-[var(--bh-bg-surface)] opacity-60 transition-opacity group-hover:opacity-100 hover:scale-125 hover:bg-[var(--bh-dept-core)]"
                   />
+                  ))}
                 </div>
               );
             })}
@@ -1441,3 +1656,4 @@ export function GraphView({
     </div>
   );
 }
+
