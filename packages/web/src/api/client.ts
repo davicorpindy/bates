@@ -18,7 +18,7 @@ import type {
   CreateTaskNoteResult,
   Decision,
   DeleteTaskNoteResult,
-  Department,
+  Department as CoreDepartment,
   EntityType,
   EventRecord,
   FinishTaskResult,
@@ -119,11 +119,19 @@ export interface ProjectSseEventPayload {
   timestamp?: string | undefined;
 }
 
+export interface Department extends CoreDepartment {
+  active_count?: number | undefined;
+  at_capacity?: boolean | undefined;
+}
+
+export type DepartmentCapacity = Department;
+
 export interface BoardResponse extends BoardSnapshotOutput {
   recent_events?: EventRecord[] | undefined;
   pending_decisions?: PendingDecisionSummary[] | undefined;
   groups?: Group[] | undefined;
   dependencies?: CardDependency[] | undefined;
+  departments?: DepartmentCapacity[] | undefined;
 }
 
 export interface LocalAuthTokenResponse {
@@ -598,6 +606,77 @@ export function getDepartmentHue(departmentId: string | null): string {
     return '#6fa8dc';
   }
   return DEPARTMENT_HUES[departmentId.toLowerCase()] ?? '#6fa8dc';
+}
+
+export function resolveDepartmentActiveCount(
+  dept: Pick<Department, 'id' | 'active_count'>,
+  cards: ReadonlyArray<Pick<BoardCardView, 'column' | 'department'>>,
+): number {
+  if (typeof dept.active_count === 'number' && Number.isFinite(dept.active_count)) {
+    return dept.active_count;
+  }
+  const target = dept.id.toLowerCase();
+  let count = 0;
+  for (const card of cards) {
+    if (card.column === 'in_progress' && card.department?.toLowerCase() === target) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function isDepartmentAtCapacity(
+  dept: Pick<Department, 'wip_limit' | 'active_count' | 'at_capacity'>,
+  activeCountFallback?: number,
+): boolean {
+  if (dept.wip_limit <= 0) {
+    return false;
+  }
+  const activeCount =
+    typeof dept.active_count === 'number' && Number.isFinite(dept.active_count)
+      ? dept.active_count
+      : activeCountFallback;
+  if (typeof activeCount === 'number' && Number.isFinite(activeCount)) {
+    return activeCount >= dept.wip_limit;
+  }
+  return dept.at_capacity === true;
+}
+
+export interface WaitingDepartmentCapacity {
+  department: Department;
+  active: number;
+  limit: number;
+}
+
+export function getWaitingDepartmentCapacity(
+  card: Pick<BoardCardView, 'column' | 'derived_blocked' | 'blocked_by' | 'department'>,
+  departments: ReadonlyArray<Department> | undefined,
+  cards: ReadonlyArray<Pick<BoardCardView, 'column' | 'department'>>,
+): WaitingDepartmentCapacity | null {
+  if (
+    !departments ||
+    departments.length === 0 ||
+    card.column !== 'ready' ||
+    card.derived_blocked === true ||
+    (card.blocked_by && card.blocked_by.length > 0) ||
+    !card.department
+  ) {
+    return null;
+  }
+  const targetDeptId = card.department.toLowerCase();
+  const dept = departments.find((d) => d.id.toLowerCase() === targetDeptId);
+  if (!dept || dept.wip_limit <= 0) {
+    return null;
+  }
+  const active = resolveDepartmentActiveCount(dept, cards);
+  if (active < dept.wip_limit) {
+    return null;
+  }
+  return {
+    department: dept,
+    active,
+    limit: dept.wip_limit,
+  };
 }
 
 export function isOpsBoardColumn(column: CardColumn): column is OpsBoardColumn {
@@ -1409,6 +1488,7 @@ export function applySseEventToSnapshot(
   let nextCards = [...state.cards];
   let nextGroups = state.groups ? [...state.groups] : undefined;
   let nextDeps = state.dependencies ? [...state.dependencies] : undefined;
+  let nextDepartments = state.departments;
   let nextAgents = state.agents;
   let nextSnapshotActiveAgents = state.snapshot.active_agents;
   const nextEvents = [event, ...state.events.filter((e) => e.id !== event.id)].slice(0, 200);
@@ -1689,6 +1769,40 @@ export function applySseEventToSnapshot(
           : c,
       );
     }
+  } else if (event.event_type === 'department.upserted' && afterObj && typeof afterObj.id === 'string') {
+    const deptId = afterObj.id;
+    const existingDept = state.departments.find((d) => d.id === deptId);
+    const wipLimit =
+      typeof afterObj.wip_limit === 'number' && Number.isInteger(afterObj.wip_limit) && afterObj.wip_limit >= 0
+        ? afterObj.wip_limit
+        : existingDept?.wip_limit ?? 0;
+    const activeCount =
+      typeof afterObj.active_count === 'number' && Number.isFinite(afterObj.active_count)
+        ? afterObj.active_count
+        : existingDept?.active_count;
+    const atCapacity =
+      typeof afterObj.at_capacity === 'boolean'
+        ? afterObj.at_capacity
+        : wipLimit > 0 && activeCount !== undefined
+          ? activeCount >= wipLimit
+          : false;
+    const updatedDept: Department = {
+      id: deptId,
+      name: typeof afterObj.name === 'string' && afterObj.name.trim().length > 0 ? afterObj.name : existingDept?.name ?? deptId.toUpperCase(),
+      hue: typeof afterObj.hue === 'string' && afterObj.hue.trim().length > 0 ? afterObj.hue : existingDept?.hue ?? getDepartmentHue(deptId),
+      wip_limit: wipLimit,
+      model_policy_json: typeof afterObj.model_policy_json === 'string' ? afterObj.model_policy_json : existingDept?.model_policy_json ?? '{}',
+      budget_cap_usd: typeof afterObj.budget_cap_usd === 'number' || afterObj.budget_cap_usd === null ? afterObj.budget_cap_usd : existingDept?.budget_cap_usd ?? null,
+      room_zone_json: typeof afterObj.room_zone_json === 'string' ? afterObj.room_zone_json : existingDept?.room_zone_json ?? '{}',
+      created_at: typeof afterObj.created_at === 'string' ? afterObj.created_at : existingDept?.created_at ?? event.created_at,
+      ...(activeCount !== undefined ? { active_count: activeCount } : {}),
+      at_capacity: atCapacity,
+    };
+    const idx = state.departments.findIndex((d) => d.id === deptId);
+    nextDepartments =
+      idx >= 0
+        ? state.departments.map((d, i) => (i === idx ? updatedDept : d))
+        : [...state.departments, updatedDept];
   } else if (event.event_type === 'agent.offline') {
     const offlineAgentId =
       typeof afterObj?.id === 'string' && afterObj.id.trim().length > 0
@@ -1726,6 +1840,7 @@ export function applySseEventToSnapshot(
 
   return {
     ...state,
+    departments: nextDepartments,
     agents: nextAgents,
     ...(nextGroups !== undefined ? { groups: nextGroups } : {}),
     ...(nextDeps !== undefined ? { dependencies: nextDeps } : {}),
@@ -2909,6 +3024,7 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     recent_events: recentEvents,
     groups: boardGroups,
     dependencies: boardDependencies,
+    departments: boardDepartments,
     ...snapshot
   } = boardResponse;
 
@@ -2972,23 +3088,26 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     });
   });
 
-  const deptIds = new Set<string>(['core', 'qa', 'art', 'sound']);
-  for (const c of cards) {
-    if (c.department) {
-      deptIds.add(c.department);
-    }
-  }
-
-  const departments: Department[] = Array.from(deptIds).map((id) => ({
-    id,
-    name: id.toUpperCase(),
-    hue: getDepartmentHue(id),
-    wip_limit: 0,
-    model_policy_json: '{}',
-    budget_cap_usd: null,
-    room_zone_json: '{}',
-    created_at: new Date().toISOString(),
-  }));
+  const departments: Department[] = Array.isArray(boardDepartments)
+    ? boardDepartments.map((dept) => ({ ...dept }))
+    : Array.from(
+        new Set<string>([
+          'core',
+          'qa',
+          'art',
+          'sound',
+          ...cards.flatMap((c) => (c.department ? [c.department] : [])),
+        ]),
+      ).map((id) => ({
+        id,
+        name: id.toUpperCase(),
+        hue: getDepartmentHue(id),
+        wip_limit: 0,
+        model_policy_json: '{}',
+        budget_cap_usd: null,
+        room_zone_json: '{}',
+        created_at: new Date().toISOString(),
+      }));
 
   const agentById = new Map<string, AgentIdentity>();
   for (const agent of fetchedAgents) {
@@ -3035,6 +3154,75 @@ export async function fetchOpsBoardState(config: ApiClientConfig): Promise<OpsBo
     artifactsByCard: {},
     events: Array.isArray(recentEvents) ? recentEvents : [],
   };
+}
+
+export interface UpdateDepartmentWipOptions {
+  baseUrl?: string | undefined;
+  token?: string | undefined;
+  actor?: ActorContext | undefined;
+}
+
+export interface UpdateDepartmentWipResponse {
+  department: DepartmentCapacity;
+  departments: DepartmentCapacity[];
+}
+
+export interface UpdateAllDepartmentsWipResponse {
+  departments: DepartmentCapacity[];
+}
+
+export async function updateDepartmentWipLimit(
+  deptId: string,
+  wipLimit: number,
+  projectId?: string | null,
+  options: UpdateDepartmentWipOptions = {},
+): Promise<UpdateDepartmentWipResponse> {
+  const trimmedId = deptId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('Department ID is required');
+  }
+  if (!Number.isInteger(wipLimit) || wipLimit < 0) {
+    throw new Error('wip_limit must be an integer >= 0');
+  }
+  return fetchJson<UpdateDepartmentWipResponse>(
+    buildUrl(
+      options.baseUrl ?? '',
+      `/api/departments/${encodeURIComponent(trimmedId)}`,
+      projectId,
+    ),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        wip_limit: wipLimit,
+        actor: options.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: options.token,
+      projectId,
+    },
+  );
+}
+
+export async function updateAllDepartmentWipLimits(
+  wipLimit: number,
+  projectId?: string | null,
+  options: UpdateDepartmentWipOptions & { departmentIds?: string[] | undefined } = {},
+): Promise<UpdateAllDepartmentsWipResponse> {
+  if (!Number.isInteger(wipLimit) || wipLimit < 0) {
+    throw new Error('wip_limit must be an integer >= 0');
+  }
+  return fetchJson<UpdateAllDepartmentsWipResponse>(
+    buildUrl(options.baseUrl ?? '', '/api/departments', projectId),
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        wip_limit: wipLimit,
+        ...(options.departmentIds ? { department_ids: options.departmentIds } : {}),
+        actor: options.actor ?? DEFAULT_OPERATOR_ACTOR,
+      }),
+      token: options.token,
+      projectId,
+    },
+  );
 }
 
 export async function fetchCardReceipts(
