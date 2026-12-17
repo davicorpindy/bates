@@ -1531,7 +1531,6 @@ export function GraphView({
                     top: coord.y,
                     width: GRAPH_CONSTANTS.CW,
                     height: GRAPH_CONSTANTS.CH,
-                    borderInlineStart: `3px solid ${accent}`,
                   }}
                   className={`${cardSurfaceClasses(
                     card,
@@ -1540,8 +1539,14 @@ export function GraphView({
                     isYoloCovered,
                     isStopBefore,
                     !isInFocus,
-                  )} ${isDropTarget && forbidden.has(card.id) ? 'ring-2 ring-[var(--bh-priority-p0)]' : isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 flex flex-col justify-between`}
+                  )} ${isDropTarget && forbidden.has(card.id) ? 'ring-2 ring-[var(--bh-priority-p0)]' : isDropTarget ? 'ring-2 ring-[var(--bh-dept-core)]' : ''} cursor-pointer p-2.5 pl-3 flex flex-col justify-between`}
                 >
+                  <div
+                    aria-hidden="true"
+                    data-testid="graph-card-accent-bar"
+                    className="pointer-events-none absolute inset-y-2 left-0 w-0.5 rounded-r"
+                    style={{ backgroundColor: accent }}
+                  />
                   <div
                     className="flex items-center justify-between gap-1.5 text-[10px]"
                     style={{ fontFamily: 'var(--bh-font-mono)' }}

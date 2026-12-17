@@ -234,7 +234,7 @@ describe('UI-03 GraphView toolbar, progress bar, zoom controls, empty CTA & toke
     expect(rgbaMatches, 'GraphView.tsx has hardcoded rgb()/rgba() values').toEqual([]);
 
     expect(GRAPH_VIEW_SOURCE).not.toMatch(/<progress\b/i);
-    expect(GRAPH_VIEW_SOURCE).not.toMatch(/\b(ring-red-|bg-black|text-white|accent-)/);
+    expect(GRAPH_VIEW_SOURCE).not.toMatch(/(?<![\w-])(ring-red-|bg-black|text-white|accent-)/);
     expect(GRAPH_VIEW_SOURCE).not.toContain('ZoomIn');
     expect(GRAPH_VIEW_SOURCE).not.toContain('ZoomOut');
     expect(GRAPH_VIEW_SOURCE).toContain('onCreateTaskInGroup?.(null)');
@@ -243,5 +243,33 @@ describe('UI-03 GraphView toolbar, progress bar, zoom controls, empty CTA & toke
     expect(GRAPH_VIEW_SOURCE).toContain('var(--bh-state-todo)');
     expect(GRAPH_VIEW_SOURCE).toContain('var(--bh-state-doing)');
     expect(GRAPH_VIEW_SOURCE).toContain('var(--bh-on-accent)');
+  });
+
+  it('renders an inset vertical accent bar instead of borderInlineStart on GraphView cards (UI-08)', () => {
+    expect(GRAPH_VIEW_SOURCE).not.toContain('borderInlineStart');
+
+    const groups = [makeGroup()];
+    const cards = [
+      makeCard({ id: 'c_ready', display_id: 'UI-01', column: 'ready', title: 'Ready task' }),
+      makeCard({ id: 'c_doing', display_id: 'UI-02', column: 'in_progress', title: 'Doing task' }),
+      makeCard({
+        id: 'c_ask',
+        display_id: 'UI-03',
+        column: 'in_progress',
+        waiting_for_human: true,
+        title: 'Asking task',
+      }),
+    ];
+
+    const markup = renderGraph({ cards, groups });
+
+    expect(markup).toContain('data-testid="graph-card-accent-bar"');
+    expect(markup).toContain('pointer-events-none absolute inset-y-2 left-0 w-0.5 rounded-r');
+    expect(markup).toContain('aria-hidden="true"');
+    expect(markup).toContain('p-2.5 pl-3 flex flex-col justify-between');
+    expect(markup).toContain('background-color:var(--bh-state-todo)');
+    expect(markup).toContain('background-color:var(--bh-state-doing)');
+    expect(markup).toContain('background-color:var(--bh-state-ask)');
+    expect(markup).not.toContain('border-inline-start');
   });
 });
