@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.1] - 2026-12-16
+
+- **Graph Card Accent Bar Alignment (`UI-08`)**: Replaced curved `borderInlineStart` on `GraphView` cards with the inset vertical accent bar (`inset-y-2 left-0 w-0.5 rounded-r`) matching Kanban `OpsBoard`.
+
 ## [1.3.0] - 2026-12-16
 
 - **UI & Accessibility Overhaul (`UI-01`–`UI-06`)**: Enforced WCAG AA contrast across all 7 themes in `tokens.css` (removing global `text-[9px..11px]` overrides, adding `44px` touch targets and `--bh-scrim`), upgraded to a flex `<aside>` rail with footer version/SHA lockup, added a single-row wrapping command bar and inline `Proposed + New` workflow, fixed non-clipping Kanban badges and horizontal scroll grid (`ActivityLog` flex sibling), introduced a right-docked `TaskDrawer`, updated `GraphView` with custom progress tracks, zoom icons, and empty-state CTAs, and fixed layout/wrapping in `DecisionsBoard`, `ReleaseTrain`, and `PixelStudio`.
