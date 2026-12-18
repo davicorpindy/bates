@@ -71,6 +71,7 @@ import type { ActorType } from '@bates/core';
 import { resolveDisplayName, resolveRoleLabel } from '../studio/identity.js';
 import { MarkdownView } from './MarkdownView.js';
 import { ReceiptInspector } from './ReceiptInspector.js';
+import { useSlideIn } from './motion.js';
 import {
   CardCompletionSummaryPanel,
   type WorkMetricsCardInput,
@@ -501,6 +502,8 @@ export function TaskDrawer({
   onRefreshBoard,
   onAuthRequired,
 }: TaskDrawerProps) {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  useSlideIn(drawerRef, { fromX: 28, duration: 220 }, card.id);
   const [activeTab, setActiveTab] = useState<'overview' | 'notes' | 'receipts'>('overview');
   const [isEditing, setIsEditing] = useState(false);
   const [descriptionTab, setDescriptionTab] = useState<'write' | 'preview'>('write');
@@ -1366,7 +1369,10 @@ export function TaskDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <aside className="fixed right-0 inset-y-0 flex h-full w-full flex-col border-l border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] shadow-2xl sm:w-[480px] lg:w-[540px]">
+      <aside
+        ref={drawerRef}
+        className="fixed right-0 inset-y-0 flex h-full w-full flex-col border-l border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] shadow-2xl sm:w-[480px] lg:w-[540px]"
+      >
         {/* Sticky Header */}
         <header className="sticky top-0 z-10 shrink-0 border-b border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-4 py-3">
           <div className="flex items-start justify-between gap-3">

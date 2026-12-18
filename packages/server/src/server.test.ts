@@ -4614,6 +4614,8 @@ describe('@bates/server', () => {
             project_name: string;
             card_id: string;
             attention_type: string;
+            active_lease_agent_id: string | null;
+            review_verdict: string | null;
             question_text: string | null;
           }>;
           counts: { total: number; waiting_for_human: number; review: number; proposed: number };
@@ -4629,7 +4631,28 @@ describe('@bates/server', () => {
         expect(inboxBody.items[0]?.project_name).toBe('Beta Board');
         expect(inboxBody.items[0]?.question_text).toBe('Use PNG or WebP?');
         expect(inboxBody.items[1]?.attention_type).toBe('review');
+        expect(inboxBody.items[1]?.card_id).toBe('a_rev');
+        expect(inboxBody.items[1]?.active_lease_agent_id).toBeNull();
+        expect(inboxBody.items[1]?.review_verdict).toBeNull();
         expect(inboxBody.items[2]?.attention_type).toBe('proposed');
+
+        // Approving a review card (even while it stays in 'review') excludes it from actionable Inbox items
+        const approveARevRes = await fetch(`${addr.url}/api/cards/a_rev/review`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ decision: 'approve', note: 'Approved for closeout' }),
+        });
+        expect(approveARevRes.status).toBe(200);
+        const afterApproveInboxRes = await fetch(`${addr.url}/api/inbox`);
+        expect(afterApproveInboxRes.status).toBe(200);
+        const afterApproveInbox = (await afterApproveInboxRes.json()) as typeof inboxBody;
+        expect(afterApproveInbox.items.some((i) => i.card_id === 'a_rev')).toBe(false);
+        expect(afterApproveInbox.counts).toEqual({
+          total: 2,
+          waiting_for_human: 1,
+          review: 0,
+          proposed: 1,
+        });
 
         // Subscribe to /api/inbox/events AND /api/events?scope=all
         const abortInbox = new AbortController();

@@ -29,6 +29,7 @@ import {
   layoutGraph,
   outPort,
   readableView,
+  type CubicSegment,
   type GraphGroupInput,
   type GraphLayoutResult,
   type GraphOrientation,
@@ -206,6 +207,102 @@ export function buildActionableTiers(cards: ReadonlyArray<BoardCardView>): strin
   return [askingOrReview, doing, readyUnblocked, proposed].filter((tier) => tier.length > 0);
 }
 
+export function cardCenter(pos: Point): Point {
+  return {
+    x: pos.x + GRAPH_CONSTANTS.CW / 2,
+    y: pos.y + GRAPH_CONSTANTS.CH / 2,
+  };
+}
+
+function lineSegment(a: Point, b: Point): CubicSegment {
+  return [
+    a,
+    { x: a.x + (b.x - a.x) / 3, y: a.y + (b.y - a.y) / 3 },
+    { x: a.x + ((b.x - a.x) * 2) / 3, y: a.y + ((b.y - a.y) * 2) / 3 },
+    b,
+  ];
+}
+
+/**
+ * Re-anchors an edge so its path originates from the source card's center
+ * (behind the card node), emerges through `outPort`, and terminates `ARROW`
+ * units before the target boundary where the arrowhead base attaches.
+ */
+export function buildGraphEdgeSegments(
+  edge: PlacedEdge,
+  pos: ReadonlyMap<string, Point>,
+  vertical: boolean,
+): CubicSegment[] {
+  const firstSeg = edge.segs[0];
+  const fromPos = pos.get(edge.from);
+  if (!firstSeg || !fromPos) return [...edge.segs];
+
+  const center = cardCenter(fromPos);
+  const originPort = outPort(fromPos, vertical);
+  const isSingleSegment = edge.segs.length === 1;
+  const nextTarget = isSingleSegment
+    ? vertical
+      ? { x: firstSeg[3].x, y: firstSeg[3].y + GRAPH_CONSTANTS.ARROW }
+      : { x: firstSeg[3].x + GRAPH_CONSTANTS.ARROW, y: firstSeg[3].y }
+    : firstSeg[3];
+  const exitCurve = edgeCurve(
+    originPort,
+    nextTarget,
+    vertical,
+    36,
+    isSingleSegment ? GRAPH_CONSTANTS.ARROW : 0,
+  );
+
+  return [lineSegment(center, originPort), exitCurve, ...edge.segs.slice(1)];
+}
+
+export function buildDragConnectSegments(
+  dragConnect: {
+    fromId: string;
+    incoming: boolean;
+    startPoint: Point;
+    cursorPoint: Point;
+  },
+  pos: ReadonlyMap<string, Point>,
+  vertical: boolean,
+): CubicSegment[] {
+  if (dragConnect.incoming) {
+    return [
+      edgeCurve(
+        dragConnect.cursorPoint,
+        dragConnect.startPoint,
+        vertical,
+        36,
+        GRAPH_CONSTANTS.ARROW,
+      ),
+    ];
+  }
+  const fromPos = pos.get(dragConnect.fromId);
+  if (!fromPos) {
+    return [
+      edgeCurve(
+        dragConnect.startPoint,
+        dragConnect.cursorPoint,
+        vertical,
+        36,
+        GRAPH_CONSTANTS.ARROW,
+      ),
+    ];
+  }
+  const center = cardCenter(fromPos);
+  const originPort = outPort(fromPos, vertical);
+  return [
+    lineSegment(center, originPort),
+    edgeCurve(originPort, dragConnect.cursorPoint, vertical, 36, GRAPH_CONSTANTS.ARROW),
+  ];
+}
+
+const ARROW_MARKERS = [
+  { id: 'bh-arrow', fill: 'var(--bh-text-muted)' },
+  { id: 'bh-arrow-live', fill: 'var(--bh-dept-core)' },
+  { id: 'bh-arrow-yolo', fill: 'var(--bh-state-yolo)' },
+] as const;
+
 const DEFAULT_LEVEL_GAP = 90;
 const MIN_LEVEL_GAP = 30;
 const MAX_LEVEL_GAP = 240;
@@ -301,6 +398,7 @@ function readGraphView(key: string | null) {
       manualMode: boolean;
       levelGap: number;
       showDone: boolean;
+      expandedDoneGroups?: string[];
       camera: { k: number; x: number; y: number };
     } | null;
     if (!saved || !['horizontal', 'vertical'].includes(saved.orientation)
@@ -346,7 +444,11 @@ export function GraphView({
   const [manualMode, setManualMode] = useState<boolean>(saved?.manualMode ?? false);
   const [levelGap, setLevelGap] = useState<number>(saved?.levelGap ?? DEFAULT_LEVEL_GAP);
   const [showDone, setShowDone] = useState<boolean>(saved?.showDone ?? true);
-  const [expandedDoneGroups, setExpandedDoneGroups] = useState<Set<string>>(() => new Set());
+  const [expandedDoneGroups, setExpandedDoneGroups] = useState<Set<string>>(() =>
+    Array.isArray(saved?.expandedDoneGroups)
+      ? new Set(saved.expandedDoneGroups.filter((id): id is string => typeof id === 'string'))
+      : new Set(),
+  );
   const [groupFilter, setGroupFilter] = useState<string | null | 'all'>('all');
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
@@ -511,13 +613,24 @@ export function GraphView({
   }, [applyCamera, cards, layout, tasks.length, frameKey, saved]);
 
   const flushCamera = useRef<(() => void) | null>(null);
+  const lastAllCameraRef = useRef(camera);
+  if (groupFilter === 'all') {
+    lastAllCameraRef.current = camera;
+  }
   useEffect(() => () => flushCamera.current?.(), []);
   useEffect(() => {
-    if (!storageKey || !initialFramedRef.current || groupFilter !== 'all') return;
+    if (!storageKey || !initialFramedRef.current) return;
+    const persistCamera = groupFilter === 'all' ? camera : lastAllCameraRef.current;
     const save = () => {
       try {
         localStorage.setItem(storageKey, JSON.stringify({
-          camera, orientation, manualMode, levelGap, showDone, laneOrder,
+          camera: persistCamera,
+          orientation,
+          manualMode,
+          levelGap,
+          showDone,
+          expandedDoneGroups: [...expandedDoneGroups],
+          laneOrder,
         }));
       } catch {
         // Storage may be unavailable in private browsing.
@@ -530,7 +643,17 @@ export function GraphView({
       window.clearTimeout(timer);
       window.removeEventListener('pagehide', save);
     };
-  }, [storageKey, camera, orientation, manualMode, levelGap, showDone, groupFilter, laneOrder]);
+  }, [
+    storageKey,
+    camera,
+    orientation,
+    manualMode,
+    levelGap,
+    showDone,
+    expandedDoneGroups,
+    groupFilter,
+    laneOrder,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -793,6 +916,15 @@ export function GraphView({
     () => cards.filter((c) => c.column === 'done').length,
     [cards],
   );
+  const doneGroupKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const t of tasks) {
+      if (t.state === 'done') keys.add(t.groupId ?? '');
+    }
+    return [...keys];
+  }, [tasks]);
+  const allDoneExpanded =
+    doneGroupKeys.length > 0 && doneGroupKeys.every((key) => expandedDoneGroups.has(key));
   const proposedCards = useMemo(
     () => cards.filter((c) => c.column === 'backlog'),
     [cards],
@@ -805,8 +937,15 @@ export function GraphView({
   const progressPercent =
     progressTotal > 0 ? Math.round((progressDone / progressTotal) * 100) : 0;
   const hasUngrouped = useMemo(
-    () => cards.some((c) => c.column !== 'archived' && c.column !== 'done' && !c.group_id),
-    [cards],
+    () =>
+      groupFilter === null ||
+      cards.some(
+        (c) =>
+          c.column !== 'archived' &&
+          (showDone || c.column !== 'done') &&
+          !c.group_id,
+      ),
+    [cards, groupFilter, showDone],
   );
 
   const isVertical = layout.vertical;
@@ -836,7 +975,13 @@ export function GraphView({
 
           {graphGroups.map((g) => {
             const active = groupFilter === g.id;
-            if (!manualMode && !active && !tasks.some(t => t.groupId === g.id && t.state !== 'done')) return null;
+            if (
+              !manualMode &&
+              !active &&
+              !tasks.some((t) => t.groupId === g.id && (showDone || t.state !== 'done'))
+            ) {
+              return null;
+            }
             const count = tasks.filter((t) => t.groupId === g.id).length;
             return (
               <button
@@ -1005,7 +1150,7 @@ export function GraphView({
               Display
               <ChevronDown className="h-3.5 w-3.5 text-[var(--bh-text-muted)] transition-transform group-open:rotate-180" />
             </summary>
-            <div className="absolute right-0 top-full mt-2 grid w-56 gap-2 rounded-lg border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-3 shadow-xl [&>button]:justify-start [&>button]:py-1.5">
+            <div className="absolute right-0 top-full mt-2 grid w-72 gap-2 rounded-lg border border-[var(--bh-border-strong)] bg-[var(--bh-bg-surface)] p-3 shadow-xl [&>button]:justify-start [&>button]:py-1.5">
               <button
                 type="button"
                 onClick={() =>
@@ -1026,11 +1171,12 @@ export function GraphView({
 
               <button
                 type="button"
+                data-testid="graph-toggle-done-btn"
                 onClick={() => setShowDone((s) => !s)}
                 aria-pressed={showDone}
                 title="Show or hide Done tasks (H)"
                 className={`${TOOLBAR_PILL_BASE} ${
-                  showDone ? TOOLBAR_PILL_IDLE : TOOLBAR_PILL_ACTIVE
+                  showDone ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL_IDLE
                 } justify-between`}
               >
                 <span className="inline-flex items-center gap-1.5">
@@ -1040,15 +1186,72 @@ export function GraphView({
                 <kbd
                   className={`ml-auto rounded border px-1 text-[9px] ${
                     showDone
-                      ? 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)]'
-                      : 'border-[var(--bh-on-accent)]/40 text-[var(--bh-on-accent)]'
+                      ? 'border-[var(--bh-on-accent)]/40 text-[var(--bh-on-accent)]'
+                      : 'border-[var(--bh-border-hairline)] text-[var(--bh-text-muted)]'
                   }`}
                 >
                   H
                 </kbd>
               </button>
 
-              <div className="inline-flex items-center justify-between rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1 py-0.5">
+              <div
+                role="group"
+                aria-label="Done cards display mode"
+                className="grid grid-cols-3 gap-1 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="graph-done-mode-hide"
+                  aria-pressed={!showDone}
+                  title="Hide all Done tasks and stubs"
+                  onClick={() => setShowDone(false)}
+                  className={`rounded px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                    !showDone
+                      ? 'bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)]'
+                      : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                  }`}
+                >
+                  Hide Done
+                </button>
+                <button
+                  type="button"
+                  data-testid="graph-done-mode-fold"
+                  aria-pressed={showDone && expandedDoneGroups.size === 0}
+                  disabled={doneCount === 0}
+                  title="Collapse Done tasks into per-lane stubs"
+                  onClick={() => {
+                    setShowDone(true);
+                    setExpandedDoneGroups(new Set());
+                  }}
+                  className={`rounded px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    showDone && expandedDoneGroups.size === 0
+                      ? 'bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)]'
+                      : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                  }`}
+                >
+                  Fold Done
+                </button>
+                <button
+                  type="button"
+                  data-testid="graph-done-mode-show-all"
+                  aria-pressed={showDone && allDoneExpanded}
+                  disabled={doneCount === 0}
+                  title="Expand all Done cards across every lane"
+                  onClick={() => {
+                    setShowDone(true);
+                    setExpandedDoneGroups(new Set(doneGroupKeys));
+                  }}
+                  className={`rounded px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    showDone && allDoneExpanded
+                      ? 'bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)]'
+                      : 'text-[var(--bh-text-secondary)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-text-primary)]'
+                  }`}
+                >
+                  Show All Done
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1 rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-elevated)] px-1 py-0.5">
                 <button
                   type="button"
                   onClick={() => setLevelGap((g) => clamp(g - 30, MIN_LEVEL_GAP, MAX_LEVEL_GAP))}
@@ -1058,7 +1261,20 @@ export function GraphView({
                 >
                   <Minus className="h-3 w-3" />
                 </button>
-                <span className="px-1.5 text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
+                <input
+                  type="range"
+                  data-testid="graph-gap-slider"
+                  aria-label="Depth spacing"
+                  min={MIN_LEVEL_GAP}
+                  max={MAX_LEVEL_GAP}
+                  step={30}
+                  value={levelGap}
+                  onChange={(e) =>
+                    setLevelGap(clamp(Number(e.target.value), MIN_LEVEL_GAP, MAX_LEVEL_GAP))
+                  }
+                  className="bh-slider w-20"
+                />
+                <span className="min-w-[44px] text-center text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
                   gap {String(levelGap)}
                 </span>
                 <button
@@ -1179,6 +1395,16 @@ export function GraphView({
                     : 'Propose a new task or adjust lane filters to get started.'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {!showDone && history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDone(true)}
+                      className={`${TOOLBAR_PILL_BASE} ${TOOLBAR_PILL_IDLE}`}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Show Done
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1295,39 +1521,24 @@ export function GraphView({
               className="pointer-events-none absolute inset-0 overflow-visible"
             >
               <defs>
-                <marker
-                  id="bh-arrow"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--bh-text-muted)" />
-                </marker>
-                <marker
-                  id="bh-arrow-live"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--bh-dept-core)" />
-                </marker>
-                <marker
-                  id="bh-arrow-yolo"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--bh-state-yolo)" />
-                </marker>
+                {ARROW_MARKERS.map((marker) => (
+                  <marker
+                    key={marker.id}
+                    id={marker.id}
+                    viewBox={`0 0 ${String(GRAPH_CONSTANTS.ARROW)} 10`}
+                    refX={0}
+                    refY={5}
+                    markerWidth={GRAPH_CONSTANTS.ARROW}
+                    markerHeight={10}
+                    markerUnits="userSpaceOnUse"
+                    orient="auto-start-reverse"
+                  >
+                    <path
+                      d={`M 0 1 L ${String(GRAPH_CONSTANTS.ARROW)} 5 L 0 9 z`}
+                      fill={marker.fill}
+                    />
+                  </marker>
+                ))}
               </defs>
 
               {layout.edges.map((edge) => {
@@ -1350,7 +1561,7 @@ export function GraphView({
                   : isLive
                     ? 'url(#bh-arrow-live)'
                     : 'url(#bh-arrow)';
-                const d = curvePath(edge.segs);
+                const d = curvePath(buildGraphEdgeSegments(edge, layout.pos, isVertical));
 
                 return (
                   <g
@@ -1399,15 +1610,7 @@ export function GraphView({
 
               {dragConnect && (
                 <path
-                  d={curvePath([
-                    edgeCurve(
-                      dragConnect.incoming ? dragConnect.cursorPoint : dragConnect.startPoint,
-                      dragConnect.incoming ? dragConnect.startPoint : dragConnect.cursorPoint,
-                      isVertical,
-                      36,
-                      0,
-                    ),
-                  ])}
+                  d={curvePath(buildDragConnectSegments(dragConnect, layout.pos, isVertical))}
                   fill="none"
                   stroke="var(--bh-dept-core)"
                   strokeWidth={2}
@@ -1740,6 +1943,22 @@ export function GraphView({
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
+          <input
+            type="range"
+            data-testid="graph-zoom-slider"
+            aria-label="Zoom level"
+            min={MIN_ZOOM}
+            max={MAX_ZOOM}
+            step={0.05}
+            value={camera.k}
+            onChange={(e) =>
+              applyCamera(
+                { ...camera, k: clamp(Number(e.target.value), MIN_ZOOM, MAX_ZOOM) },
+                false,
+              )
+            }
+            className="bh-slider hidden w-20 sm:block"
+          />
           <span className="min-w-[42px] text-center text-[10px] text-[var(--bh-text-secondary)] tabular-nums">
             {String(Math.round(camera.k * 100))}%
           </span>

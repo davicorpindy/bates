@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   DefaultDagEngine,
   GitReceiptVerifier,
+  ReviewDecisionSchema,
   SqliteStore,
   errors,
   inferProjectName,
@@ -27,6 +28,7 @@ import {
   type ProjectEntry,
   type ProjectsRegistry,
   type RemoteGitConfig,
+  type ReviewVerdict,
   type Store,
 } from '@bates/core';
 import {
@@ -150,7 +152,11 @@ export interface InboxItem {
   title: string;
   column: CardColumn;
   priority: Priority;
+  rank?: string | undefined;
+  version?: number | undefined;
   attention_type: InboxAttentionType;
+  active_lease_agent_id: string | null;
+  review_verdict: ReviewVerdict | null;
   question_text: string | null;
   asked_at: string | null;
   asked_by: string | null;
@@ -227,6 +233,17 @@ function readStringField(
   if (!obj) return null;
   const val = obj[key];
   return typeof val === 'string' && val.length > 0 ? val : null;
+}
+
+function extractInboxReviewVerdict(
+  metadataJson: string | null | undefined,
+): ReviewVerdict | null {
+  const metadata = safeParseJsonObject(metadataJson);
+  if (!metadata) {
+    return null;
+  }
+  const parsed = ReviewDecisionSchema.safeParse(metadata.review_decision);
+  return parsed.success ? parsed.data.verdict : null;
 }
 
 function classifyCrossBoardEvent(
@@ -1861,16 +1878,29 @@ export class ProjectStoreManager {
 
     try {
       for (const target of contextsToScan) {
-        const cards = await target.store.listCards();
+        const [cards, activeLeases] = await Promise.all([
+          target.store.listCards(),
+          target.store.listLeases({ status: 'active' }),
+        ]);
+        const activeLeaseAgentByCard = new Map<string, string>();
+        for (const lease of activeLeases) {
+          if (lease.status === 'active') {
+            activeLeaseAgentByCard.set(lease.card_id, lease.agent_id);
+          }
+        }
         for (const card of cards) {
           if (card.column === 'done' || card.column === 'archived') {
             continue;
           }
+          const reviewVerdict = extractInboxReviewVerdict(card.metadata_json);
           let attentionType: InboxAttentionType | null = null;
           if (card.waiting_for_human) {
             attentionType = 'waiting_for_human';
             waitingCount += 1;
           } else if (card.column === 'review') {
+            if (reviewVerdict === 'approved') {
+              continue;
+            }
             attentionType = 'review';
             reviewCount += 1;
           } else if (card.column === 'backlog') {
@@ -1888,7 +1918,11 @@ export class ProjectStoreManager {
             title: card.title,
             column: card.column,
             priority: card.priority,
+            rank: card.rank,
+            version: card.version,
             attention_type: attentionType,
+            active_lease_agent_id: activeLeaseAgentByCard.get(card.id) ?? null,
+            review_verdict: reviewVerdict,
             question_text: card.question_text ?? null,
             asked_at: card.asked_at ?? null,
             asked_by: card.asked_by ?? null,

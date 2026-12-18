@@ -3,10 +3,18 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CardDependency, Group } from '@bates/core';
+import { GRAPH_CONSTANTS, curvePath, inPort, layoutGraph, outPort } from '@bates/graph';
 import { type BoardCardView, cardToView } from '../api/client.js';
-import { GraphView, type GraphViewProps } from './GraphView.js';
+import {
+  GraphView,
+  type GraphViewProps,
+  buildDragConnectSegments,
+  buildGraphEdgeSegments,
+  buildGraphLayoutInput,
+  cardCenter,
+} from './GraphView.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const GRAPH_VIEW_SOURCE = readFileSync(resolve(THIS_DIR, 'GraphView.tsx'), 'utf8');
@@ -69,6 +77,31 @@ function extractTagByAriaLabel(markup: string, label: string): string {
   }
   return match[0];
 }
+
+function stubSavedGraphView(workspaceKey: string, overrides: Record<string, unknown>) {
+  const key = `bates.graph.v1.${workspaceKey}`;
+  const payload = JSON.stringify({
+    orientation: 'horizontal',
+    manualMode: false,
+    levelGap: 90,
+    showDone: true,
+    expandedDoneGroups: [],
+    camera: { k: 1, x: 24, y: 24 },
+    ...overrides,
+  });
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => (k === key ? payload : null),
+    setItem: () => undefined,
+    removeItem: () => undefined,
+    clear: () => undefined,
+    key: () => null,
+    length: 1,
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function renderGraph(overrides: Partial<GraphViewProps> = {}): string {
   return renderToStaticMarkup(
@@ -196,23 +229,35 @@ describe('UI-03 GraphView toolbar, progress bar, zoom controls, empty CTA & toke
     expect(markup).not.toContain('lucide-zoom-out');
   });
 
-  it('renders an actionable empty-graph state with Open History and Propose Task CTAs when zero non-done tasks are active', () => {
+  it('renders an actionable empty-graph state with Show Done, Open History, and Propose Task CTAs when Done is hidden or board has zero cards', () => {
     const groups = [makeGroup()];
     const allDoneCards = [
       makeCard({ id: 'c_done_1', display_id: 'UI-01', column: 'done', title: 'Finished work' }),
     ];
 
-    const doneOnlyMarkup = renderGraph({
+    const doneVisibleMarkup = renderGraph({
+      cards: allDoneCards,
+      groups,
+      onCreateTaskInGroup: () => undefined,
+    });
+    expect(doneVisibleMarkup).not.toContain('data-testid="graph-empty-state"');
+    expect(doneVisibleMarkup).toContain('Frontend');
+    expect(doneVisibleMarkup).toContain('1 done');
+
+    stubSavedGraphView('ws-empty', { showDone: false });
+    const doneHiddenMarkup = renderGraph({
+      workspaceKey: 'ws-empty',
       cards: allDoneCards,
       groups,
       onCreateTaskInGroup: () => undefined,
     });
 
-    expect(doneOnlyMarkup).toContain('data-testid="graph-empty-state"');
-    expect(doneOnlyMarkup).toContain('No active tasks to display');
-    expect(doneOnlyMarkup).toContain('Open History');
-    expect(doneOnlyMarkup).toContain('Propose Task');
-    expect(doneOnlyMarkup).toContain('1 completed task is archived in History');
+    expect(doneHiddenMarkup).toContain('data-testid="graph-empty-state"');
+    expect(doneHiddenMarkup).toContain('No active tasks to display');
+    expect(doneHiddenMarkup).toContain('Show Done');
+    expect(doneHiddenMarkup).toContain('Open History');
+    expect(doneHiddenMarkup).toContain('Propose Task');
+    expect(doneHiddenMarkup).toContain('1 completed task is archived in History');
 
     const zeroCardsMarkup = renderGraph({
       cards: [],
@@ -271,5 +316,233 @@ describe('UI-03 GraphView toolbar, progress bar, zoom controls, empty CTA & toke
     expect(markup).toContain('background-color:var(--bh-state-doing)');
     expect(markup).toContain('background-color:var(--bh-state-ask)');
     expect(markup).not.toContain('border-inline-start');
+  });
+});
+
+describe('UI-15 GraphView dependency arrow origins, base attachment & card boundary alignment', () => {
+  it('renders arrowhead markers with refX=0, userSpaceOnUse, and tip at ARROW behind card nodes', () => {
+    const groups = [makeGroup()];
+    const cards = [
+      makeCard({ id: 'c_src', display_id: 'UI-01', column: 'in_progress', title: 'Source active' }),
+      makeCard({ id: 'c_dst', display_id: 'UI-02', column: 'ready', title: 'Target waiting' }),
+    ];
+    const dependencies: CardDependency[] = [
+      { card_id: 'c_dst', depends_on_id: 'c_src', created_at: '2026-12-16T00:00:00.000Z' },
+    ];
+
+    const markup = renderGraph({ cards, groups, dependencies });
+
+    for (const id of ['bh-arrow', 'bh-arrow-live', 'bh-arrow-yolo']) {
+      const markerMatch = markup.match(new RegExp(`<marker[^>]*id="${id}"[^>]*>[\\s\\S]*?</marker>`));
+      expect(markerMatch, `Missing marker ${id}`).not.toBeNull();
+      const markerMarkup = markerMatch![0];
+      expect(markerMarkup).toContain(`viewBox="0 0 ${String(GRAPH_CONSTANTS.ARROW)} 10"`);
+      expect(markerMarkup).toContain('refX="0"');
+      expect(markerMarkup).toContain('refY="5"');
+      expect(markerMarkup).toContain(`markerWidth="${String(GRAPH_CONSTANTS.ARROW)}"`);
+      expect(markerMarkup).toContain('markerHeight="10"');
+      expect(markerMarkup).toContain('markerUnits="userSpaceOnUse"');
+      expect(markerMarkup).toContain(`d="M 0 1 L ${String(GRAPH_CONSTANTS.ARROW)} 5 L 0 9 z"`);
+    }
+
+    // SVG dependency layer renders before card elements so paths originate behind cards
+    const svgIdx = markup.indexOf('<marker id="bh-arrow"');
+    const cardIdx = markup.indexOf('data-graph-card-id="c_src"');
+    expect(svgIdx).toBeGreaterThan(-1);
+    expect(cardIdx).toBeGreaterThan(svgIdx);
+
+    // Live edge path starts at exact source card center and ends ARROW px before target card left edge
+    const { tasks, graphGroups } = buildGraphLayoutInput(cards, groups, dependencies);
+    const layout = layoutGraph(tasks, graphGroups, { orientation: 'horizontal', levelGap: 90 });
+    const srcPos = layout.pos.get('c_src')!;
+    const dstPos = layout.pos.get('c_dst')!;
+    const srcCenter = cardCenter(srcPos);
+    const expectedEndX = dstPos.x - GRAPH_CONSTANTS.ARROW;
+    const expectedEndY = dstPos.y + GRAPH_CONSTANTS.CH / 2;
+
+    expect(markup).toContain(
+      `d="M${String(srcCenter.x)},${String(srcCenter.y)} `,
+    );
+    expect(markup).toContain(`${String(expectedEndX)},${String(expectedEndY)}"`);
+    expect(markup).toContain('class="bh-edge-live ');
+    expect(markup).toContain('marker-end="url(#bh-arrow-live)"');
+  });
+
+  it('originates straight, cross-lane fan-out, multi-hop, implied, and drag-connect paths from source center', () => {
+    const groups = [
+      makeGroup({ id: 'grp_a', name: 'Lane A', position: 0 }),
+      makeGroup({ id: 'grp_b', name: 'Lane B', position: 1 }),
+    ];
+    const cards = [
+      makeCard({ id: 'a1', group_id: 'grp_a', column: 'ready', title: 'Root' }),
+      makeCard({ id: 'a2', group_id: 'grp_a', column: 'ready', title: 'Next in lane' }),
+      makeCard({ id: 'a3', group_id: 'grp_a', column: 'ready', title: 'Skip hop target' }),
+      makeCard({ id: 'b1', group_id: 'grp_b', column: 'ready', title: 'Cross-lane target' }),
+    ];
+    const dependencies: CardDependency[] = [
+      { card_id: 'a2', depends_on_id: 'a1', created_at: '2026-12-16T00:00:00.000Z' },
+      { card_id: 'a3', depends_on_id: 'a1', created_at: '2026-12-16T00:00:00.000Z' },
+      { card_id: 'a3', depends_on_id: 'a2', created_at: '2026-12-16T00:00:00.000Z' },
+      { card_id: 'b1', depends_on_id: 'a1', created_at: '2026-12-16T00:00:00.000Z' },
+    ];
+    const { tasks, graphGroups } = buildGraphLayoutInput(cards, groups, dependencies);
+
+    for (const orientation of ['horizontal', 'vertical'] as const) {
+      const vertical = orientation === 'vertical';
+      const layout = layoutGraph(tasks, graphGroups, { orientation, levelGap: 90 });
+      expect(layout.edges.length).toBeGreaterThanOrEqual(4);
+
+      for (const edge of layout.edges) {
+        const fromPos = layout.pos.get(edge.from)!;
+        const toPos = layout.pos.get(edge.to)!;
+        const segs = buildGraphEdgeSegments(edge, layout.pos, vertical);
+        const start = segs[0]![0];
+        const port = segs[0]![3];
+        const end = segs[segs.length - 1]![3];
+
+        // Every edge originates from the source card center and exits through outPort
+        expect(start).toEqual(cardCenter(fromPos));
+        expect(port).toEqual(outPort(fromPos, vertical));
+        expect(segs[1]![0]).toEqual(port);
+
+        // Stroke ends exactly ARROW px before target card boundary (arrowhead tip meets card boundary)
+        if (vertical) {
+          expect(end.y).toBe(toPos.y - GRAPH_CONSTANTS.ARROW);
+          expect(end.x).toBeGreaterThanOrEqual(toPos.x);
+          expect(end.x).toBeLessThanOrEqual(toPos.x + GRAPH_CONSTANTS.CW);
+        } else {
+          expect(end.x).toBe(toPos.x - GRAPH_CONSTANTS.ARROW);
+          expect(end.y).toBeGreaterThanOrEqual(toPos.y);
+          expect(end.y).toBeLessThanOrEqual(toPos.y + GRAPH_CONSTANTS.CH);
+        }
+
+        // Resulting SVG path string starts at card center
+        expect(curvePath(segs).startsWith(`M${String(start.x)},${String(start.y)} `)).toBe(true);
+      }
+
+      // Drag-connect outgoing starts at card center; incoming ends ARROW px before input port
+      const a1Pos = layout.pos.get('a1')!;
+      const outgoingDrag = buildDragConnectSegments(
+        {
+          fromId: 'a1',
+          incoming: false,
+          startPoint: outPort(a1Pos, vertical),
+          cursorPoint: { x: 600, y: 400 },
+        },
+        layout.pos,
+        vertical,
+      );
+      expect(outgoingDrag[0]![0]).toEqual(cardCenter(a1Pos));
+      expect(outgoingDrag[0]![3]).toEqual(outPort(a1Pos, vertical));
+      expect(outgoingDrag[outgoingDrag.length - 1]![3]).toEqual(
+        vertical
+          ? { x: 600, y: 400 - GRAPH_CONSTANTS.ARROW }
+          : { x: 600 - GRAPH_CONSTANTS.ARROW, y: 400 },
+      );
+
+      const a2Pos = layout.pos.get('a2')!;
+      const a2In = inPort(a2Pos, vertical);
+      const incomingDrag = buildDragConnectSegments(
+        {
+          fromId: 'a2',
+          incoming: true,
+          startPoint: a2In,
+          cursorPoint: { x: 50, y: 50 },
+        },
+        layout.pos,
+        vertical,
+      );
+      expect(incomingDrag[incomingDrag.length - 1]![3]).toEqual(
+        vertical
+          ? { x: a2In.x, y: a2In.y - GRAPH_CONSTANTS.ARROW }
+          : { x: a2In.x - GRAPH_CONSTANTS.ARROW, y: a2In.y },
+      );
+    }
+  });
+});
+
+describe('UI-14 GraphView Done visibility, lane pills, persistence & Display toggle', () => {
+  it('keeps done-only grouped and ungrouped lane pills and stubs visible when showDone=true and hides them when showDone=false', () => {
+    const groups = [
+      makeGroup({ id: 'grp_active', name: 'Active Lane', prefix: 'ACT', position: 0 }),
+      makeGroup({ id: 'grp_done', name: 'Shipped Lane', prefix: 'SHP', position: 1 }),
+    ];
+    const cards = [
+      makeCard({ id: 'c_act', group_id: 'grp_active', column: 'ready', display_id: 'ACT-01', title: 'Live work' }),
+      makeCard({ id: 'c_done_grp', group_id: 'grp_done', column: 'done', display_id: 'SHP-01', title: 'Done lane work' }),
+      makeCard({ id: 'c_done_ungrp', group_id: null, column: 'done', display_id: 'UN-01', title: 'Done ungrouped work' }),
+    ];
+
+    const visibleMarkup = renderGraph({ cards, groups });
+    expect(visibleMarkup).toContain('Active Lane');
+    expect(visibleMarkup).toContain('Shipped Lane');
+    expect(visibleMarkup).toContain('Ungrouped');
+    expect(visibleMarkup).toContain('data-lane-id="grp_done"');
+    expect(visibleMarkup).toContain('data-lane-id=""');
+
+    stubSavedGraphView('ws-hide-done', { showDone: false });
+    const hiddenMarkup = renderGraph({ workspaceKey: 'ws-hide-done', cards, groups });
+    expect(hiddenMarkup).toContain('Active Lane');
+    expect(hiddenMarkup).not.toContain('Shipped Lane');
+    expect(hiddenMarkup).not.toContain('>Ungrouped<');
+    expect(hiddenMarkup).not.toContain('data-lane-id="grp_done"');
+    expect(hiddenMarkup).not.toContain('data-lane-id=""');
+  });
+
+  it('restores expandedDoneGroups from localStorage so expanded done cards stay un-folded', () => {
+    const groups = [
+      makeGroup({ id: 'grp_a', name: 'Alpha', prefix: 'ALP', position: 0 }),
+      makeGroup({ id: 'grp_b', name: 'Beta', prefix: 'BET', position: 1 }),
+    ];
+    const cards = [
+      makeCard({ id: 'a_done', group_id: 'grp_a', column: 'done', display_id: 'ALP-01', title: 'Expanded done card' }),
+      makeCard({ id: 'b_done', group_id: 'grp_b', column: 'done', display_id: 'BET-01', title: 'Folded done card' }),
+      makeCard({ id: 'u_done', group_id: null, column: 'done', display_id: 'UN-01', title: 'Expanded ungrouped done' }),
+    ];
+
+    stubSavedGraphView('ws-expanded', {
+      showDone: true,
+      expandedDoneGroups: ['grp_a', ''],
+    });
+    const markup = renderGraph({ workspaceKey: 'ws-expanded', cards, groups });
+
+    expect(markup).toContain('data-graph-card-id="a_done"');
+    expect(markup).toContain('Expanded done card');
+    expect(markup).toContain('Collapse 1 done');
+    expect(markup).toContain('data-graph-card-id="u_done"');
+    expect(markup).toContain('Expanded ungrouped done');
+    expect(markup).not.toContain('data-graph-card-id="b_done"');
+    expect(markup).toContain('1 done');
+  });
+
+  it('highlights Done (N) with TOOLBAR_PILL_ACTIVE when showDone=true and surfaces Hide/Fold/Show All Done mode states', () => {
+    const groups = [makeGroup({ id: 'grp_ui', name: 'Frontend', prefix: 'UI' })];
+    const cards = [
+      makeCard({ id: 'c_done', group_id: 'grp_ui', column: 'done', display_id: 'UI-01', title: 'Done work' }),
+    ];
+
+    const defaultMarkup = renderGraph({ cards, groups });
+    const doneBtnOn = defaultMarkup.match(/<button[^>]*data-testid="graph-toggle-done-btn"[^>]*>[\s\S]*?<\/button>/)![0];
+    expect(doneBtnOn).toContain('aria-pressed="true"');
+    expect(doneBtnOn).toContain('bg-[var(--bh-state-doing)] text-[var(--bh-on-accent)]');
+    expect(defaultMarkup).toContain('data-testid="graph-done-mode-hide" aria-pressed="false"');
+    expect(defaultMarkup).toContain('data-testid="graph-done-mode-fold" aria-pressed="true"');
+    expect(defaultMarkup).toContain('data-testid="graph-done-mode-show-all" aria-pressed="false"');
+
+    stubSavedGraphView('ws-all-done-open', {
+      showDone: true,
+      expandedDoneGroups: ['grp_ui'],
+    });
+    const expandedMarkup = renderGraph({ workspaceKey: 'ws-all-done-open', cards, groups });
+    expect(expandedMarkup).toContain('data-testid="graph-done-mode-fold" aria-pressed="false"');
+    expect(expandedMarkup).toContain('data-testid="graph-done-mode-show-all" aria-pressed="true"');
+
+    stubSavedGraphView('ws-done-off', { showDone: false });
+    const offMarkup = renderGraph({ workspaceKey: 'ws-done-off', cards, groups });
+    const doneBtnOff = offMarkup.match(/<button[^>]*data-testid="graph-toggle-done-btn"[^>]*>[\s\S]*?<\/button>/)![0];
+    expect(doneBtnOff).toContain('aria-pressed="false"');
+    expect(doneBtnOff).toContain('bg-[var(--bh-bg-elevated)]');
+    expect(doneBtnOff).not.toContain('bg-[var(--bh-state-doing)]');
+    expect(offMarkup).toContain('data-testid="graph-done-mode-hide" aria-pressed="true"');
   });
 });

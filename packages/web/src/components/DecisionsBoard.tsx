@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useStaggerIn } from './motion.js';
 import type {
   ActorContext,
   Decision,
@@ -881,6 +882,8 @@ export function DecisionsBoard({
   onDecisionUpdated,
   refreshTrigger,
 }: DecisionsBoardProps) {
+  const lanesRef = useRef<HTMLDivElement | null>(null);
+  useStaggerIn(lanesRef, '[data-motion-lane="true"]', { fromY: 6, staggerMs: 26, duration: 240 });
   const [decisions, setDecisions] = useState<Decision[]>(() =>
     initialDecisions ? [...initialDecisions] : createDemoDecisions(),
   );
@@ -1795,7 +1798,7 @@ export function DecisionsBoard({
       </header>
 
       <div className="flex-1 overflow-x-auto overflow-y-hidden p-4">
-        <div className="grid h-full min-w-[960px] grid-cols-4 gap-3">
+        <div ref={lanesRef} className="grid h-full min-w-[960px] grid-cols-4 gap-3">
           {DECISION_COLUMNS.map((col) => {
             const meta = COLUMN_META[col];
             const items = columns[col];
@@ -1803,6 +1806,7 @@ export function DecisionsBoard({
             return (
               <section
                 key={col}
+                data-motion-lane="true"
                 aria-label={`${meta.title} lane`}
                 className="flex h-full min-h-0 flex-col rounded-md border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)]"
               >

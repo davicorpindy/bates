@@ -8,12 +8,22 @@ const tasks: GraphTaskInput[] = [
   { id: 'c', title: 'Closed', groupId: null, state: 'done', deps: [] },
   { id: 'd', title: 'Deploy', groupId: 'ops', state: 'done', deps: [] },
 ];
-it('folds one completion and reserves closed lanes for history', () => {
+it('keeps done-only lanes visible when showDone is true and hides them when false', () => {
   const view = projectLanes(tasks, undefined, new Set(), true);
   expect(view.visible.map(t => t.id)).toEqual(['b']);
-  expect(view.stubs.map(s => s.folded)).toEqual([['a']]);
+  expect(view.stubs.map(s => s.folded)).toEqual([['a'], ['c'], ['d']]);
+
+  const hidden = projectLanes(tasks, undefined, new Set(), false);
+  expect(hidden.visible.map(t => t.id)).toEqual(['b']);
+  expect(hidden.stubs).toEqual([]);
+
+  const expandedAll = projectLanes(tasks, undefined, new Set(['ui', '', 'ops']), true);
+  expect(expandedAll.visible.map(t => t.id)).toEqual(['a', 'b', 'c', 'd']);
+  expect(expandedAll.stubs.every(s => s.open && s.folded.length === 0)).toBe(true);
+
   expect(projectLanes(tasks, 'ui', new Set(['ui']), true).visible).toHaveLength(2);
-  expect(projectLanes(tasks, 'ui', new Set(['ui']), false).stubs).toEqual([]);
+  expect(projectLanes(tasks, 'ops', new Set(['ops']), true).visible.map(t => t.id)).toEqual(['d']);
+  expect(projectLanes(tasks, 'ops', new Set(['ops']), false).stubs).toEqual([]);
 });
 it('only suggests a unique match for active unassigned work', () => {
   const groups = [{ id: 'ui', name: 'Design' }, { id: 'ops', name: 'Deploy' }];

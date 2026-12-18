@@ -18,6 +18,7 @@ import {
   FolderKanban,
   GitFork,
   HelpCircle,
+  Inbox,
   KeyRound,
   Plus,
   QrCode,
@@ -57,6 +58,7 @@ import {
   cardToView,
   clearAuthSessionOnServer,
   createAuthSessionOnServer,
+  createCardNote,
   createCardOnServer,
   extractMetaBearerToken,
   fetchCardReceipts,
@@ -100,6 +102,7 @@ import {
 } from './components/GovernanceBanner.js';
 import { GraphView } from './components/GraphView.js';
 import { InboxBell } from './components/InboxBell.js';
+import { InboxView } from './components/InboxView.js';
 import { OpsBoard } from './components/OpsBoard.js';
 import { PixelStudio } from './components/PixelStudio.js';
 import { ProjectManagerModal } from './components/ProjectManagerModal.js';
@@ -138,7 +141,7 @@ function emptyBoard(): OpsBoardState {
   };
 }
 
-export type ActiveView = 'graph' | 'board' | 'studio' | 'decisions' | 'releases';
+export type ActiveView = 'graph' | 'board' | 'inbox' | 'studio' | 'decisions' | 'releases';
 export type ThemeMode = ThemeName;
 
 /**
@@ -200,6 +203,7 @@ const AUTO_RELOAD_DELAY_MS = 1200;
 
 export function resolveInitialActiveView(raw: string | null | undefined): ActiveView {
   if (raw === 'board' || raw === 'kanban') return 'board';
+  if (raw === 'inbox') return 'inbox';
   if (raw === 'decisions') return 'decisions';
   if (raw === 'releases') return 'releases';
   if (raw === 'studio') return 'studio';
@@ -448,6 +452,8 @@ export function App() {
   >(null);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [inboxLoading, setInboxLoading] = useState<boolean>(false);
+  const [inboxActionCardId, setInboxActionCardId] = useState<string | null>(null);
+  const [inboxBatchBusy, setInboxBatchBusy] = useState<boolean>(false);
   const pendingOpenCardIdRef = useRef<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [hostedMode, setHostedMode] = useState<HealthHostedInfo | null>(null);
@@ -1201,7 +1207,7 @@ export function App() {
 
   const handleSelectInboxItem = useCallback(
     (item: InboxItem) => {
-      if (activeView !== 'graph' && activeView !== 'board') {
+      if (activeView !== 'graph' && activeView !== 'board' && activeView !== 'inbox') {
         setActiveView('board');
       }
       if (item.project_id === activeProjectId || !activeProjectId) {
@@ -1378,6 +1384,7 @@ export function App() {
           },
         );
         setBoardState((prev) => applySseEventPreservingGovernance(prev, result.event));
+        void refreshInbox();
         if (options?.recordUndo !== false && prevColumn !== targetColumn) {
           undoStack.push({
             id: `move_${card.id}_${String(result.card.version)}`,
@@ -1449,6 +1456,7 @@ export function App() {
       connectionMode,
       executeWithAuthRecovery,
       loadBoard,
+      refreshInbox,
       showToast,
       undoStack,
     ],
@@ -1472,6 +1480,7 @@ export function App() {
           { authPromptNotice: 'Bearer token required to approve proposal.' },
         );
         setBoardState((prev) => applySseEventPreservingGovernance(prev, res.event));
+        void refreshInbox();
         undoStack.push({
           id: `approve_${card.id}_${String(res.card.version)}`,
           label: `Approve ${card.display_id ?? card.id}`,
@@ -1502,6 +1511,7 @@ export function App() {
       executeWithAuthRecovery,
       handleMoveCard,
       loadBoard,
+      refreshInbox,
       showToast,
       undoStack,
     ],
@@ -1532,6 +1542,7 @@ export function App() {
         setBoardState((prev) => applySseEventPreservingGovernance(prev, evt));
       }
       await loadBoard(activeProjectId, { silent: true });
+      void refreshInbox();
       undoStack.push({
         id: `approve_all_${String(Date.now())}`,
         label: `Approve ${String(res.count)} proposals`,
@@ -1567,6 +1578,7 @@ export function App() {
     connectionMode,
     executeWithAuthRecovery,
     loadBoard,
+    refreshInbox,
     showToast,
     undoStack,
   ]);
@@ -1593,6 +1605,7 @@ export function App() {
           { authPromptNotice: 'Bearer token required to withdraw proposal.' },
         );
         setBoardState((prev) => applySseEventPreservingGovernance(prev, res.event));
+        void refreshInbox();
         if (selectedCardId === card.id) setSelectedCardId(null);
         showToast('info', `Withdrew proposal ${card.display_id ?? card.id}`);
       } catch (err) {
@@ -1604,6 +1617,7 @@ export function App() {
       apiBaseUrl,
       connectionMode,
       executeWithAuthRecovery,
+      refreshInbox,
       selectedCardId,
       showToast,
     ],
@@ -2012,6 +2026,8 @@ export function App() {
         setActiveView('graph');
       } else if (event.key === '2' || event.key === 'b' || event.key === 'B') {
         setActiveView('board');
+      } else if (event.key === 'i' || event.key === 'I') {
+        setActiveView('inbox');
       } else if (event.key === '3') {
         setActiveView('decisions');
       } else if (event.key === '4') {
@@ -2360,8 +2376,9 @@ export function App() {
           ),
         };
       });
+      void refreshInbox();
     },
-    [],
+    [refreshInbox],
   );
 
   const handleReviewCard = useCallback(
@@ -2371,17 +2388,21 @@ export function App() {
         trimmedNote !== undefined && trimmedNote.length > 0
           ? trimmedNote
           : undefined;
+      const cardLabel = card.display_id ?? card.id;
 
       if (connectionMode === 'preview') {
         const nowIso = new Date().toISOString();
         const nextSeq = boardState.snapshot.latest_event_seq + 1;
         const verdict = decision === 'approve' ? 'approved' : 'denied';
+        const movedToDone = verdict === 'approved' && !card.active_lease_agent_id;
         const targetColumn =
           verdict === 'denied'
             ? card.active_lease_agent_id
               ? 'in_progress'
               : 'ready'
-            : 'review';
+            : movedToDone
+              ? 'done'
+              : 'review';
         let parsedMetadata: Record<string, unknown> = {};
         try {
           const parsed: unknown = JSON.parse(card.metadata_json);
@@ -2397,7 +2418,7 @@ export function App() {
           version: card.version + 1,
           updated_at: nowIso,
           review_verdict: verdict,
-          needs_agent_sync: true,
+          needs_agent_sync: !movedToDone,
           metadata_json: JSON.stringify({
             ...parsedMetadata,
             review_decision: {
@@ -2435,8 +2456,10 @@ export function App() {
         showToast(
           'info',
           decision === 'approve'
-            ? `Approved ${card.id} — surfaced to agent`
-            : `Denied ${card.id} — sent back to agent`,
+            ? movedToDone
+              ? `Approved ${cardLabel} → Done`
+              : `Approved ${cardLabel} — surfaced to agent`
+            : `Denied ${cardLabel} — sent back to agent`,
         );
         return;
       }
@@ -2461,31 +2484,67 @@ export function App() {
               'Bearer token required to submit a card review.',
           },
         );
+        let finalCard = result.card;
+        let movedToDone = false;
+        if (decision === 'approve' && !card.active_lease_agent_id) {
+          const moveResult = await executeWithAuthRecovery(
+            (token) =>
+              patchCardWithOcc(
+                { baseUrl: apiBaseUrl, token, projectId: activeProjectId },
+                result.card.id,
+                buildOccMovePayload({
+                  expectedVersion: result.card.version,
+                  targetColumn: 'done',
+                  targetRank: result.card.rank,
+                  actor: DEFAULT_OPERATOR_ACTOR,
+                }),
+                activeProjectId,
+              ),
+            {
+              authPromptNotice:
+                'Bearer token required to move approved card to Done.',
+            },
+          );
+          finalCard = cardToView(moveResult.card, {
+            blocked_by: card.blocked_by,
+            active_lease_agent_id: null,
+            lease: null,
+            latest_receipt: card.latest_receipt,
+            latest_artifact: card.latest_artifact,
+            review_verdict: result.verdict,
+            needs_agent_sync: false,
+          });
+          movedToDone = true;
+        }
         setBoardState((prev) => ({
           ...prev,
           cards: prev.cards.map((c) => {
             if (c.id !== card.id) {
               return c;
             }
-            const keepLease = result.card.column === 'in_progress' || result.card.column === 'review';
+            const keepLease =
+              finalCard.column === 'in_progress' || finalCard.column === 'review';
             return {
-              ...result.card,
+              ...finalCard,
               blocked_by: c.blocked_by,
               active_lease_agent_id: keepLease ? c.active_lease_agent_id : null,
               lease: keepLease ? c.lease : null,
               latest_receipt: c.latest_receipt,
               latest_artifact: c.latest_artifact,
               review_verdict: result.verdict,
-              needs_agent_sync: true,
+              needs_agent_sync: !movedToDone,
             };
           }),
         }));
         showToast(
           'info',
           decision === 'approve'
-            ? `Approved ${card.id} — surfaced to agent`
-            : `Denied ${card.id} — sent back to agent`,
+            ? movedToDone
+              ? `Approved ${cardLabel} → Done`
+              : `Approved ${cardLabel} — surfaced to agent`
+            : `Denied ${cardLabel} — sent back to agent`,
         );
+        void refreshInbox();
         void loadBoard(activeProjectId, { silent: true });
       } catch (err) {
         if (err instanceof ApiRequestError && err.statusCode === 401) {
@@ -2513,7 +2572,295 @@ export function App() {
       connectionMode,
       executeWithAuthRecovery,
       loadBoard,
+      refreshInbox,
       showToast,
+    ],
+  );
+
+  const approveInboxReviewItem = useCallback(
+    async (token: string, item: InboxItem): Promise<boolean> => {
+      const result = await submitCardReview(
+        apiBaseUrl,
+        item.card_id,
+        {
+          decision: 'approve',
+          ...(item.version !== undefined ? { expected_version: item.version } : {}),
+        },
+        token,
+        item.project_id,
+      );
+      if (!item.active_lease_agent_id) {
+        await patchCardWithOcc(
+          { baseUrl: apiBaseUrl, token, projectId: item.project_id },
+          result.card.id,
+          buildOccMovePayload({
+            expectedVersion: result.card.version,
+            targetColumn: 'done',
+            targetRank: result.card.rank,
+            actor: DEFAULT_OPERATOR_ACTOR,
+          }),
+          item.project_id,
+        );
+        return true;
+      }
+      return false;
+    },
+    [apiBaseUrl],
+  );
+
+  const syncAfterInboxAction = useCallback(
+    (touchedProjectIds: ReadonlySet<string>) => {
+      void refreshInbox();
+      if (!activeProjectId || touchedProjectIds.has(activeProjectId)) {
+        void loadBoard(activeProjectId, { silent: true });
+      }
+    },
+    [activeProjectId, loadBoard, refreshInbox],
+  );
+
+  const handleInboxReplyQuestion = useCallback(
+    async (item: InboxItem, replyText: string) => {
+      if (connectionMode === 'preview') return;
+      setInboxActionCardId(item.card_id);
+      try {
+        await executeWithAuthRecovery(
+          (token) =>
+            createCardNote(
+              { baseUrl: apiBaseUrl, token, projectId: item.project_id },
+              item.card_id,
+              { body: replyText, kind: 'note' },
+            ),
+          { authPromptNotice: 'Bearer token required to reply to agent question.' },
+        );
+        showToast('info', `Replied to ${item.display_id ?? item.card_id}`);
+        syncAfterInboxAction(new Set([item.project_id]));
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : 'Failed to send reply');
+        }
+      } finally {
+        setInboxActionCardId(null);
+      }
+    },
+    [apiBaseUrl, connectionMode, executeWithAuthRecovery, showToast, syncAfterInboxAction],
+  );
+
+  const handleInboxApproveReview = useCallback(
+    async (item: InboxItem) => {
+      if (connectionMode === 'preview') return;
+      const label = item.display_id ?? item.card_id;
+      setInboxActionCardId(item.card_id);
+      try {
+        const movedToDone = await executeWithAuthRecovery(
+          (token) => approveInboxReviewItem(token, item),
+          { authPromptNotice: 'Bearer token required to approve review.' },
+        );
+        showToast(
+          'info',
+          movedToDone
+            ? `Approved ${label} → Done`
+            : `Approved ${label} — surfaced to agent`,
+        );
+        syncAfterInboxAction(new Set([item.project_id]));
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : `Failed to approve ${label}`);
+          void refreshInbox();
+        }
+      } finally {
+        setInboxActionCardId(null);
+      }
+    },
+    [
+      approveInboxReviewItem,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshInbox,
+      showToast,
+      syncAfterInboxAction,
+    ],
+  );
+
+  const handleInboxRequestChanges = useCallback(
+    async (item: InboxItem, note?: string) => {
+      if (connectionMode === 'preview') return;
+      const label = item.display_id ?? item.card_id;
+      setInboxActionCardId(item.card_id);
+      try {
+        await executeWithAuthRecovery(
+          (token) =>
+            submitCardReview(
+              apiBaseUrl,
+              item.card_id,
+              {
+                decision: 'deny',
+                ...(note ? { note } : {}),
+                ...(item.version !== undefined ? { expected_version: item.version } : {}),
+              },
+              token,
+              item.project_id,
+            ),
+          { authPromptNotice: 'Bearer token required to request changes.' },
+        );
+        showToast('info', `Requested changes on ${label}`);
+        syncAfterInboxAction(new Set([item.project_id]));
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : `Failed to deny ${label}`);
+          void refreshInbox();
+        }
+      } finally {
+        setInboxActionCardId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshInbox,
+      showToast,
+      syncAfterInboxAction,
+    ],
+  );
+
+  const handleInboxApproveProposal = useCallback(
+    async (item: InboxItem) => {
+      if (connectionMode === 'preview') return;
+      const label = item.display_id ?? item.card_id;
+      setInboxActionCardId(item.card_id);
+      try {
+        await executeWithAuthRecovery(
+          (token) =>
+            approveProposal(
+              { baseUrl: apiBaseUrl, token, projectId: item.project_id },
+              item.card_id,
+              item.version !== undefined ? { expected_version: item.version } : {},
+            ),
+          { authPromptNotice: 'Bearer token required to approve proposal.' },
+        );
+        showToast('info', `Approved ${label} → To do`);
+        syncAfterInboxAction(new Set([item.project_id]));
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : `Failed to approve ${label}`);
+          void refreshInbox();
+        }
+      } finally {
+        setInboxActionCardId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshInbox,
+      showToast,
+      syncAfterInboxAction,
+    ],
+  );
+
+  const handleInboxWithdrawProposal = useCallback(
+    async (item: InboxItem) => {
+      if (connectionMode === 'preview') return;
+      const label = item.display_id ?? item.card_id;
+      setInboxActionCardId(item.card_id);
+      try {
+        await executeWithAuthRecovery(
+          (token) =>
+            withdrawProposal(
+              { baseUrl: apiBaseUrl, token, projectId: item.project_id },
+              item.card_id,
+              item.version !== undefined ? { expected_version: item.version } : {},
+            ),
+          { authPromptNotice: 'Bearer token required to withdraw proposal.' },
+        );
+        if (selectedCardId === item.card_id) {
+          setSelectedCardId(null);
+        }
+        showToast('info', `Withdrew proposal ${label}`);
+        syncAfterInboxAction(new Set([item.project_id]));
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : `Failed to withdraw ${label}`);
+          void refreshInbox();
+        }
+      } finally {
+        setInboxActionCardId(null);
+      }
+    },
+    [
+      apiBaseUrl,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshInbox,
+      selectedCardId,
+      showToast,
+      syncAfterInboxAction,
+    ],
+  );
+
+  const handleInboxApproveBatch = useCallback(
+    async (targetItems: ReadonlyArray<InboxItem>) => {
+      if (connectionMode === 'preview' || targetItems.length === 0) return;
+      setInboxBatchBusy(true);
+      try {
+        const result = await executeWithAuthRecovery(
+          async (token) => {
+            let approvedCount = 0;
+            let failedCount = 0;
+            const touched = new Set<string>();
+            for (const item of targetItems) {
+              try {
+                if (item.attention_type === 'review') {
+                  await approveInboxReviewItem(token, item);
+                  approvedCount += 1;
+                  touched.add(item.project_id);
+                } else if (item.attention_type === 'proposed') {
+                  await approveProposal(
+                    { baseUrl: apiBaseUrl, token, projectId: item.project_id },
+                    item.card_id,
+                    item.version !== undefined ? { expected_version: item.version } : {},
+                  );
+                  approvedCount += 1;
+                  touched.add(item.project_id);
+                }
+              } catch (err) {
+                if (err instanceof ApiRequestError && err.statusCode === 401) {
+                  throw err;
+                }
+                failedCount += 1;
+              }
+            }
+            return { approvedCount, failedCount, touched };
+          },
+          { authPromptNotice: 'Bearer token required to approve inbox items.' },
+        );
+        if (result.failedCount > 0) {
+          showToast(
+            'error',
+            `Approved ${String(result.approvedCount)} items; ${String(result.failedCount)} failed`,
+          );
+        } else {
+          showToast('info', `Approved ${String(result.approvedCount)} items`);
+        }
+        syncAfterInboxAction(result.touched);
+      } catch (err) {
+        if (!(err instanceof ApiRequestError && err.statusCode === 401)) {
+          showToast('error', err instanceof Error ? err.message : 'Batch approval failed');
+          void refreshInbox();
+        }
+      } finally {
+        setInboxBatchBusy(false);
+      }
+    },
+    [
+      apiBaseUrl,
+      approveInboxReviewItem,
+      connectionMode,
+      executeWithAuthRecovery,
+      refreshInbox,
+      showToast,
+      syncAfterInboxAction,
     ],
   );
 
@@ -2829,10 +3176,15 @@ export function App() {
   }> = [
     { id: 'graph', label: 'Graph', shortcut: 'G', icon: GitFork },
     { id: 'board', label: 'Kanban', shortcut: 'B', icon: Columns3 },
+    { id: 'inbox', label: 'Inbox', shortcut: 'I', icon: Inbox },
     { id: 'decisions', label: 'Decisions', shortcut: 'D', icon: ShieldCheck },
     { id: 'releases', label: 'Releases', shortcut: 'R', icon: Rocket },
     { id: 'studio', label: 'Studio', shortcut: 'S', icon: Sparkles },
   ];
+
+  const inboxHasWaiting = inboxItems.some(
+    (item) => item.attention_type === 'waiting_for_human',
+  );
 
   return (
     <div className="flex h-screen flex-col lg:flex-row overflow-hidden bg-[var(--bh-bg-canvas)] text-[var(--bh-text-primary)]">
@@ -2911,6 +3263,25 @@ export function App() {
                   }`}
                 />
                 <span>{item.label}</span>
+                {item.id === 'inbox' && inboxItems.length > 0 && (
+                  <span
+                    data-testid="sidebar-inbox-badge"
+                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                    style={{
+                      backgroundColor: inboxHasWaiting
+                        ? 'var(--bh-priority-p0-bg)'
+                        : 'var(--bh-priority-p1-bg)',
+                      color: inboxHasWaiting
+                        ? 'var(--bh-priority-p0)'
+                        : 'var(--bh-priority-p1)',
+                      border: inboxHasWaiting
+                        ? '1px solid color-mix(in srgb, var(--bh-priority-p0) 50%, transparent)'
+                        : '1px solid color-mix(in srgb, var(--bh-priority-p1) 45%, transparent)',
+                    }}
+                  >
+                    {String(inboxItems.length)}
+                  </span>
+                )}
                 {item.id === 'decisions' && pendingDecisionCounts.total > 0 && (
                   <span
                     data-testid="decisions-pending-badge"
@@ -3378,6 +3749,7 @@ export function App() {
                 items={inboxItems}
                 loading={inboxLoading}
                 onSelectItem={handleSelectInboxItem}
+                onOpenInboxView={() => setActiveView('inbox')}
                 onRefresh={() => void refreshInbox()}
               />
 
@@ -3747,6 +4119,24 @@ export function App() {
                 }}
                 onOpenWorkerLimits={() => setWorkerLimitsOpen(true)}
               />
+            ) : activeView === 'inbox' ? (
+              <InboxView
+                items={inboxItems}
+                loading={inboxLoading}
+                busyCardId={inboxActionCardId}
+                batchBusy={inboxBatchBusy}
+                selectedCardId={selectedCardId}
+                onSelectItem={handleSelectInboxItem}
+                onRefresh={() => void refreshInbox()}
+                onReplyQuestion={handleInboxReplyQuestion}
+                onApproveReview={handleInboxApproveReview}
+                onRequestChanges={handleInboxRequestChanges}
+                onApproveProposal={handleInboxApproveProposal}
+                onWithdrawProposal={handleInboxWithdrawProposal}
+                onApproveAllReviews={(items) => handleInboxApproveBatch(items)}
+                onApproveAllProposals={(items) => handleInboxApproveBatch(items)}
+                onApproveAll={(items) => handleInboxApproveBatch(items)}
+              />
             ) : activeView === 'studio' ? (
               <PixelStudio
                 key={activeProjectId ?? 'default'}
@@ -3860,6 +4250,7 @@ export function App() {
                 ? `Approved ${result.card.id} — surfaced to agent`
                 : `Denied ${result.card.id} — sent back to agent`,
             );
+            void refreshInbox();
           }}
           onRefreshBoard={
             connectionMode === 'preview'
@@ -3914,6 +4305,7 @@ export function App() {
             <div className="grid grid-cols-2 gap-2 text-[11px] text-[var(--bh-text-secondary)]">
               <div><kbd className="rounded border px-1">G</kbd> / <kbd className="rounded border px-1">1</kbd> Graph view</div>
               <div><kbd className="rounded border px-1">B</kbd> / <kbd className="rounded border px-1">2</kbd> Kanban view</div>
+              <div><kbd className="rounded border px-1">I</kbd> Inbox view</div>
               <div><kbd className="rounded border px-1">L</kbd> Flip Graph orientation</div>
               <div><kbd className="rounded border px-1">M</kbd> Manual / Auto layout</div>
               <div><kbd className="rounded border px-1">[</kbd> / <kbd className="rounded border px-1">]</kbd> Depth spacing</div>

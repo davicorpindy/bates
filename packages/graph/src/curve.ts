@@ -22,6 +22,12 @@ export function inPort(pos: Point, vertical: boolean): Point {
     : { x: pos.x, y: pos.y + GRAPH_CONSTANTS.CH / 2 };
 }
 
+function curveOffset(span: number, bend: number, gap: number): number {
+  const base = Math.max(bend, Math.abs(span) * 0.5);
+  if (span <= gap) return base;
+  return Math.min(base, Math.max(gap + 1, span - gap));
+}
+
 /**
  * Cubic Bézier from `a` to `b` as `[start, control1, control2, end]`.
  */
@@ -33,10 +39,10 @@ export function edgeCurve(
   gap = 0,
 ): CubicSegment {
   if (vertical) {
-    const d = Math.max(bend, Math.abs(b.y - a.y) * 0.5);
+    const d = curveOffset(b.y - a.y, bend, gap);
     return [a, { x: a.x, y: a.y + d }, { x: b.x, y: b.y - d }, { x: b.x, y: b.y - gap }];
   }
-  const d = Math.max(bend, Math.abs(b.x - a.x) * 0.5);
+  const d = curveOffset(b.x - a.x, bend, gap);
   return [a, { x: a.x + d, y: a.y }, { x: b.x - d, y: b.y }, { x: b.x - gap, y: b.y }];
 }
 

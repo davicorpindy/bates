@@ -1,4 +1,5 @@
-import { useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { useStaggerIn } from './motion.js';
 import type { AgentIdentity, EventRecord, YoloMode } from '@bates/core';
 import {
   AlertOctagon,
@@ -198,6 +199,8 @@ export function OpsBoard({
   departments,
   onOpenWorkerLimits,
 }: OpsBoardProps) {
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  useStaggerIn(boardRef, '[data-motion-column="true"]', { fromY: 6, staggerMs: 26, duration: 240 });
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [dropColumn, setDropColumn] = useState<OpsBoardColumn | null>(null);
   const [dropTargetCardId, setDropTargetCardId] = useState<string | null>(null);
@@ -341,6 +344,7 @@ export function OpsBoard({
 
   return (
     <div
+      ref={boardRef}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       onClick={() => setCardContextMenu(null)}
     >
@@ -508,6 +512,7 @@ export function OpsBoard({
             return (
               <section
                 key={col}
+                data-motion-column="true"
                 aria-label={`${meta.title} column`}
                 onDragOver={(e) => {
                   e.preventDefault();

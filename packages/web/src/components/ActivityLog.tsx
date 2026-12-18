@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useSlideIn } from './motion.js';
 import type { ActorType, EventRecord } from '@bates/core';
 import {
   Activity,
@@ -163,6 +164,8 @@ export function ActivityLog({
   onSelectCardId,
 }: ActivityLogProps) {
   const [actorFilter, setActorFilter] = useState<ActorFilter>('all');
+  const panelRef = useRef<HTMLElement | null>(null);
+  useSlideIn(panelRef, { fromX: 20, duration: 200 }, !collapsed);
 
   const filteredEvents = useMemo(() => {
     if (actorFilter === 'all') {
@@ -218,6 +221,7 @@ export function ActivityLog({
         className="fixed inset-0 z-40 bg-[var(--bh-scrim)] backdrop-blur-xs lg:hidden"
       />
       <aside
+        ref={panelRef}
         aria-label="Live Activity Log"
         className="fixed inset-y-0 right-0 z-50 flex h-full w-80 max-w-[90vw] shrink-0 flex-col border-l border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] shadow-2xl lg:static lg:inset-auto lg:z-auto lg:h-full lg:w-80 lg:max-w-none lg:shadow-none"
       >

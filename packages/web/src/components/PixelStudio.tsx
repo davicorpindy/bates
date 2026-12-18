@@ -986,7 +986,7 @@ export function PixelStudio({
                 setLightingMode('manual');
                 setManualHour(Number(e.target.value));
               }}
-              className="h-1.5 w-28 cursor-pointer accent-[var(--bh-state-todo)]"
+              className="bh-slider w-28"
             />
             <span className="w-11 text-right text-[11px] text-[var(--bh-text-primary)] tabular-nums">
               {formatHourClock(activeHour)}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePopoverIn } from './motion.js';
 import { Bell, CheckCircle2, FileQuestion, HelpCircle, RefreshCw } from 'lucide-react';
 import type { InboxAttentionType, InboxItem } from '../api/client.js';
 
@@ -7,6 +8,7 @@ export interface InboxBellProps {
   loading?: boolean | undefined;
   initialOpen?: boolean | undefined;
   onSelectItem: (item: InboxItem) => void;
+  onOpenInboxView?: (() => void) | undefined;
   onRefresh?: (() => void) | undefined;
 }
 
@@ -60,10 +62,13 @@ export function InboxBell({
   loading = false,
   initialOpen = false,
   onSelectItem,
+  onOpenInboxView,
   onRefresh,
 }: InboxBellProps) {
   const [open, setOpen] = useState(initialOpen);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  usePopoverIn(popoverRef, open, { fromY: -6, fromScale: 0.97, duration: 160 });
 
   const sortedItems = useMemo(() => sortInboxItems(items), [items]);
   const waitingCount = useMemo(
@@ -151,6 +156,7 @@ export function InboxBell({
 
       {open && (
         <div
+          ref={popoverRef}
           role="dialog"
           aria-label="Cross-board review inbox"
           data-testid="inbox-popover"
@@ -238,6 +244,21 @@ export function InboxBell({
               })
             )}
           </div>
+          {onOpenInboxView && (
+            <div className="border-t border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-3 py-2">
+              <button
+                type="button"
+                data-testid="open-inbox-view-button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenInboxView();
+                }}
+                className="bh-touch-target w-full rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-surface)] px-2.5 py-1.5 text-center text-xs font-medium text-[var(--bh-text-primary)] transition-colors hover:border-[var(--bh-border-active)] hover:bg-[var(--bh-surface-hover)]"
+              >
+                Open Inbox view
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

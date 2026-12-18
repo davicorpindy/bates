@@ -491,6 +491,17 @@ describe('layoutGraph (drone.json, orientations, YOLO, transitive reduction, man
     expect(path.startsWith('M254,106 C')).toBe(true);
     expect(seg[3]).toEqual({ x: 324 - GRAPH_CONSTANTS.ARROW, y: 290 });
 
+    // Tight spacing (levelGap = 30) keeps control points non-overshooting with forward end tangent
+    const tightH = edgeCurve(a, { x: a.x + 30, y: 290 }, false, 36, GRAPH_CONSTANTS.ARROW);
+    expect(tightH[1].x).toBeGreaterThanOrEqual(tightH[0].x);
+    expect(tightH[1].x).toBeLessThanOrEqual(tightH[3].x);
+    expect(tightH[2].x).toBeLessThan(tightH[3].x);
+
+    const tightV = edgeCurve(a, { x: 400, y: a.y + 30 }, true, 36, GRAPH_CONSTANTS.ARROW);
+    expect(tightV[1].y).toBeGreaterThanOrEqual(tightV[0].y);
+    expect(tightV[1].y).toBeLessThanOrEqual(tightV[3].y);
+    expect(tightV[2].y).toBeLessThan(tightV[3].y);
+
     const layout = layoutGraph(DRONE_TASKS, DRONE_GROUPS, {
       vertical: false,
       levelGap: 70,

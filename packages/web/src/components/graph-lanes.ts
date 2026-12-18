@@ -3,11 +3,10 @@ import type { DoneStubInput, GraphTaskInput, GraphGroupInput } from '@bates/grap
 export function projectLanes(tasks: readonly GraphTaskInput[], filter: string | null | undefined,
   expanded: ReadonlySet<string>, showDone: boolean) {
   const allTasks = filter === undefined ? tasks : tasks.filter(t => t.groupId === filter);
-  const live = new Set(allTasks.filter(t => t.state !== 'done').map(t => t.groupId));
   const done = new Map<string | null, string[]>();
   const visible = allTasks.filter(t => {
     if (t.state !== 'done') return true;
-    if (!showDone || !live.has(t.groupId)) return false;
+    if (!showDone) return false;
     const ids = done.get(t.groupId) ?? [];
     ids.push(t.id);
     done.set(t.groupId, ids);

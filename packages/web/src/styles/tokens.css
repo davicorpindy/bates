@@ -474,6 +474,94 @@
   }
 }
 
+/* Theme-aware range slider (uses semantic --bh-* tokens only) */
+.bh-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--bh-border-hairline) 65%, var(--bh-bg-canvas));
+  cursor: pointer;
+  accent-color: var(--bh-border-active);
+  transition: background-color 140ms ease;
+}
+
+.bh-slider:hover {
+  background: color-mix(in srgb, var(--bh-border-strong) 80%, var(--bh-bg-canvas));
+}
+
+.bh-slider:focus-visible {
+  outline: 2px solid var(--bh-border-active);
+  outline-offset: 4px;
+}
+
+.bh-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 12px;
+  width: 12px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--bh-border-active);
+  background: var(--bh-bg-surface);
+  box-shadow: 0 1px 2px var(--bh-scrim);
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.bh-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+  background: var(--bh-border-active);
+}
+
+.bh-slider::-webkit-slider-thumb:active {
+  transform: scale(1.06);
+  background: var(--bh-border-active);
+}
+
+.bh-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--bh-border-hairline) 65%, var(--bh-bg-canvas));
+}
+
+.bh-slider::-moz-range-thumb {
+  height: 12px;
+  width: 12px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--bh-border-active);
+  background: var(--bh-bg-surface);
+  box-shadow: 0 1px 2px var(--bh-scrim);
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.bh-slider::-moz-range-thumb:hover {
+  transform: scale(1.18);
+  background: var(--bh-border-active);
+}
+
+@media (pointer: coarse) {
+  .bh-slider {
+    min-height: 28px;
+    background: transparent;
+  }
+
+  .bh-slider::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--bh-border-hairline) 75%, var(--bh-bg-canvas));
+  }
+
+  .bh-slider::-webkit-slider-thumb {
+    height: 18px;
+    width: 18px;
+    margin-top: -6px;
+  }
+
+  .bh-slider::-moz-range-thumb {
+    height: 18px;
+    width: 18px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -351,7 +351,11 @@ export interface InboxItem {
   title: string;
   column: CardColumn;
   priority: Priority;
+  rank?: string | undefined;
+  version?: number | undefined;
   attention_type: InboxAttentionType;
+  active_lease_agent_id?: string | null | undefined;
+  review_verdict?: ReviewVerdict | null | undefined;
   question_text: string | null;
   asked_at: string | null;
   asked_by: string | null;
