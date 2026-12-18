@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0] - 2026-12-18
+
+- **Done Card Visibility Toggle (`UI-14`)**: Kept done-only lanes and ungrouped done cards visible when `showDone` is enabled, persisted `expandedDoneGroups` in `localStorage`, fixed the inverted `Done (N)` active highlight, and added a 3-mode **Hide Done / Fold Done / Show All Done** control in the Graph `Display` menu.
+- **Graph Dependency Arrow Geometry (`UI-15`)**: Switched SVG arrow markers (`#bh-arrow`, `#bh-arrow-live`, `#bh-arrow-yolo`) to `markerUnits="userSpaceOnUse"` with `refX="0"` so strokes terminate at the arrowhead base (keeping animated `.bh-edge-live` flow intact) and tips attach flush to target cards, routed all edge origins from source card centers, and clamped tight-gap curve offsets.
+- **Anime.js Motion & Theme-Aware Sliders (`UI-16`)**: Added `animejs` (`^5.1.0`) with a reduced-motion-safe motion module (`motion.ts`), styled `.bh-slider` range controls for Graph `gap`/`zoom` and Pixel Studio sky time, and wired subtle entrance/stagger animations across `TaskDrawer`, `InboxBell`, `ActivityLog`, `InboxView`, `OpsBoard`, and `DecisionsBoard` while preserving `<DitherTransition>`.
+- **Dedicated Inbox View & Unified Approve Flow (`UI-18`)**: Added a dedicated `Inbox` view (`I` shortcut + sidebar badge) grouped by **Waiting for You**, **Review**, and **Proposed** with `Prev`/`Next` stepping, inline actions, and **Approve All**; updated `/api/inbox` to exclude already-approved `review` cards; and unified `OpsBoard` Approve to auto-move unleased cards to `done` with immediate inbox refresh.
+- **README Screenshots & Color Scheme Gallery**: Refreshed `README.md` with Retina screenshots across Graph, Kanban, Decisions, Card Detail, and all 7 built-in WCAG AA themes (`docs/assets/bates-*.png`).
+
 ## [1.3.2] - 2026-12-18
 
 - **Helium Default Subagent Model (PR #4)**: Switched the default subagent model from `flash` to `helium` across policy guidance and defaults.
