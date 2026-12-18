@@ -875,6 +875,21 @@ describe('SqliteStore', () => {
       expect(d2.conflicts_with?.id).toBe('dec_1');
       expect(d2.conflict_card_id).toBeTruthy();
 
+      const blockedConflictCard = await store.getCardOrThrow(d2.conflict_card_id!);
+      expect(blockedConflictCard.column).toBe('blocked');
+
+      await store.updateDecision(
+        {
+          id: 'dec_2',
+          expected_version: d2.decision.version,
+          status: 'proposed',
+          conflicts_with_id: null,
+        },
+        USER_ACTOR,
+      );
+      const resolvedConflictCard = await store.getCardOrThrow(d2.conflict_card_id!);
+      expect(resolvedConflictCard.column).toBe('done');
+
       const policy = await store.getPolicy({ card_id: 'c_flow' });
       expect(policy.rules.map((r) => r.id)).toEqual(['dec_1']);
       expect(policy.source_hash).toMatch(/^[a-f0-9]{64}$/);

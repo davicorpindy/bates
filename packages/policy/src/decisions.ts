@@ -25,6 +25,8 @@ export interface ProposeWithConflictCheckOutput extends ProposeDecisionOutput {
 export interface DecisionTransitionOutput {
   decision: Decision;
   event: EventRecord;
+  promoted_decisions?: Decision[];
+  promoted_events?: EventRecord[];
 }
 
 function parseTimestampMs(value: Date | string, label: string): number {
@@ -163,18 +165,7 @@ export class DecisionLifecycleService {
       });
     }
 
-    if (existing.status === 'conflict' || existing.conflicts_with_id !== null) {
-      throw policyDeniedError(
-        `Decision '${decisionId}' has an unresolved conflict and cannot be approved`,
-        {
-          decision_id: decisionId,
-          status: existing.status,
-          conflicts_with_id: existing.conflicts_with_id,
-        },
-      );
-    }
-
-    if (existing.status !== 'proposed') {
+    if (existing.status !== 'proposed' && existing.status !== 'conflict') {
       throw policyDeniedError(
         `Decision '${decisionId}' in status '${existing.status}' cannot be approved`,
         {
@@ -192,6 +183,7 @@ export class DecisionLifecycleService {
           `Decision '${decisionId}' contradicts active decision '${conflictReport.conflictsWith.id}'`,
         {
           decision_id: decisionId,
+          status: existing.status,
           conflicts_with_id: conflictReport.conflictsWith.id,
         },
       );
@@ -211,7 +203,9 @@ export class DecisionLifecycleService {
   }
 
   /**
-   * Retire an active Decision ('active' -> 'retired').
+   * Retire an active, proposed, or conflict Decision ('retired').
+   * When retiring an active decision, re-evaluates dependent conflict decisions
+   * against remaining active rules and promotes resolved ones back to 'proposed'.
    */
   async retireDecision(
     decisionId: string,
@@ -225,9 +219,9 @@ export class DecisionLifecycleService {
       });
     }
 
-    if (existing.status !== 'active') {
+    if (existing.status === 'retired') {
       throw policyDeniedError(
-        `Only active decisions can be retired (current status: '${existing.status}')`,
+        `Decision '${decisionId}' is already retired`,
         {
           decision_id: decisionId,
           status: existing.status,
@@ -235,7 +229,7 @@ export class DecisionLifecycleService {
       );
     }
 
-    return this.store.updateDecision(
+    const retired = await this.store.updateDecision(
       {
         id: decisionId,
         expected_version: expectedVersion,
@@ -243,6 +237,58 @@ export class DecisionLifecycleService {
       },
       actor,
     );
+
+    if (existing.status !== 'active') {
+      return retired;
+    }
+
+    const conflictDecisions = await this.store.listDecisions({ status: 'conflict' });
+    const remainingActive = (await this.store.listDecisions({ status: 'active' })).filter(
+      (decision) => decision.id !== existing.id,
+    );
+    const promotedDecisions: Decision[] = [];
+    const promotedEvents: EventRecord[] = [];
+
+    for (const candidate of conflictDecisions) {
+      if (candidate.conflicts_with_id !== existing.id) {
+        continue;
+      }
+      const report = detectDecisionConflicts(candidate, remainingActive);
+      if (!report.hasConflict || !report.conflictsWith) {
+        const promoted = await this.store.updateDecision(
+          {
+            id: candidate.id,
+            expected_version: candidate.version,
+            status: 'proposed',
+            conflicts_with_id: null,
+          },
+          actor,
+        );
+        promotedDecisions.push(promoted.decision);
+        promotedEvents.push(promoted.event);
+      } else if (report.conflictsWith.id !== candidate.conflicts_with_id) {
+        const repointed = await this.store.updateDecision(
+          {
+            id: candidate.id,
+            expected_version: candidate.version,
+            conflicts_with_id: report.conflictsWith.id,
+          },
+          actor,
+        );
+        promotedDecisions.push(repointed.decision);
+        promotedEvents.push(repointed.event);
+      }
+    }
+
+    if (promotedDecisions.length === 0) {
+      return retired;
+    }
+
+    return {
+      ...retired,
+      promoted_decisions: promotedDecisions,
+      promoted_events: promotedEvents,
+    };
   }
 
   /**

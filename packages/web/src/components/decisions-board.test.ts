@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_CODEX_BUDGET_BYTES,
   DecisionsBoard,
+  canApproveDecision,
   computeCodexBudgetMetrics,
   createDemoDecisions,
   detectNewlyArrivedDecisionIds,
@@ -463,5 +464,36 @@ describe('DecisionsBoard static markup rendering', () => {
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('allows approving a conflict decision when its referenced rule is retired or absent and renders Dismiss on proposed and conflict cards', () => {
+    const retiredRef = makeDecision({ id: 'dec_retired_ref', status: 'retired' });
+    const activeRef = makeDecision({ id: 'dec_active_ref', status: 'active' });
+    const conflictWithRetired = makeDecision({
+      id: 'dec_conflict_retired',
+      status: 'conflict',
+      conflicts_with_id: 'dec_retired_ref',
+    });
+    const conflictWithActive = makeDecision({
+      id: 'dec_conflict_active',
+      status: 'conflict',
+      conflicts_with_id: 'dec_active_ref',
+    });
+    const proposed = makeDecision({ id: 'dec_prop_dismiss', status: 'proposed' });
+
+    expect(canApproveDecision(proposed, null)).toBe(true);
+    expect(canApproveDecision(conflictWithRetired, retiredRef)).toBe(true);
+    expect(canApproveDecision(conflictWithRetired, null)).toBe(true);
+    expect(canApproveDecision(conflictWithActive, activeRef)).toBe(false);
+    expect(canApproveDecision(retiredRef, null)).toBe(false);
+
+    const retiredMarkup = renderToStaticMarkup(
+      createElement(DecisionsBoard, {
+        initialDecisions: [retiredRef, conflictWithRetired, proposed],
+      }),
+    );
+    expect(retiredMarkup).toContain('Approve');
+    expect(retiredMarkup).not.toContain('Approve Blocked');
+    expect(retiredMarkup).toContain('Dismiss');
   });
 });

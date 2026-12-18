@@ -2986,6 +2986,11 @@ export function createBatesServer(
               actor,
             );
       ctx.sseHub.broadcast(result.event);
+      if (result.promoted_events) {
+        for (const promotedEvent of result.promoted_events) {
+          ctx.sseHub.broadcast(promotedEvent);
+        }
+      }
       let syncedInstructionFiles: string[] | undefined;
       if (ctx.repoPath.length > 0) {
         try {
