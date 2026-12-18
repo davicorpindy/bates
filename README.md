@@ -4,11 +4,13 @@ Local-first and self-hosted control plane for multi-vendor coding agents (**Anti
 
 [Install with an AI Agent](#install-with-an-ai-agent) · [Deployments](#deployment-modes-at-a-glance) · [Manual Quickstart](#manual-quickstart) · [Packages](#monorepo-packages) · [Documentation](#documentation)
 
-| **Ops Board** | **Pixel Studio** |
+| **Graph** | **Kanban** |
 | :---: | :---: |
-| ![Bates Ops Board](docs/assets/bureauhaus-ops-board.png) | ![Bates 2:1 Isometric Pixel Studio](docs/assets/bureauhaus-studio.png) |
-| **Decisions** | **Releases** |
-| ![Bates Decisions Governance](docs/assets/bureauhaus-decisions.png) | ![Bates Release Train](docs/assets/bureauhaus-releases.png) |
+| ![Bates Dependency Graph](docs/assets/bates-graph-dark.png) | ![Bates Kanban Board](docs/assets/bates-kanban-dark.png) |
+| **Decisions** | **Card Detail** |
+| ![Bates Decisions Governance](docs/assets/bates-decisions-dark.png) | ![Bates Card Detail Drawer](docs/assets/bates-card-detail-dark.png) |
+| **Pixel Studio** | **Releases** |
+| ![Bates 2:1 Isometric Pixel Studio](docs/assets/bureauhaus-studio.png) | ![Bates Release Train](docs/assets/bureauhaus-releases.png) |
 
 ## What Bates Does
 
@@ -18,6 +20,25 @@ Local-first and self-hosted control plane for multi-vendor coding agents (**Anti
 - **Fail-Closed Governance & Policy Compiler:** Blocks claiming when global/repo decisions are pending, and compiles approved Decision cards into `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.cursor/rules/bates.mdc` with SHA-256 drift detection.
 - **Dark-Matte Ops Board & 2:1 Pixel Studio:** Live SSE board (`Backlog` -> `Done`), active work-hours tracking, Bayer `<DitherTransition>`, and an Open-Loft 2:1 Isometric Cutaway Pixel Studio with live time-of-day lighting and modular animated avatars.
 - **Self-Updating CLI (`bates` / `b8s`):** Cross-platform `b8s service` management (`launchd`, `systemd --user`, non-admin Windows Task Scheduler), `b8s update` with fail-closed restart verification, and automatic browser UI reload on server updates.
+
+## Color Schemes
+
+Bates ships with 7 built-in WCAG AA color schemes (`Dark`, `Light`, `Nord`, `Gruvbox`, `Tokyo Night`, `Solarized`, and `High Contrast`), switchable from the **Appearance** palette dialog.
+
+<details>
+<summary>Preview all 6 additional themes (Graph & Kanban)</summary>
+
+| **Light (Graph)** | **Nord (Graph)** |
+| :---: | :---: |
+| ![Bates Graph — Light](docs/assets/bates-graph-light.png) | ![Bates Graph — Nord](docs/assets/bates-graph-nord.png) |
+| **Gruvbox (Graph)** | **Tokyo Night (Graph)** |
+| ![Bates Graph — Gruvbox](docs/assets/bates-graph-gruvbox.png) | ![Bates Graph — Tokyo Night](docs/assets/bates-graph-tokyo-night.png) |
+| **Solarized (Graph)** | **High Contrast (Graph)** |
+| ![Bates Graph — Solarized](docs/assets/bates-graph-solarized.png) | ![Bates Graph — High Contrast](docs/assets/bates-graph-contrast.png) |
+| **Kanban — Light** | **Kanban — Tokyo Night** |
+| ![Bates Kanban — Light](docs/assets/bates-kanban-light.png) | ![Bates Kanban — Tokyo Night](docs/assets/bates-kanban-tokyo-night.png) |
+
+</details>
 
 ## Install with an AI Agent
 
