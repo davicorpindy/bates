@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.2] - 2026-12-18
+
+- **Helium Default Subagent Model (PR #4)**: Switched the default subagent model from `flash` to `helium` across policy guidance and defaults.
+- **Decision-Conflict Deadlock Fix (PR #5)**: Unblocked conflict resolution when retiring decisions and allowed dismissing pending decisions.
+
 ## [1.3.1] - 2026-12-16
 
 - **Graph Card Accent Bar Alignment (`UI-08`)**: Replaced curved `borderInlineStart` on `GraphView` cards with the inset vertical accent bar (`inset-y-2 left-0 w-0.5 rounded-r`) matching Kanban `OpsBoard`.
