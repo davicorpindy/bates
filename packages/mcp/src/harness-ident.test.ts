@@ -103,7 +103,7 @@ describe('@bates/mcp harness auto-identification & dynamic role tracking', () =>
     expect(instructions).toContain('fresh session_id');
     expect(instructions).toContain('alias separate from agent_model');
     expect(instructions).toContain('role: "pm"');
-    expect(instructions).toContain('flash');
+    expect(instructions).toContain('helium');
     expect(instructions).toContain('claim_task');
 
     // 1. PM creates task without specifying role or harness -> inferred pm + auto-detected 'claude'
