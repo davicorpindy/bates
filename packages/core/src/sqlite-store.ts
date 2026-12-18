@@ -6121,6 +6121,10 @@ export class SqliteStore implements Store {
 
       const nowIso = this.nowIso();
       const nextStatus = input.status ?? existing.status;
+      const nextConflictsWithId =
+        input.conflicts_with_id !== undefined
+          ? input.conflicts_with_id
+          : existing.conflicts_with_id;
 
       const updatedRow = this.db
         .prepare(
@@ -6142,9 +6146,7 @@ export class SqliteStore implements Store {
           input.title ?? existing.title,
           input.rationale ?? existing.rationale,
           nextStatus,
-          input.conflicts_with_id !== undefined
-            ? input.conflicts_with_id
-            : existing.conflicts_with_id,
+          nextConflictsWithId,
           input.review_after !== undefined ? input.review_after : existing.review_after,
           input.source_hash !== undefined ? input.source_hash : existing.source_hash,
           input.approved_by !== undefined ? input.approved_by : existing.approved_by,
@@ -6161,6 +6163,60 @@ export class SqliteStore implements Store {
       }
 
       const decision = mapPlainObject(updatedRow);
+      const conflictCleared =
+        (existing.status === 'conflict' && nextStatus !== 'conflict') ||
+        (existing.conflicts_with_id !== null && nextConflictsWithId === null);
+
+      if (conflictCleared) {
+        const conflictCards = this.db
+          .prepare(
+            `SELECT id, metadata_json
+             FROM cards
+             WHERE "column" = 'blocked'
+               AND title LIKE 'Policy conflict:%'
+               AND tags_json LIKE '%policy-conflict%'`,
+          )
+          .all() as Array<{ id: string; metadata_json: string }>;
+
+        for (const card of conflictCards) {
+          let parsedMeta: Record<string, unknown> | null = null;
+          try {
+            const raw = JSON.parse(card.metadata_json) as unknown;
+            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+              parsedMeta = raw as Record<string, unknown>;
+            }
+          } catch {
+            parsedMeta = null;
+          }
+          if (!parsedMeta || parsedMeta.decision_id !== decision.id) {
+            continue;
+          }
+          this.db
+            .prepare(
+              `UPDATE cards
+               SET "column" = 'done',
+                   version = version + 1,
+                   updated_at = ?
+               WHERE id = ? AND "column" = 'blocked'`,
+            )
+            .run(nowIso, card.id);
+          this.appendEventInTx({
+            event_type: EVENT_TYPES.CARD_MOVED,
+            entity_type: 'card',
+            entity_id: card.id,
+            actor,
+            idempotency_key: null,
+            before_json: null,
+            after_json: null,
+            payload_json: JSON.stringify({
+              column: 'done',
+              resolved_by_decision_id: decision.id,
+              reason: `Policy conflict resolved (${decision.status})`,
+            }),
+            created_at: nowIso,
+          });
+        }
+      }
       let eventType: string = EVENT_TYPES.DECISION_PROPOSED;
       if (nextStatus === 'active') {
         eventType = EVENT_TYPES.DECISION_APPROVED;

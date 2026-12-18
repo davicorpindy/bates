@@ -248,27 +248,21 @@ describe('conflict detector, decision lifecycle & admission engine', () => {
       'POLICY_DENIED',
     );
 
-    // Resolve conflict: retire dec_base and clear conflict status on dec_override
+    // Resolve conflict: retiring dec_base auto-promotes dec_override back to proposed
     const retiredBase = await lifecycle.retireDecision(
       activeBase.decision.id,
       activeBase.decision.version,
       USER_ACTOR,
     );
     expect(retiredBase.decision.status).toBe('retired');
+    expect(retiredBase.promoted_decisions?.map((d) => d.id)).toEqual(['dec_override']);
+    expect(retiredBase.promoted_decisions?.[0]?.status).toBe('proposed');
+    expect(retiredBase.promoted_decisions?.[0]?.conflicts_with_id).toBeNull();
 
-    const cleared = await store.updateDecision(
-      {
-        id: conflicting.decision.id,
-        expected_version: conflicting.decision.version,
-        status: 'proposed',
-        conflicts_with_id: null,
-      },
-      USER_ACTOR,
-    );
-
+    const promotedOverride = retiredBase.promoted_decisions![0]!;
     const approvedOverride = await lifecycle.approveDecision(
-      cleared.decision.id,
-      cleared.decision.version,
+      promotedOverride.id,
+      promotedOverride.version,
       USER_ACTOR,
     );
     expect(approvedOverride.decision.status).toBe('active');
@@ -900,5 +894,218 @@ describe('conflict detector, decision lifecycle & admission engine', () => {
       code: 'WIP_LIMIT_EXCEEDED',
       violated_decision_ids: ['dec_dept_cap_2'],
     });
+  });
+
+  it('auto-promotes conflict dependents and resolves conflict cards when retiring an active decision', async () => {
+    const base = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_active_base',
+        title: 'Require strict lint',
+        rationale: 'Baseline lint rule',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'strict-lint',
+        rule_value: 'true',
+      },
+      agentActor('agent_1'),
+    );
+    const activeBase = await lifecycle.approveDecision(
+      base.decision.id,
+      base.decision.version,
+      USER_ACTOR,
+    );
+
+    const conflicting = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_conflict_dep',
+        title: 'Relax strict lint',
+        rationale: 'Override lint rule',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'strict-lint',
+        rule_value: 'false',
+      },
+      agentActor('agent_2'),
+    );
+    expect(conflicting.decision.status).toBe('conflict');
+    expect(conflicting.conflict_card_id).toBeTruthy();
+
+    const retired = await lifecycle.retireDecision(
+      activeBase.decision.id,
+      activeBase.decision.version,
+      USER_ACTOR,
+    );
+    expect(retired.decision.status).toBe('retired');
+    expect(retired.promoted_decisions?.map((d) => d.id)).toEqual(['dec_conflict_dep']);
+    expect(retired.promoted_decisions?.[0]?.status).toBe('proposed');
+    expect(retired.promoted_decisions?.[0]?.conflicts_with_id).toBeNull();
+    expect(retired.promoted_events).toHaveLength(1);
+
+    const conflictCard = await store.getCardOrThrow(conflicting.conflict_card_id!);
+    expect(conflictCard.column).toBe('done');
+  });
+
+  it('allows approving a conflict decision once its referenced rule is retired while failing closed if an active conflict remains', async () => {
+    const base = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_old_rule',
+        title: 'Require changelog',
+        rationale: 'Initial rule',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'changelog-required',
+        rule_value: 'true',
+      },
+      agentActor('agent_1'),
+    );
+    const activeBase = await lifecycle.approveDecision(
+      base.decision.id,
+      base.decision.version,
+      USER_ACTOR,
+    );
+
+    const conflicting = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_new_rule',
+        title: 'Skip changelog',
+        rationale: 'Proposed override',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'changelog-required',
+        rule_value: 'false',
+      },
+      agentActor('agent_2'),
+    );
+    expect(conflicting.decision.status).toBe('conflict');
+
+    // Retire via store directly so dependent stays in 'conflict' referencing retired rule
+    await store.updateDecision(
+      {
+        id: activeBase.decision.id,
+        expected_version: activeBase.decision.version,
+        status: 'retired',
+      },
+      USER_ACTOR,
+    );
+
+    // Still fails closed if a different active conflict exists
+    const replacement = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_replacement',
+        title: 'Still require changelog',
+        rationale: 'Active conflict remains',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'changelog-required',
+        rule_value: 'true',
+      },
+      agentActor('agent_3'),
+    );
+    const activeReplacement = await lifecycle.approveDecision(
+      replacement.decision.id,
+      replacement.decision.version,
+      USER_ACTOR,
+    );
+
+    await expectErrorCode(
+      () =>
+        lifecycle.approveDecision(
+          conflicting.decision.id,
+          conflicting.decision.version,
+          USER_ACTOR,
+        ),
+      'POLICY_DENIED',
+    );
+
+    // Retire replacement via store directly so no active conflict remains
+    await store.updateDecision(
+      {
+        id: activeReplacement.decision.id,
+        expected_version: activeReplacement.decision.version,
+        status: 'retired',
+      },
+      USER_ACTOR,
+    );
+
+    const approved = await lifecycle.approveDecision(
+      conflicting.decision.id,
+      conflicting.decision.version,
+      USER_ACTOR,
+    );
+    expect(approved.decision.status).toBe('active');
+    expect(approved.decision.conflicts_with_id).toBeNull();
+    expect(approved.decision.approved_by).toBe('operator_1');
+
+    const conflictCard = await store.getCardOrThrow(conflicting.conflict_card_id!);
+    expect(conflictCard.column).toBe('done');
+  });
+
+  it('allows retiring proposed and conflict decisions and rejects retiring already retired decisions', async () => {
+    const proposed = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_dismiss_prop',
+        title: 'Proposed rule to dismiss',
+        rationale: 'No longer needed',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'dismiss-test',
+        rule_value: 'true',
+      },
+      agentActor('agent_1'),
+    );
+    const dismissedProposed = await lifecycle.retireDecision(
+      proposed.decision.id,
+      proposed.decision.version,
+      USER_ACTOR,
+    );
+    expect(dismissedProposed.decision.status).toBe('retired');
+
+    await expectErrorCode(
+      () =>
+        lifecycle.retireDecision(
+          dismissedProposed.decision.id,
+          dismissedProposed.decision.version,
+          USER_ACTOR,
+        ),
+      'POLICY_DENIED',
+    );
+
+    const active = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_keep_active',
+        title: 'Keep this rule',
+        rationale: 'Active rule',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'keep-rule',
+        rule_value: 'true',
+      },
+      agentActor('agent_1'),
+    );
+    await lifecycle.approveDecision(active.decision.id, active.decision.version, USER_ACTOR);
+
+    const conflict = await lifecycle.proposeWithConflictCheck(
+      {
+        id: 'dec_dismiss_conflict',
+        title: 'Conflicting rule to dismiss',
+        rationale: 'Reject conflict',
+        scope: 'global',
+        rule_kind: 'require',
+        rule_key: 'keep-rule',
+        rule_value: 'false',
+      },
+      agentActor('agent_2'),
+    );
+    expect(conflict.decision.status).toBe('conflict');
+
+    const dismissedConflict = await lifecycle.retireDecision(
+      conflict.decision.id,
+      conflict.decision.version,
+      USER_ACTOR,
+    );
+    expect(dismissedConflict.decision.status).toBe('retired');
+
+    const conflictCard = await store.getCardOrThrow(conflict.conflict_card_id!);
+    expect(conflictCard.column).toBe('done');
   });
 });

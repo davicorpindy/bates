@@ -845,6 +845,19 @@ function getSeverityColors(severity: BudgetSeverity): {
   };
 }
 
+export function canApproveDecision(
+  decision: Decision,
+  conflictingDecision: Decision | null,
+): boolean {
+  if (decision.status === 'proposed') {
+    return true;
+  }
+  if (decision.status === 'conflict') {
+    return conflictingDecision === null || conflictingDecision.status === 'retired';
+  }
+  return false;
+}
+
 export function shouldCelebrateDecisionApproved(
   prevStatus: string | undefined,
   nextStatus: string,
@@ -1178,7 +1191,10 @@ export function DecisionsBoard({
 
   const mutateDecision = useCallback(
     async (decision: Decision, action: 'approve' | 'retire') => {
-      if (action === 'approve' && decision.status === 'conflict') {
+      const conflictingDecision = decision.conflicts_with_id
+        ? decisions.find((d) => d.id === decision.conflicts_with_id) ?? null
+        : null;
+      if (action === 'approve' && !canApproveDecision(decision, conflictingDecision)) {
         setActionError(
           `Cannot approve ${decision.id}: unresolved conflict with ${decision.conflicts_with_id ?? 'active rule'}.`,
         );
@@ -1263,6 +1279,7 @@ export function DecisionsBoard({
       applyLocalTransition,
       bearerToken,
       connectionState,
+      decisions,
       fetchDecisions,
       onDecisionUpdated,
       projectId,
@@ -1902,6 +1919,7 @@ function DecisionCard({
 
   const stale = isDecisionStale(decision, nowMs);
   const isConflict = decision.status === 'conflict';
+  const canApproveConflict = canApproveDecision(decision, conflictingDecision);
   const isDrift = decision.rule_kind === 'policy_drift';
   const isApproved = decision.status === 'active';
 
@@ -2242,41 +2260,77 @@ function DecisionCard({
 
           {(lane === 'proposed' || lane === 'drift') &&
             decision.status === 'proposed' && (
-              <button
-                type="button"
-                disabled={isMutating}
-                onClick={onApprove}
-                className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                <Check className="h-3 w-3 shrink-0" />
-                {isMutating ? 'Approving…' : 'Approve'}
-              </button>
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isMutating}
+                  onClick={onRetire}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-state-blocked)] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3 shrink-0" />
+                  {isMutating ? 'Dismissing…' : 'Dismiss'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isMutating}
+                  onClick={onApprove}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <Check className="h-3 w-3 shrink-0" />
+                  {isMutating ? 'Approving…' : 'Approve'}
+                </button>
+              </div>
             )}
 
           {isConflict && (
             <div className="ml-auto flex shrink-0 flex-col items-end gap-1">
-              <button
-                type="button"
-                disabled
-                aria-disabled="true"
-                title={`Blocked until conflict with ${decision.conflicts_with_id ?? 'active rule'} is resolved`}
-                className="inline-flex cursor-not-allowed items-center gap-1 rounded border px-2.5 py-1 font-medium opacity-75"
-                style={{
-                  borderColor:
-                    'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
-                  backgroundColor: 'var(--bh-priority-p0-bg)',
-                  color: 'var(--bh-state-blocked)',
-                }}
-              >
-                <Lock className="h-3 w-3 shrink-0" />
-                Approve Blocked
-              </button>
-              <span
-                className="text-[10px]"
-                style={{ color: 'var(--bh-state-blocked)' }}
-              >
-                Resolve {decision.conflicts_with_id ?? 'conflict'} first
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isMutating}
+                  onClick={onRetire}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-border-hairline)] bg-[var(--bh-bg-canvas)] px-2 py-1 text-[var(--bh-text-secondary)] transition-colors hover:border-[var(--bh-border-strong)] hover:bg-[var(--bh-surface-hover)] hover:text-[var(--bh-state-blocked)] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3 shrink-0" />
+                  {isMutating ? 'Dismissing…' : 'Dismiss'}
+                </button>
+                {canApproveConflict ? (
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={onApprove}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--bh-state-todo)] bg-[var(--bh-state-todo)] px-2.5 py-1 font-semibold text-[var(--bh-on-accent)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Check className="h-3 w-3 shrink-0" />
+                    {isMutating ? 'Approving…' : 'Approve'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    title={`Blocked until conflict with ${decision.conflicts_with_id ?? 'active rule'} is resolved`}
+                    className="inline-flex cursor-not-allowed items-center gap-1 rounded border px-2.5 py-1 font-medium opacity-75"
+                    style={{
+                      borderColor:
+                        'color-mix(in srgb, var(--bh-state-blocked) 45%, var(--bh-border-hairline))',
+                      backgroundColor: 'var(--bh-priority-p0-bg)',
+                      color: 'var(--bh-state-blocked)',
+                    }}
+                  >
+                    <Lock className="h-3 w-3 shrink-0" />
+                    Approve Blocked
+                  </button>
+                )}
+              </div>
+              {!canApproveConflict && (
+                <span
+                  className="text-[10px]"
+                  style={{ color: 'var(--bh-state-blocked)' }}
+                >
+                  Resolve {decision.conflicts_with_id ?? 'conflict'} first
+                </span>
+              )}
             </div>
           )}
 
