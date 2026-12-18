@@ -647,7 +647,7 @@ export function compileHarnessContractMarkdown(
           '',
           ...(harnessLabel !== undefined ? [`- **Active Harness:** \`${harnessLabel}\``] : []),
           '- PM (`role: "pm"`): plan, delegate, track in Bates, verify read-only; never edit code.',
-          '- Workers (`role: "subagent"`): use flash/flash_lite; pro/Neon for visual/3D/core only.',
+          '- Workers (`role: "subagent"`): use helium; pro/Neon for visual/3D/core only.',
           '- Concurrent workers: distinct stable agent_id, fresh session_id per run; alias separate from agent_model.',
           '- On `claim_task` pass a short first-name `display_name` once; keep separate from `agent_model`.',
           ...(potetoEnabled
@@ -672,7 +672,7 @@ export function compileHarnessContractMarkdown(
           '',
           ...(harnessLabel !== undefined ? [`- **Active Harness:** \`${harnessLabel}\``] : []),
           '- PM (`role: "pm"`): plan/delegate/track, read-only verify; never edit code.',
-          '- Workers (`role: "subagent"`): flash/flash_lite; pro/Neon visual/3D/core only.',
+          '- Workers (`role: "subagent"`): helium; pro/Neon visual/3D/core only.',
           '- Concurrent: distinct stable agent_id, fresh session_id/run; alias separate from agent_model.',
           '- On `claim_task` pass a short first-name `display_name` once; keep separate from `agent_model`.',
           ...(potetoEnabled

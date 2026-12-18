@@ -288,7 +288,7 @@ describe('compileHarnessContractMarkdown & syncHarnessInstructionFiles', () => {
     expect(md).toContain('Active Harness:** `claude`');
     expect(md).toContain('PM');
     expect(md).toContain('role: "pm"');
-    expect(md).toContain('flash');
+    expect(md).toContain('helium');
     expect(md).toContain('poteto-mode');
     expect(md).toContain('claim_task');
     expect(md).toContain('ack_card_version');
