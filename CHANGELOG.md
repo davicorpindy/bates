@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.2] - 2026-12-19
+
+- **SSE Replay Toast Suppression (PR #7)**: Suppressed decision alert toasts and redundant refreshes on replayed historical SSE events.
+
 ## [1.4.1] - 2026-12-19
 
 - **Lease Sweeper Done/Review Guard (`AGENT-03`)**: Closed active leases and released assigned agents when `updateCard` moves cards to `done` or `archived`, and guarded `sweepExpiredLeases` so expired leases on `done`, `archived`, `review`, or `blocked` cards are marked expired without reverting cards back to `ready` (only `in_progress` cards reclaim).
