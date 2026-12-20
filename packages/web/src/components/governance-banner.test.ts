@@ -8,6 +8,7 @@ import {
   formatDecisionAlertToast,
   getPendingDecisions,
 } from './GovernanceBanner.js';
+import { shouldTriggerLiveEventSideEffects } from '../App.js';
 
 function makeDecision(overrides: Partial<Decision> = {}): Decision {
   return {
@@ -300,5 +301,39 @@ describe('GovernanceBanner markup rendering', () => {
     (approveBtn?.onClick as (() => void) | undefined)?.();
     expect(onQuickApprove).toHaveBeenCalledTimes(1);
     expect(onQuickApprove).toHaveBeenCalledWith('dec_qa_1', 3);
+  });
+});
+
+describe('shouldTriggerLiveEventSideEffects', () => {
+  it('suppresses replayed historical events at or below the high-water seq', () => {
+    expect(shouldTriggerLiveEventSideEffects(0, 0)).toBe(false);
+    expect(shouldTriggerLiveEventSideEffects(15, 20)).toBe(false);
+    expect(shouldTriggerLiveEventSideEffects(20, 20)).toBe(false);
+  });
+
+  it('triggers side effects for genuinely new live events above the high-water seq', () => {
+    expect(shouldTriggerLiveEventSideEffects(1, 0)).toBe(true);
+    expect(shouldTriggerLiveEventSideEffects(21, 20)).toBe(true);
+  });
+
+  it('does not re-trigger on duplicate replay after advancing the high-water seq', () => {
+    let highWaterSeq = 20;
+    const triggered: number[] = [];
+
+    for (const seq of [18, 20, 21, 21, 20, 22]) {
+      if (shouldTriggerLiveEventSideEffects(seq, highWaterSeq)) {
+        highWaterSeq = seq;
+        triggered.push(seq);
+      }
+    }
+
+    expect(triggered).toEqual([21, 22]);
+    expect(highWaterSeq).toBe(22);
+  });
+
+  it('returns false for non-finite or invalid eventSeq values', () => {
+    expect(shouldTriggerLiveEventSideEffects(Number.NaN, 0)).toBe(false);
+    expect(shouldTriggerLiveEventSideEffects(Number.POSITIVE_INFINITY, 0)).toBe(false);
+    expect(shouldTriggerLiveEventSideEffects(Number.NEGATIVE_INFINITY, 0)).toBe(false);
   });
 });

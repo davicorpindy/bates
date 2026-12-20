@@ -340,6 +340,13 @@ export function applySseEventPreservingGovernance(
   };
 }
 
+export function shouldTriggerLiveEventSideEffects(
+  eventSeq: number,
+  highWaterSeq: number,
+): boolean {
+  return Number.isFinite(eventSeq) && eventSeq > highWaterSeq;
+}
+
 export function extractDecisionTitleFromEvent(event: EventRecord): string | null {
   const afterObj = safeParseJsonRecord(event.after_json);
   if (afterObj && typeof afterObj.title === 'string' && afterObj.title.trim().length > 0) {
@@ -472,6 +479,7 @@ export function App() {
   const loadGeneration = useRef(0);
   const foregroundPending = useRef(true);
   const activeProjectKeyRef = useRef<string>('default');
+  const latestEventSeqRef = useRef<number>(0);
   const notifiedUpdateVersionRef = useRef<string | null>(null);
   const hostedModeRef = useRef<HealthHostedInfo | null>(null);
   const lastSyncedSessionKeyRef = useRef<string | null>(null);
@@ -598,6 +606,7 @@ export function App() {
         loadGeneration.current += 1;
         foregroundPending.current = true;
         if (activeProjectKeyRef.current !== targetKey) {
+          latestEventSeqRef.current = 0;
           setConnectionMode('preview');
           setBoardState(emptyBoard());
           setWorkMetricsByCardId({});
@@ -706,10 +715,18 @@ export function App() {
             events: [...bySeq.values()].sort((a, b) => b.seq - a.seq).slice(0, 200),
           };
         });
+        const sameBoardForSeq =
+          !options?.resetEvents &&
+          connectionMode !== 'preview' &&
+          loadedProjectKey === targetKey;
+        latestEventSeqRef.current = sameBoardForSeq
+          ? Math.max(latestEventSeqRef.current, live.snapshot.latest_event_seq)
+          : live.snapshot.latest_event_seq;
         setLoadedProjectKey(targetKey);
         setConnectionMode('live');
       } catch {
         if (!isSilent && generation === loadGeneration.current) {
+          latestEventSeqRef.current = 0;
           setConnectionMode('preview');
           setWorkMetricsByCardId({});
           setBoardState(emptyBoard());
@@ -886,11 +903,22 @@ export function App() {
   }, [apiBaseUrl, applyHealthResponse, connectionMode, serverRestarting]);
 
   useEffect(() => {
+    latestEventSeqRef.current = Math.max(
+      latestEventSeqRef.current,
+      boardState.snapshot.latest_event_seq,
+    );
+  }, [boardState.snapshot.latest_event_seq]);
+
+  useEffect(() => {
     if (connectionMode === 'preview') {
       return;
     }
     const sseProjectId =
       loadedProjectKey === 'default' ? activeProjectId : loadedProjectKey;
+    let highWaterSeq = Math.max(
+      boardState.snapshot.latest_event_seq,
+      latestEventSeqRef.current,
+    );
     let refreshTimer: number | undefined;
     const scheduleSilentRefresh = () => {
       if (refreshTimer !== undefined) {
@@ -907,6 +935,18 @@ export function App() {
       projectId: sseProjectId,
       onEvent: (event) => {
         if (activeProjectKeyRef.current !== loadedProjectKey) return;
+        const currentHighWater = Math.max(
+          highWaterSeq,
+          latestEventSeqRef.current,
+        );
+        const isLiveNewEvent = shouldTriggerLiveEventSideEffects(
+          event.seq,
+          currentHighWater,
+        );
+        if (isLiveNewEvent) {
+          highWaterSeq = event.seq;
+          latestEventSeqRef.current = event.seq;
+        }
         setBoardState((prev) => applySseEventPreservingGovernance(prev, event));
         const extractedSummary = extractCompletionSummaryFromEvent(event);
         if (extractedSummary) {
@@ -918,37 +958,30 @@ export function App() {
             },
           }));
         }
-        if (event.event_type.startsWith('decision.')) {
-          setDecisionsRefreshSeq((seq) => seq + 1);
-          if (
-            event.event_type === 'decision.proposed' ||
-            event.event_type === 'decision.conflict'
-          ) {
-            showToast(
-              event.event_type === 'decision.conflict' ? 'error' : 'info',
-              formatDecisionAlertToast(
-                event.event_type,
-                extractDecisionTitleFromEvent(event),
-              ),
-            );
+        if (isLiveNewEvent) {
+          if (event.event_type.startsWith('decision.')) {
+            setDecisionsRefreshSeq((seq) => seq + 1);
+            if (
+              event.event_type === 'decision.proposed' ||
+              event.event_type === 'decision.conflict'
+            ) {
+              showToast(
+                event.event_type === 'decision.conflict' ? 'error' : 'info',
+                formatDecisionAlertToast(
+                  event.event_type,
+                  extractDecisionTitleFromEvent(event),
+                ),
+              );
+            }
           }
-        }
-        if (
-          event.event_type.startsWith('release.') ||
-          event.event_type === 'card.completed'
-        ) {
-          setReleasesRefreshSeq((seq) => seq + 1);
-        }
-        if (
-          event.event_type === 'department.upserted' ||
-          event.event_type === 'agent.offline' ||
-          event.event_type === 'card.review_approved' ||
-          event.event_type === 'card.review_denied'
-        ) {
+          if (
+            event.event_type.startsWith('release.') ||
+            event.event_type === 'card.completed'
+          ) {
+            setReleasesRefreshSeq((seq) => seq + 1);
+          }
           scheduleSilentRefresh();
-          return;
         }
-        scheduleSilentRefresh();
       },
       onProjectEvent: (projectEvent) => {
         void handleProjectSseEvent(projectEvent);
