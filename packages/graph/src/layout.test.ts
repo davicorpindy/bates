@@ -568,4 +568,79 @@ describe('layoutGraph (drone.json, orientations, YOLO, transitive reduction, man
     expect(horiz.edges.find((e) => e.from === 'GM-01' && e.to === 'GM-02')?.yolo).toBe(true);
     expect(horiz.edges.find((e) => e.from === 'GM-02' && e.to === 'GM-03')?.yolo).toBeUndefined();
   });
+
+  it('maintains LANE_GAP clearance and strict stub containment across adjacent collapsed done-only and mixed lanes in horizontal and vertical orientations', () => {
+    const { CW, CH, LANE_HEAD, LANE_PAD, LANE_GAP, STUB } = GRAPH_CONSTANTS;
+    const groups: GraphGroupInput[] = [
+      { id: 'FE', name: 'Frontend' },
+      { id: 'TC', name: 'Token Compression' },
+      { id: 'AW', name: 'Agent Workflow' },
+    ];
+    const tasks: GraphTaskInput[] = [
+      task('FE-1', 'done', 'FE'),
+      task('FE-2', 'done', 'FE'),
+      task('FE-3', 'done', 'FE'),
+      task('TC-1', 'done', 'TC'),
+      task('TC-2', 'done', 'TC'),
+      task('TC-3', 'done', 'TC'),
+      task('AW-1', 'done', 'AW'),
+      task('AW-2', 'done', 'AW'),
+      task('AW-3', 'done', 'AW'),
+      task('AW-4', 'doing', 'AW', ['AW-1']),
+      task('UN-1', 'done', null),
+      task('UN-2', 'done', null),
+      task('UN-3', 'done', null),
+    ];
+
+    const folded = foldDone(tasks, groups, new Set());
+    const visibleTasks = folded.tasks;
+
+    const horiz = layoutGraph(visibleTasks, groups, {
+      orientation: 'horizontal',
+      levelGap: 90,
+      stubs: folded.stubs,
+    });
+    assertNoOverlapsAndContained(horiz, visibleTasks, groups);
+
+    expect(horiz.lanes).toHaveLength(4);
+    for (let i = 0; i + 1 < horiz.lanes.length; i += 1) {
+      const curr = horiz.lanes[i]!;
+      const next = horiz.lanes[i + 1]!;
+      expect(curr.top + curr.height).toBeLessThan(next.top);
+      expect(next.top - (curr.top + curr.height)).toBe(LANE_GAP);
+    }
+    for (const stub of horiz.stubs) {
+      const lane = horiz.lanes.find((l) => l.id === stub.groupId)!;
+      expect(stub.x).toBeGreaterThanOrEqual(lane.left + LANE_PAD);
+      expect(stub.x + CW).toBeLessThanOrEqual(lane.left + lane.width - LANE_PAD);
+      expect(stub.y).toBeGreaterThanOrEqual(lane.top + LANE_HEAD);
+      expect(stub.y + STUB).toBeLessThanOrEqual(lane.top + lane.height - LANE_PAD);
+      if (lane.id !== 'AW') {
+        expect(lane.height).toBe(LANE_HEAD + STUB + LANE_PAD);
+      }
+    }
+
+    const vert = layoutGraph(visibleTasks, groups, {
+      orientation: 'vertical',
+      levelGap: 90,
+      stubs: folded.stubs,
+    });
+    assertNoOverlapsAndContained(vert, visibleTasks, groups);
+
+    expect(vert.lanes).toHaveLength(4);
+    for (let i = 0; i + 1 < vert.lanes.length; i += 1) {
+      const curr = vert.lanes[i]!;
+      const next = vert.lanes[i + 1]!;
+      expect(curr.left + curr.width).toBeLessThan(next.left);
+      expect(next.left - (curr.left + curr.width)).toBe(LANE_GAP);
+    }
+    for (const stub of vert.stubs) {
+      const lane = vert.lanes.find((l) => l.id === stub.groupId)!;
+      expect(stub.x).toBeGreaterThanOrEqual(lane.left + LANE_PAD);
+      expect(stub.x + CW).toBeLessThanOrEqual(lane.left + lane.width - LANE_PAD);
+      expect(stub.y).toBeGreaterThanOrEqual(lane.top + LANE_HEAD);
+      expect(stub.y + STUB).toBeLessThanOrEqual(lane.top + lane.height - LANE_PAD);
+      expect(lane.height).toBeGreaterThanOrEqual(LANE_HEAD + CH + LANE_PAD);
+    }
+  });
 });

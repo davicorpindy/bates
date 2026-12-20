@@ -2178,6 +2178,25 @@ export class SqliteStore implements Store {
     }
   }
 
+  private releaseCardAgentsInTx(
+    cardId: string,
+    primaryAgentId: string | null | undefined,
+    nowIso: string,
+    nextStatus: AgentStatus = 'idle',
+  ): void {
+    if (primaryAgentId) {
+      this.releaseAgentFromCardInTx(primaryAgentId, cardId, nowIso, nextStatus);
+    }
+    const cardAgentRows = this.db
+      .prepare('SELECT id FROM agents WHERE current_card_id = ?')
+      .all(cardId) as Array<{ id: string }>;
+    for (const row of cardAgentRows) {
+      if (row.id !== primaryAgentId) {
+        this.releaseAgentFromCardInTx(row.id, cardId, nowIso, nextStatus);
+      }
+    }
+  }
+
   private computeReadySync(options?: ComputeReadyOptions): Card[] {
     const allCards = this.enrichCardsSync(
       (
@@ -3065,6 +3084,18 @@ export class SqliteStore implements Store {
           nextCompletedAt = existing.completed_at ?? nowIso;
         } else if (nextColumn !== 'archived') {
           nextCompletedAt = null;
+        }
+      }
+
+      if (nextColumn === 'done' || nextColumn === 'archived') {
+        if (activeLease) {
+          const nextLeaseStatus = nextColumn === 'done' ? 'completed' : 'released';
+          this.db
+            .prepare('UPDATE leases SET status = ? WHERE id = ?')
+            .run(nextLeaseStatus, activeLease.id);
+        }
+        if (activeLease || columnChanged) {
+          this.releaseCardAgentsInTx(existing.id, activeLease?.agent_id ?? null, nowIso, 'idle');
         }
       }
 
@@ -5276,27 +5307,12 @@ export class SqliteStore implements Store {
           });
         }
 
-        if (activeLease) {
-          this.releaseAgentFromCardInTx(
-            activeLease.agent_id,
-            card.id,
-            nowIso,
-            nextAgentStatus,
-          );
-        }
-        const cardAgentRows = this.db
-          .prepare('SELECT id FROM agents WHERE current_card_id = ?')
-          .all(card.id) as Array<{ id: string }>;
-        for (const row of cardAgentRows) {
-          if (row.id !== activeLease?.agent_id) {
-            this.releaseAgentFromCardInTx(
-              row.id,
-              card.id,
-              nowIso,
-              nextAgentStatus,
-            );
-          }
-        }
+        this.releaseCardAgentsInTx(
+          card.id,
+          activeLease?.agent_id ?? null,
+          nowIso,
+          nextAgentStatus,
+        );
 
         eventPayload = {
           forced: true,
@@ -5457,9 +5473,40 @@ export class SqliteStore implements Store {
         .prepare("UPDATE leases SET status = 'expired' WHERE id = ?")
         .run(lease.id);
 
+      const card = this.getCardOrThrowSync(lease.card_id);
+      if (card.column !== 'in_progress') {
+        if (card.column === 'done' || card.column === 'archived') {
+          this.closeOpenWorkSegmentsInTx(lease.card_id, nowIso);
+        }
+        this.releaseAgentFromCardInTx(lease.agent_id, card.id, nowIso);
+
+        const event = this.appendEventInTx({
+          event_type: EVENT_TYPES.CARD_LEASE_EXPIRED,
+          entity_type: 'card',
+          entity_id: card.id,
+          actor: systemActor,
+          before_json: JSON.stringify(card),
+          after_json: JSON.stringify(card),
+          payload_json: JSON.stringify({
+            lease_id: lease.id,
+            lease_token: lease.lease_token,
+            agent_id: lease.agent_id,
+            lease_expires_at: lease.lease_expires_at,
+            reclaim_count: card.reclaim_count,
+            max_reclaims: card.max_reclaims,
+            reclaimed: false,
+            column: card.column,
+          }),
+          created_at: nowIso,
+        });
+
+        expiredLeaseIds.push(lease.id);
+        events.push(event);
+        continue;
+      }
+
       this.closeOpenWorkSegmentsInTx(lease.card_id, nowIso);
 
-      const card = this.getCardOrThrowSync(lease.card_id);
       const nextReclaimCount = card.reclaim_count + 1;
       const deadLettered = nextReclaimCount >= card.max_reclaims;
       const nextColumn: CardColumn = deadLettered ? 'blocked' : 'ready';

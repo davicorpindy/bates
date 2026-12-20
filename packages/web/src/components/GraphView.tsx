@@ -1462,8 +1462,8 @@ export function GraphView({
                   style={{
                     left: lane.left,
                     top: lane.top,
-                    width: Math.max(220, lane.width),
-                    height: Math.max(120, lane.height),
+                    width: lane.width,
+                    height: lane.height,
                     borderColor: `color-mix(in srgb, ${laneColor} 32%, var(--bh-border-hairline))`,
                     backgroundColor: `color-mix(in srgb, ${laneColor} 4%, transparent)`,
                   }}

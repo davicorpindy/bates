@@ -3982,4 +3982,139 @@ describe('SqliteStore', () => {
       await store.close();
     }
   });
+
+  it('AGENT-03: updateCard closes active leases on done/archived transitions so sweepExpiredLeases never reverts them', async () => {
+    let currentTime = new Date('2026-12-19T05:00:00.000Z');
+    const store = new SqliteStore(':memory:', { now: () => currentTime });
+    try {
+      await store.createCard({ id: 'c_prog_done', title: 'In progress to done', column: 'ready' }, USER_ACTOR);
+      await store.createCard({ id: 'c_rev_done', title: 'Review to done', column: 'ready' }, USER_ACTOR);
+      await store.createCard({ id: 'c_prog_arch', title: 'In progress to archived', column: 'ready' }, USER_ACTOR);
+
+      const claim1 = await store.claimCard(
+        { card_id: 'c_prog_done', agent_id: 'w1', session_id: 's1', lease_ttl_seconds: 60 },
+        agentActor('w1', 's1'),
+      );
+      const claim2 = await store.claimCard(
+        { card_id: 'c_rev_done', agent_id: 'w2', session_id: 's2', lease_ttl_seconds: 60 },
+        agentActor('w2', 's2'),
+      );
+      const rev2 = await store.requestReview(
+        { card_id: 'c_rev_done', agent_id: 'w2', session_id: 's2', lease_token: claim2.lease_token },
+        agentActor('w2', 's2'),
+      );
+      const claim3 = await store.claimCard(
+        { card_id: 'c_prog_arch', agent_id: 'w3', session_id: 's3', lease_ttl_seconds: 60 },
+        agentActor('w3', 's3'),
+      );
+
+      await store.updateCard({ id: 'c_prog_done', expected_version: claim1.version, column: 'done' }, USER_ACTOR);
+      await store.updateCard({ id: 'c_rev_done', expected_version: rev2.version, column: 'done' }, USER_ACTOR);
+      await store.updateCard({ id: 'c_prog_arch', expected_version: claim3.version, column: 'archived' }, USER_ACTOR);
+
+      expect(await store.getActiveLease('c_prog_done')).toBeNull();
+      expect(await store.getActiveLease('c_rev_done')).toBeNull();
+      expect(await store.getActiveLease('c_prog_arch')).toBeNull();
+
+      expect((await store.listLeases({ card_id: 'c_prog_done' }))[0]?.status).toBe('completed');
+      expect((await store.listLeases({ card_id: 'c_rev_done' }))[0]?.status).toBe('completed');
+      expect((await store.listLeases({ card_id: 'c_prog_arch' }))[0]?.status).toBe('released');
+
+      const agentsBeforeSweep = await store.listAgents();
+      for (const agentId of ['w1', 'w2', 'w3']) {
+        const agent = agentsBeforeSweep.find((a) => a.id === agentId);
+        expect(agent?.status).toBe('idle');
+        expect(agent?.current_card_id).toBeNull();
+      }
+
+      // Advance past lease TTL and trigger both explicit and lazy sweeps
+      currentTime = new Date('2026-12-19T05:05:00.000Z');
+      const swept = await store.sweepExpiredLeases();
+      expect(swept.expired_lease_ids).toEqual([]);
+      expect(swept.requeued_card_ids).toEqual([]);
+
+      await store.getBoardSnapshot({ include_done: true });
+      expect((await store.getCardOrThrow('c_prog_done')).column).toBe('done');
+      expect((await store.getCardOrThrow('c_prog_done')).reclaim_count).toBe(0);
+      expect((await store.getCardOrThrow('c_rev_done')).column).toBe('done');
+      expect((await store.getCardOrThrow('c_rev_done')).reclaim_count).toBe(0);
+      expect((await store.getCardOrThrow('c_prog_arch')).column).toBe('archived');
+      expect((await store.getCardOrThrow('c_prog_arch')).reclaim_count).toBe(0);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('AGENT-03: sweepExpiredLeases marks expired leases on review/done cards without reverting to ready while reclaiming in_progress', async () => {
+    let currentTime = new Date('2026-12-19T05:00:00.000Z');
+    const store = new SqliteStore(':memory:', { now: () => currentTime });
+    try {
+      await store.createCard({ id: 'c_rev_exp', title: 'Review expired lease', column: 'ready' }, USER_ACTOR);
+      await store.createCard({ id: 'c_done_exp', title: 'Done stale lease', column: 'ready' }, USER_ACTOR);
+      await store.createCard({ id: 'c_prog_exp', title: 'In progress expired lease', column: 'ready' }, USER_ACTOR);
+
+      const claimRev = await store.claimCard(
+        { card_id: 'c_rev_exp', agent_id: 'w_rev', session_id: 's_rev', lease_ttl_seconds: 60 },
+        agentActor('w_rev', 's_rev'),
+      );
+      await store.requestReview(
+        { card_id: 'c_rev_exp', agent_id: 'w_rev', session_id: 's_rev', lease_token: claimRev.lease_token },
+        agentActor('w_rev', 's_rev'),
+      );
+
+      const claimDone = await store.claimCard(
+        { card_id: 'c_done_exp', agent_id: 'w_done', session_id: 's_done', lease_ttl_seconds: 60 },
+        agentActor('w_done', 's_done'),
+      );
+      // Simulate a legacy/out-of-band done card that still has an active lease row
+      const rawDb = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+      rawDb.prepare('UPDATE cards SET "column" = \'done\' WHERE id = ?').run('c_done_exp');
+
+      const claimProg = await store.claimCard(
+        { card_id: 'c_prog_exp', agent_id: 'w_prog', session_id: 's_prog', lease_ttl_seconds: 60 },
+        agentActor('w_prog', 's_prog'),
+      );
+
+      currentTime = new Date('2026-12-19T05:05:00.000Z');
+      const swept = await store.sweepExpiredLeases();
+
+      expect(swept.expired_lease_ids.sort()).toEqual(
+        [claimRev.lease_id, claimDone.lease_id, claimProg.lease_id].sort(),
+      );
+      expect(swept.requeued_card_ids).toEqual(['c_prog_exp']);
+      expect(swept.dead_lettered_card_ids).toEqual([]);
+
+      const revCard = await store.getCardOrThrow('c_rev_exp');
+      expect(revCard.column).toBe('review');
+      expect(revCard.reclaim_count).toBe(0);
+      expect(await store.getActiveLease('c_rev_exp')).toBeNull();
+      expect((await store.listLeases({ card_id: 'c_rev_exp' }))[0]?.status).toBe('expired');
+
+      const doneCard = await store.getCardOrThrow('c_done_exp');
+      expect(doneCard.column).toBe('done');
+      expect(doneCard.reclaim_count).toBe(0);
+      expect(await store.getActiveLease('c_done_exp')).toBeNull();
+      expect((await store.listLeases({ card_id: 'c_done_exp' }))[0]?.status).toBe('expired');
+
+      const progCard = await store.getCardOrThrow('c_prog_exp');
+      expect(progCard.column).toBe('ready');
+      expect(progCard.reclaim_count).toBe(1);
+      expect(await store.getActiveLease('c_prog_exp')).toBeNull();
+      expect((await store.listLeases({ card_id: 'c_prog_exp' }))[0]?.status).toBe('expired');
+
+      const agents = await store.listAgents();
+      for (const agentId of ['w_rev', 'w_done', 'w_prog']) {
+        const agent = agents.find((a) => a.id === agentId);
+        expect(agent?.status).toBe('idle');
+        expect(agent?.current_card_id).toBeNull();
+      }
+
+      // Repeated sweeps must not loop or re-expire already-expired leases
+      const sweptAgain = await store.sweepExpiredLeases();
+      expect(sweptAgain.expired_lease_ids).toEqual([]);
+      expect(sweptAgain.requeued_card_ids).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
 });

@@ -546,3 +546,129 @@ describe('UI-14 GraphView Done visibility, lane pills, persistence & Display tog
     expect(offMarkup).toContain('data-testid="graph-done-mode-hide" aria-pressed="true"');
   });
 });
+
+describe('UI-19 GraphView collapsed done-only lane sizing & non-overlapping borders', () => {
+  function extractLaneRects(markup: string): Array<{
+    id: string;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }> {
+    const rects: Array<{ id: string; left: number; top: number; width: number; height: number }> = [];
+    const lanePattern = /data-lane-id="([^"]*)"[^>]*style="([^"]*)"/g;
+    for (const match of markup.matchAll(lanePattern)) {
+      const id = match[1]!;
+      const style = match[2]!;
+      const num = (prop: string) => {
+        const m = style.match(new RegExp(`(?:^|;)${prop}:(-?\\d+(?:\\.\\d+)?)(?:px)?(?:;|$)`));
+        if (!m) throw new Error(`Missing ${prop} in lane ${id} style: ${style}`);
+        return Number(m[1]);
+      };
+      rects.push({
+        id,
+        left: num('left'),
+        top: num('top'),
+        width: num('width'),
+        height: num('height'),
+      });
+    }
+    return rects;
+  }
+
+  function extractStubRects(markup: string): Array<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }> {
+    const rects: Array<{ left: number; top: number; width: number; height: number }> = [];
+    const stubPattern = /<button[^>]*data-graph-interactive="true"[^>]*style="([^"]*)"[^>]*>[\s\S]*?(?:done|Collapse)/g;
+    for (const match of markup.matchAll(stubPattern)) {
+      const style = match[1]!;
+      const num = (prop: string) => {
+        const m = style.match(new RegExp(`(?:^|;)${prop}:(-?\\d+(?:\\.\\d+)?)(?:px)?(?:;|$)`));
+        if (!m) throw new Error(`Missing ${prop} in stub style: ${style}`);
+        return Number(m[1]);
+      };
+      rects.push({
+        left: num('left'),
+        top: num('top'),
+        width: num('width'),
+        height: num('height'),
+      });
+    }
+    return rects;
+  }
+
+  it('renders collapsed done-only and mixed lanes without overlapping borders in horizontal and vertical orientations', () => {
+    const groups = [
+      makeGroup({ id: 'grp_fe', name: 'Frontend', prefix: 'FE', position: 0 }),
+      makeGroup({ id: 'grp_tc', name: 'Token Compression', prefix: 'TC', position: 1 }),
+      makeGroup({ id: 'grp_aw', name: 'Agent Workflow', prefix: 'AW', position: 2 }),
+    ];
+    const cards = [
+      makeCard({ id: 'fe_1', group_id: 'grp_fe', column: 'done', display_id: 'FE-01', title: 'Done FE 1' }),
+      makeCard({ id: 'fe_2', group_id: 'grp_fe', column: 'done', display_id: 'FE-02', title: 'Done FE 2' }),
+      makeCard({ id: 'tc_1', group_id: 'grp_tc', column: 'done', display_id: 'TC-01', title: 'Done TC 1' }),
+      makeCard({ id: 'aw_1', group_id: 'grp_aw', column: 'done', display_id: 'AW-01', title: 'Done AW 1' }),
+      makeCard({ id: 'aw_2', group_id: 'grp_aw', column: 'in_progress', display_id: 'AW-02', title: 'Live AW 2' }),
+      makeCard({ id: 'un_1', group_id: null, column: 'done', display_id: 'UN-01', title: 'Done Ungrouped 1' }),
+    ];
+
+    const horizMarkup = renderGraph({ cards, groups });
+    const horizLanes = extractLaneRects(horizMarkup);
+    const horizStubs = extractStubRects(horizMarkup);
+
+    expect(horizLanes.map((l) => l.id)).toEqual(['grp_fe', 'grp_tc', 'grp_aw', '']);
+    expect(horizStubs).toHaveLength(4);
+
+    // Horizontal: collapsed done-only lanes use exact compact height (96px, not 120px) and keep 16px LANE_GAP
+    expect(horizLanes[0]!.height).toBe(
+      GRAPH_CONSTANTS.LANE_HEAD + GRAPH_CONSTANTS.STUB + GRAPH_CONSTANTS.LANE_PAD,
+    );
+    expect(horizLanes[1]!.height).toBe(
+      GRAPH_CONSTANTS.LANE_HEAD + GRAPH_CONSTANTS.STUB + GRAPH_CONSTANTS.LANE_PAD,
+    );
+    expect(horizLanes[3]!.height).toBe(
+      GRAPH_CONSTANTS.LANE_HEAD + GRAPH_CONSTANTS.STUB + GRAPH_CONSTANTS.LANE_PAD,
+    );
+    for (let i = 0; i + 1 < horizLanes.length; i += 1) {
+      const curr = horizLanes[i]!;
+      const next = horizLanes[i + 1]!;
+      expect(curr.top + curr.height).toBeLessThan(next.top);
+      expect(next.top - (curr.top + curr.height)).toBe(GRAPH_CONSTANTS.LANE_GAP);
+    }
+    for (let i = 0; i < horizLanes.length; i += 1) {
+      const lane = horizLanes[i]!;
+      const stub = horizStubs[i]!;
+      expect(stub.left).toBeGreaterThanOrEqual(lane.left + GRAPH_CONSTANTS.LANE_PAD);
+      expect(stub.left + stub.width).toBeLessThanOrEqual(lane.left + lane.width - GRAPH_CONSTANTS.LANE_PAD);
+      expect(stub.top).toBeGreaterThanOrEqual(lane.top + GRAPH_CONSTANTS.LANE_HEAD);
+      expect(stub.top + stub.height).toBeLessThanOrEqual(lane.top + lane.height - GRAPH_CONSTANTS.LANE_PAD);
+    }
+
+    // Vertical: adjacent collapsed done-only lanes have positive LANE_GAP horizontal clearance and contained stubs
+    stubSavedGraphView('ws-ui19-vert', { orientation: 'vertical' });
+    const vertMarkup = renderGraph({ workspaceKey: 'ws-ui19-vert', cards, groups });
+    const vertLanes = extractLaneRects(vertMarkup);
+    const vertStubs = extractStubRects(vertMarkup);
+
+    expect(vertLanes.map((l) => l.id)).toEqual(['grp_fe', 'grp_tc', 'grp_aw', '']);
+    expect(vertStubs).toHaveLength(4);
+    for (let i = 0; i + 1 < vertLanes.length; i += 1) {
+      const curr = vertLanes[i]!;
+      const next = vertLanes[i + 1]!;
+      expect(curr.left + curr.width).toBeLessThan(next.left);
+      expect(next.left - (curr.left + curr.width)).toBe(GRAPH_CONSTANTS.LANE_GAP);
+    }
+    for (let i = 0; i < vertLanes.length; i += 1) {
+      const lane = vertLanes[i]!;
+      const stub = vertStubs[i]!;
+      expect(stub.left).toBeGreaterThanOrEqual(lane.left + GRAPH_CONSTANTS.LANE_PAD);
+      expect(stub.left + stub.width).toBeLessThanOrEqual(lane.left + lane.width - GRAPH_CONSTANTS.LANE_PAD);
+      expect(stub.top).toBeGreaterThanOrEqual(lane.top + GRAPH_CONSTANTS.LANE_HEAD);
+      expect(stub.top + stub.height).toBeLessThanOrEqual(lane.top + lane.height - GRAPH_CONSTANTS.LANE_PAD);
+    }
+  });
+});
