@@ -1,6 +1,6 @@
 {
   "name": "bates",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Local-first, passive, pull-based control plane for multi-vendor coding agents.",
   "license": "Apache-2.0",

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.1] - 2026-12-19
+
+- **Lease Sweeper Done/Review Guard (`AGENT-03`)**: Closed active leases and released assigned agents when `updateCard` moves cards to `done` or `archived`, and guarded `sweepExpiredLeases` so expired leases on `done`, `archived`, `review`, or `blocked` cards are marked expired without reverting cards back to `ready` (only `in_progress` cards reclaim).
+- **Graph Collapsed Done-Only Lane Border Fix (`UI-19`)**: Removed the hardcoded `Math.max(220, ...)` and `Math.max(120, ...)` lane box clamps in `GraphView` so collapsed done-only swimlanes render at their exact layout dimensions with full `16px` `LANE_GAP` separation and zero border overlap.
+
 ## [1.4.0] - 2026-12-18
 
 - **Done Card Visibility Toggle (`UI-14`)**: Kept done-only lanes and ungrouped done cards visible when `showDone` is enabled, persisted `expandedDoneGroups` in `localStorage`, fixed the inverted `Done (N)` active highlight, and added a 3-mode **Hide Done / Fold Done / Show All Done** control in the Graph `Display` menu.
